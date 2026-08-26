@@ -499,6 +499,26 @@ fn number<'a>(manifest: &'a str, key: &str) -> BuildResult<&'a str> {
 	Ok(value)
 }
 fn text<'a>(manifest: &'a str, key: &str) -> BuildResult<&'a str> { setting(manifest, key)?.strip_prefix('"').and_then(|value| value.strip_suffix('"')).ok_or_else(|| io::Error::other(format!("{key} must be quoted")).into()) }
+/// Read one operating system's entry from a toolchain table. An absent entry is
+/// a platform the toolchain does not serve, and a `$` value is the toolkit root
+/// the installer records in the environment, so an uninstalled toolkit reads the
+/// same way as an unserved platform.
+fn configured(manifest: &str, key: &str, os: &str) -> BuildResult<Option<String>> {
+	let entries = setting(manifest, key)?.trim().strip_prefix('{').and_then(|value| value.strip_suffix('}')).ok_or_else(|| io::Error::other(format!("{key} must be a platform table")))?;
+	let Some(entry) = entries.split(',').map(str::trim).find_map(|entry| entry.strip_prefix(&format!("{os} = \""))) else { return Ok(None) };
+	let value = entry.strip_suffix('"').ok_or_else(|| io::Error::other(format!("{key} entry for {os} must be quoted")))?;
+	let Some(reference) = value.strip_prefix('$') else { return Ok(Some(value.to_owned())) };
+	let (name, inside) = reference.split_once('/').unwrap_or((reference, ""));
+	println!("cargo:rerun-if-env-changed={name}");
+	Ok(env::var_os(name).map(PathBuf::from).map(|root| if inside.is_empty() { root } else { root.join(inside) }.to_string_lossy().into_owned()))
+}
+fn platform(manifest: &str, key: &str, os: &str) -> BuildResult<String> { configured(manifest, key, os)?.ok_or_else(|| io::Error::other(format!("{key} is not configured for {os}")).into()) }
+/// The libdevice bitcode always sits at the same place inside a CUDA toolkit, so
+/// the toolkit root is the only part of its location that a platform decides.
+fn nvidia_device_library(manifest: &str, os: &str) -> BuildResult<Option<PathBuf>> {
+	let Some(toolkit) = configured(manifest, "nvidia-toolkit", os)? else { return Ok(None) };
+	Ok(Some(PathBuf::from(toolkit).join(text(manifest, "nvidia-device-library")?)))
+}
 const CPU_REPLACEMENTS: &[(&str, &str)] = &[("@contraction_tile = external addrspace(3) global [0 x double], align 16", "@contraction_tile = internal global [RECIPE_CONTRACTION_CPU_SHARED_VALUES x double] zeroinitializer, align 16"), (" addrspace(3)", ""), ("call i32 @llvm.amdgcn.workitem.id.x()", "add i32 0, 0"), ("call i32 @recipe.local.id.x()", "add i32 0, 0"), ("call i32 @recipe.group.id.x()", "add i32 0, 0"), ("call i32 @recipe.workgroup.size.x()", "add i32 1, 0"), ("call void @llvm.amdgcn.s.barrier()", ""), ("call void @recipe.local.barrier()", ""), ("call void @grid_barrier(i32 %threads)", ""), ("declare i32 @llvm.amdgcn.workitem.id.x()", ""), ("declare void @llvm.amdgcn.s.barrier()", ""), ("declare i64 @__ockl_steadyctr_u64()", ""), ("attributes #0 = { nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { nounwind }")];
 /// Compile-time contraction shape. A reverse K extent is cut into one contiguous
 /// partition per `split_span` elements, capped at `partitions`, so the summation
@@ -530,7 +550,7 @@ fn wmma_source(source: &str) -> String { source.lines().filter(|line| !line.star
 fn wmma_method(source: &str, key: &str) -> BuildResult<(String, String)> { let marker = format!("{key} "); let catalog = source.lines().find_map(|line| line.strip_prefix("; RECIPE_WMMA ")).ok_or_else(|| io::Error::other("WMMA methods are absent"))?; let method = catalog.split(" || ").find_map(|method| method.strip_prefix(&marker)).ok_or_else(|| io::Error::other(format!("WMMA method {key} is absent")))?; let (kind, body) = method.split_once(' ').ok_or_else(|| io::Error::other(format!("WMMA method {key} has no body")))?; Ok((kind.to_owned(), body.replace("\\n", "\n"))) }
 fn compose_wmma(ir: String, source: &str, key: &str) -> BuildResult<String> { let (kind, body) = wmma_method(source, key)?; if kind == "call" { return Ok(ir.replace("@recipe.wmma(", &body)) } if kind != "definition" { return Err(io::Error::other(format!("WMMA method {key} has an invalid kind")).into()) } let declaration = ir.lines().find(|line| line.starts_with("declare ") && line.contains("@recipe.wmma(")).ok_or_else(|| io::Error::other("specialized WMMA declaration is absent"))?.to_owned(); Ok(ir.replace(&declaration, &body)) }
 fn compose_contraction(mut ir: String, matrix: bool) -> String { for (operation, vector, native) in [("@contraction_product_accumulate(", "@contraction_vector_accumulate(", "@contraction_matrix_accumulate("), ("@contraction_a_index(", "@contraction_vector_a_index(", "@contraction_matrix_a_index("), ("@contraction_b_index(", "@contraction_vector_b_index(", "@contraction_matrix_b_index("), ("@contraction_output_m(", "@contraction_vector_output_m(", "@contraction_matrix_output_m("), ("@contraction_output_n(", "@contraction_vector_output_n(", "@contraction_matrix_output_n("), ("@contraction_store_lane(", "@contraction_vector_store_lane(", "@contraction_matrix_store_lane(")] { ir = ir.replace(operation, if matrix { native } else { vector }) } ir }
-fn compile_amd(manifest: &str, out: &PathBuf, schedule: Schedule) -> BuildResult<()> {
+fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
 	let source = fs::read_to_string("amd-nv-cpu.ll")?;
 	let ir = parallel_ir(wmma_source(&source), AMD_WIDTH, AMD_GRID_BARRIER);
 	let mut values = Vec::new();
@@ -549,13 +569,12 @@ fn compile_amd(manifest: &str, out: &PathBuf, schedule: Schedule) -> BuildResult
 		}
 	}
 	println!("cargo:rustc-env=RECIPE_AMD_IR={}", values.join("\x3b"));
-	println!("cargo:rustc-env=RECIPE_HSA_COMPILER={}", text(manifest, "hsa-compiler")?);
-	for (key, environment) in [("hsa-device-library", "RECIPE_HSA_DEVICE_LIBRARY"), ("hsa-clock-library", "RECIPE_HSA_CLOCK_LIBRARY"), ("hsa-abi-library", "RECIPE_HSA_ABI_LIBRARY"), ("hsa-finite-library", "RECIPE_HSA_FINITE_LIBRARY"), ("hsa-math-library", "RECIPE_HSA_MATH_LIBRARY"), ("hsa-device-library-directory", "RECIPE_HSA_DEVICE_LIBRARY_DIRECTORY")] {
-		println!("cargo:rustc-env={environment}={}", text(manifest, key)?);
+	for (key, environment) in [("hsa-compiler", "RECIPE_HSA_COMPILER"), ("hsa-runtime", "RECIPE_HSA_RUNTIME"), ("hsa-device-library", "RECIPE_HSA_DEVICE_LIBRARY"), ("hsa-clock-library", "RECIPE_HSA_CLOCK_LIBRARY"), ("hsa-abi-library", "RECIPE_HSA_ABI_LIBRARY"), ("hsa-finite-library", "RECIPE_HSA_FINITE_LIBRARY"), ("hsa-math-library", "RECIPE_HSA_MATH_LIBRARY"), ("hsa-device-library-directory", "RECIPE_HSA_DEVICE_LIBRARY_DIRECTORY")] {
+		println!("cargo:rustc-env={environment}={}", platform(manifest, key, os)?);
 	}
 	Ok(())
 }
-fn compile_nvidia(manifest: &str, out: &PathBuf, schedule: Schedule) -> BuildResult<()> {
+fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
 	let ir = wmma_source(&fs::read_to_string("amd-nv-cpu.ll")?);
 	let ir = parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", NVIDIA_GRID_BARRIER).replace("amdgcn-amd-amdhsa", "nvptx64-nvidia-cuda").replace("llvm.amdgcn.workitem.id.x", "llvm.nvvm.read.ptx.sreg.tid.x").replace("llvm.amdgcn.workgroup.id.x", "llvm.nvvm.read.ptx.sreg.ctaid.x").replace("recipe.workgroup.size.x", "llvm.nvvm.read.ptx.sreg.ntid.x").replace("llvm.amdgcn.s.barrier", "llvm.nvvm.barrier0").replace("attributes #0 = { nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { nounwind }").replace(", addrspace(5)", "").replace(" addrspace(5)", "");
 	let mut values = Vec::new();
@@ -565,20 +584,21 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, schedule: Schedule) -> BuildRes
 		values.push(format!("{}={}", if suffix.is_empty() { "default" } else { suffix }, path.display()));
 	}
 	println!("cargo:rustc-env=RECIPE_NV_IR={}", values.join("\x3b"));
-	println!("cargo:rustc-env=RECIPE_NV_COMPILER={}", text(manifest, "nvidia-compiler")?);
-	println!("cargo:rustc-env=RECIPE_NV_DEVICE_LIBRARY={}", text(manifest, "nvidia-device-library")?);
+	println!("cargo:rustc-env=RECIPE_NV_COMPILER={}", platform(manifest, "nvidia-compiler", os)?);
+	println!("cargo:rustc-env=RECIPE_NV_RUNTIME={}", platform(manifest, "nvidia-runtime", os)?);
+	println!("cargo:rustc-env=RECIPE_NV_DEVICE_LIBRARY={}", nvidia_device_library(manifest, os)?.ok_or_else(|| io::Error::other(format!("nvidia-toolkit is not configured for {os}")))?.display());
 	println!("cargo:rustc-env=RECIPE_NV_PTX_VERSION=+{}", text(manifest, "nvidia-ptx")?);
-	println!("cargo:rustc-env=RECIPE_NV_PTX_GENERATOR={}", text(manifest, "nvidia-ptx-generator")?);
+	println!("cargo:rustc-env=RECIPE_NV_PTX_GENERATOR={}", platform(manifest, "nvidia-ptx-generator", os)?);
 	Ok(())
 }
-fn compile_cpu(manifest: &str, out: &PathBuf, schedule: Schedule) -> BuildResult<()> {
+fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
 	let target = env::var("TARGET")?;
 	let mut ir = wmma_source(&fs::read_to_string("amd-nv-cpu.ll")?).replace("amdgcn-amd-amdhsa", &target);
 	for (pattern, replacement) in CPU_REPLACEMENTS {
 		ir = ir.replace(pattern, replacement);
 	}
-	let clang = text(manifest, "cpu-compiler")?;
-	if !Path::new(clang).exists() {
+	let clang = platform(manifest, "cpu-compiler", os)?;
+	if !Path::new(&clang).exists() {
 		return Err(io::Error::other(format!("cpu-compiler {clang:?} is absent")).into())
 	}
 	let mut values = Vec::new();
@@ -591,6 +611,9 @@ fn compile_cpu(manifest: &str, out: &PathBuf, schedule: Schedule) -> BuildResult
 	println!("cargo:rustc-env=RECIPE_CPU_IR={}", values.join("\x3b"));
 	println!("cargo:rustc-env=RECIPE_CPU_COMPILER={clang}");
 	println!("cargo:rustc-env=RECIPE_CPU_TARGET={target}");
+	for (key, environment) in [("null-device", "RECIPE_NULL_DEVICE"), ("cpu-library-flags", "RECIPE_CPU_LIBRARY_FLAGS"), ("cpu-entry-linkage", "RECIPE_CPU_ENTRY_LINKAGE")] {
+		println!("cargo:rustc-env={environment}={}", platform(manifest, key, os)?);
+	}
 	Ok(())
 }
 fn main() -> BuildResult<()> {
@@ -657,25 +680,23 @@ fn main() -> BuildResult<()> {
 	] {
 		println!("cargo:rustc-env={environment}={}", number(&manifest, key)?);
 	}
-	for (key, environment) in [("hsa-runtime", "RECIPE_HSA_RUNTIME"), ("nvidia-runtime", "RECIPE_NV_RUNTIME")] {
-		println!("cargo:rustc-env={environment}={}", text(&manifest, key)?);
-	}
 	let out = PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR must be configured"))?);
 	println!("cargo::rustc-check-cfg=cfg(amd)");
 	println!("cargo::rustc-check-cfg=cfg(nvidia)");
-	let toolchain = |compiler: &str, library: &str| -> BuildResult<bool> { Ok(Path::new(text(&manifest, compiler)?).exists() && Path::new(text(&manifest, library)?).exists()) };
-	compile_cpu(&manifest, &out, schedule)?;
+	let os = env::var("CARGO_CFG_TARGET_OS")?;
+	let installed = |key: &str| -> BuildResult<bool> { Ok(configured(&manifest, key, &os)?.is_some_and(|path| Path::new(&path).exists())) };
+	compile_cpu(&manifest, &out, &os, schedule)?;
 	// GPU driver stubs and library search paths are host-arch: cross-compiled builds are CPU-only.
 	let native = env::var("TARGET")? == env::var("HOST")?;
-	let amd = native && toolchain("hsa-compiler", "hsa-device-library")?;
-	let nvidia = native && toolchain("nvidia-compiler", "nvidia-device-library")? && Path::new(text(&manifest, "nvidia-ptx-generator")?).exists();
+	let amd = native && installed("hsa-compiler")? && installed("hsa-device-library")?;
+	let nvidia = native && installed("nvidia-compiler")? && installed("nvidia-ptx-generator")? && nvidia_device_library(&manifest, &os)?.is_some_and(|library| library.exists());
 	if amd {
 		println!("cargo:rustc-cfg=amd");
-		compile_amd(&manifest, &out, schedule)?;
+		compile_amd(&manifest, &out, &os, schedule)?;
 	}
 	if nvidia {
 		println!("cargo:rustc-cfg=nvidia");
-		compile_nvidia(&manifest, &out, schedule)?;
+		compile_nvidia(&manifest, &out, &os, schedule)?;
 	}
 	println!("cargo:rerun-if-changed=Cargo.toml");
 	println!("cargo:rerun-if-changed=amd-nv-cpu.ll");

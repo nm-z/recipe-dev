@@ -925,7 +925,9 @@ impl BackendTarget {
 
 	fn artifact_extension(&self) -> &'static str {
 		match self {
-			Self::Cpu { .. } => "so",
+			// A CPU artifact is a dynamic library of the host platform, which
+			// names its own extension.
+			Self::Cpu { .. } => std::env::consts::DLL_EXTENSION,
 			Self::Amd { .. } => "hsaco",
 			Self::Nvidia { .. } => "ptx",
 		}
@@ -980,8 +982,9 @@ fn cpu_identity(target: &str) -> Result<(&str, &str, &str, &str)> {
 fn native_cpu_target() -> Result<BackendTarget> {
 	let compiler = native_cpu_compiler()?;
 	let target = option_env!("RECIPE_CPU_TARGET").ok_or_else(|| RecipeError::new("CPU native target is unavailable"))?;
+	let null = option_env!("RECIPE_NULL_DEVICE").ok_or_else(|| RecipeError::new("null device is unavailable"))?;
 	let output = Command::new(compiler)
-		.args(["-target", target, "-march=native", "-###", "-x", "ir", "-c", "/dev/null", "-o", "/dev/null"])
+		.args(["-target", target, "-march=native", "-###", "-x", "ir", "-c", null, "-o", null])
 		.output()
 		.map_err(|error| RecipeError::new(format!("cannot query CPU native target: {error}")))?;
 	require(output.status.success(), format!("CPU native target query failed: {}", String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or("no compiler diagnostic")))?;
@@ -1018,6 +1021,17 @@ pub(crate) struct NativePrecision {
 	model_type: &'static str,
 	state_type: &'static str,
 	epoch_layout: &'static [u8],
+}
+
+/// The definition prefix every native entry point carries. A GPU entry is a
+/// kernel of its backend, and a CPU entry is whatever the platform requires of a
+/// dynamic-library export.
+fn native_entry_prefix(backend: Backend) -> Result<&'static str> {
+	match backend {
+		Backend::Cpu => option_env!("RECIPE_CPU_ENTRY_LINKAGE").ok_or_else(|| RecipeError::new("CPU native entry linkage is unavailable")),
+		Backend::Amd => Ok("protected amdgpu_kernel "),
+		Backend::Nvidia => Ok("protected ptx_kernel "),
+	}
 }
 
 const NATIVE_FORWARD_SYMBOL: &str = "recipe_model_forward";
@@ -2334,11 +2348,7 @@ impl NativeModelIr {
 			Backend::Cpu => "add i32 0, 0".to_owned(),
 			Backend::Amd | Backend::Nvidia => "call i32 @global_id()".to_owned(),
 		};
-		let kernel = match backend {
-			Backend::Cpu => "",
-			Backend::Amd => "protected amdgpu_kernel ",
-			Backend::Nvidia => "protected ptx_kernel ",
-		};
+		let kernel = native_entry_prefix(backend)?;
 		let mut ir = format!("define {kernel}void @recipe_model_load({pointer} %weights, {pointer} %storage, i32 %threads) #0 {{\nentry:\n%tid = {thread}\n", kernel = kernel, pointer = pointer, thread = thread);
 		let mut predecessor = "entry".to_owned();
 		for (index, plan) in self.plans.iter().enumerate() {
@@ -2385,11 +2395,7 @@ impl NativeModelIr {
 		let state_ty = self.precision.state_type;
 		let model_align = alignment(model_ty);
 		let state_align = alignment(state_ty);
-		let kernel = match backend {
-			Backend::Cpu => "",
-			Backend::Amd => "protected amdgpu_kernel ",
-			Backend::Nvidia => "protected ptx_kernel ",
-		};
+		let kernel = native_entry_prefix(backend)?;
 		let thread = match backend {
 			Backend::Cpu => "add i32 0, 0".to_owned(),
 			Backend::Amd | Backend::Nvidia => "call i32 @global_id()".to_owned(),
@@ -2758,10 +2764,13 @@ impl Drop for NativeTemporaryFiles {
 	}
 }
 
+/// The variable that names the account directory is the platform's, so every
+/// reader of that directory asks here rather than deciding again.
+fn home_directory() -> Result<PathBuf> { std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).ok_or_else(|| RecipeError::new("home directory is absent")) }
+
 fn native_artifact_directory(key: &str) -> Result<PathBuf> {
 	require(!key.is_empty() && key != "." && key != ".." && !key.contains('/') && !key.contains('\\'), "native artifact key is not a single path component")?;
-	let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or_else(|| RecipeError::new("home directory is absent"))?;
-	Ok(PathBuf::from(home).join(".cache").join("recipe").join("native").join(key))
+	Ok(home_directory()?.join(".cache").join("recipe").join("native").join(key))
 }
 
 fn native_artifact_key(target: &BackendTarget, ir: &str) -> String {
@@ -2840,8 +2849,9 @@ fn compile_native_artifact(target: &BackendTarget, source: &Path, output: &Path,
 		BackendTarget::Cpu { target } => {
 			let compiler = native_cpu_compiler()?;
 			let (target, _, _, _) = cpu_identity(target)?;
+			let flags = option_env!("RECIPE_CPU_LIBRARY_FLAGS").ok_or_else(|| RecipeError::new("CPU native library flags are unavailable"))?;
 			let mut command = Command::new(compiler);
-			command.args(["-target", target, "-march=native", "-Xclang", "-opaque-pointers", "-x", "ir", "-O2", "-fPIC", "-shared", "-o"]).arg(output).arg(source);
+			command.args(["-target", target, "-march=native", "-Xclang", "-opaque-pointers", "-x", "ir", "-O2"]).args(flags.split_whitespace()).args(["-shared", "-o"]).arg(output).arg(source);
 			native_command(command, "CPU LLVM IR compiler", key).map(|_| Vec::new())
 		}
 		BackendTarget::Amd { architecture } => {
@@ -5974,7 +5984,6 @@ enum NativeCpuEpoch {
 	F8(NativeEpochF8),
 }
 
-#[cfg(unix)]
 struct NativeCpuProgram {
 	_library: Library,
 	forward: NativeForward,
@@ -6050,7 +6059,6 @@ impl Drop for NativeCudaProgram {
 }
 
 enum NativeBackend {
-	#[cfg(unix)]
 	Cpu(NativeCpuProgram),
 	#[cfg(amd)]
 	Amd(NativeHsaProgram),
@@ -6241,9 +6249,7 @@ struct HsaPacket {
 }
 #[cfg(nvidia)]
 type NvQuery = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
-#[cfg(any(unix, all(nvidia, windows)))]
 struct Library(usize);
-#[cfg(any(unix, all(nvidia, windows)))]
 impl Library {
 	fn open(name: &str) -> Result<Self> {
 		let name = format!("{name}\0");
@@ -6258,19 +6264,17 @@ impl Library {
 	}
 }
 
-#[cfg(any(unix, all(nvidia, windows)))]
 impl Drop for Library {
 	fn drop(&mut self) {
 		unsafe {
 			#[cfg(unix)]
 			dlclose(self.0 as Ptr);
-			#[cfg(all(nvidia, windows))]
+			#[cfg(windows)]
 			FreeLibrary(self.0 as Ptr);
 		}
 	}
 }
 
-#[cfg(unix)]
 fn load_native_cpu(artifact: &NativeArtifact) -> Result<NativeCpuProgram> {
 	let path = artifact.path.to_str().ok_or_else(|| RecipeError::new("CPU native artifact path is not UTF-8"))?;
 	let library = Library::open(path)?;
@@ -6689,7 +6693,6 @@ unsafe fn native_cpu_value<T: Copy>(arguments: &[Ptr], index: usize) -> T {
 	unsafe { *arguments[index].cast::<T>() }
 }
 
-#[cfg(unix)]
 unsafe fn launch_native_cpu(cpu: &NativeCpuProgram, entry: NativeEntry, arguments: &[Ptr]) -> Result<()> {
 	unsafe {
 	match entry {
@@ -6742,16 +6745,11 @@ impl NativeProgram {
 		require(artifact.backend.backend() == gpu.backend, format!("native artifact backend {:?} does not match device {:?}", artifact.backend.backend(), gpu.backend))?;
 		let (backend, forward, epoch, model_load) = match &gpu.driver {
 			Driver::Cpu => {
-				#[cfg(unix)]
-				{
-					let cpu = load_native_cpu(&artifact)?;
-					let forward = Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, NATIVE_FORWARD_LAYOUT), geometry: Geometry { groups: 1, block: 1 } };
-					let epoch = artifact.training.then_some(Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, artifact.precision.epoch_layout), geometry: Geometry { groups: 1, block: 1 } });
-					let model_load = (!artifact.storage.is_empty()).then_some(Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, NATIVE_MODEL_LOAD_LAYOUT), geometry: Geometry { groups: 1, block: 1 } });
-					(NativeBackend::Cpu(cpu), forward, epoch, model_load)
-				}
-				#[cfg(not(unix))]
-				return Err(RecipeError::new("CPU native artifact loading requires POSIX dynamic loading"));
+				let cpu = load_native_cpu(&artifact)?;
+				let forward = Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, NATIVE_FORWARD_LAYOUT), geometry: Geometry { groups: 1, block: 1 } };
+				let epoch = artifact.training.then_some(Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, artifact.precision.epoch_layout), geometry: Geometry { groups: 1, block: 1 } });
+				let model_load = (!artifact.storage.is_empty()).then_some(Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, NATIVE_MODEL_LOAD_LAYOUT), geometry: Geometry { groups: 1, block: 1 } });
+				(NativeBackend::Cpu(cpu), forward, epoch, model_load)
 			}
 			#[cfg(amd)]
 			Driver::Hsa(driver) => {
@@ -6807,7 +6805,6 @@ impl NativeProgram {
 		let _guard = gpu.dispatch.lock().map_err(|_| RecipeError::new("GPU dispatch lock is poisoned"))?;
 		unsafe {
 			match (&self.backend, &gpu.driver) {
-				#[cfg(unix)]
 				(NativeBackend::Cpu(cpu), Driver::Cpu) => launch_native_cpu(cpu, entry, arguments),
 				#[cfg(amd)]
 				(NativeBackend::Amd(program), Driver::Hsa(driver)) => {
@@ -6934,7 +6931,7 @@ fn load_nvidia() -> Result<Vec<Gpu>> {
 		const REGISTERS_PER_SM: i32 = 82;
 		const COMPUTE_MAJOR: i32 = 75;
 		const COMPUTE_MINOR: i32 = 76;
-		let runtime = std::sync::Arc::new(Library::open(if cfg!(windows) { "nvcuda.dll" } else { env!("RECIPE_NV_RUNTIME") })?);
+		let runtime = std::sync::Arc::new(Library::open(env!("RECIPE_NV_RUNTIME"))?);
 		let init: unsafe extern "C" fn(u32) -> i32 = runtime.function(b"cuInit\0")?;
 		let count_devices: unsafe extern "C" fn(*mut i32) -> i32 = runtime.function(b"cuDeviceGetCount\0")?;
 		let get_device: unsafe extern "C" fn(*mut i32, i32) -> i32 = runtime.function(b"cuDeviceGet\0")?;
@@ -6978,18 +6975,18 @@ fn load_nvidia() -> Result<Vec<Gpu>> {
 		Ok(found)
 	}
 }
-#[cfg(all(unix, not(windows)))]
+#[cfg(unix)]
 #[link(name = "dl")]
 unsafe extern "C" {
 	fn dlopen(name: *const std::ffi::c_char, flags: i32) -> Ptr;
 	fn dlsym(handle: Ptr, name: *const std::ffi::c_char) -> Ptr;
 	fn dlclose(handle: Ptr) -> i32;
 }
-#[cfg(all(nvidia, windows))]
+#[cfg(windows)]
 unsafe fn dlopen(name: *const std::ffi::c_char, _: i32) -> Ptr { unsafe { LoadLibraryA(name) } }
-#[cfg(all(nvidia, windows))]
+#[cfg(windows)]
 unsafe fn dlsym(handle: Ptr, name: *const std::ffi::c_char) -> Ptr { unsafe { GetProcAddress(handle, name) } }
-#[cfg(all(nvidia, windows))]
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
 	fn LoadLibraryA(name: *const std::ffi::c_char) -> Ptr;
@@ -8791,8 +8788,7 @@ fn resolve_path(path: impl AsRef<Path>) -> Result<PathBuf> {
 	let path = path.as_ref();
 	let mut components = path.components();
 	if components.next().is_some_and(|component| component.as_os_str() == "~") {
-		let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or_else(|| RecipeError::new("home directory is absent"))?;
-		return Ok(PathBuf::from(home).join(components.as_path()));
+		return Ok(home_directory()?.join(components.as_path()));
 	}
 	Ok(path.to_owned())
 }

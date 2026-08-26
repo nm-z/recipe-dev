@@ -1,4 +1,4 @@
-use std::{fs, os::unix::process::ExitStatusExt, path::Path, path::PathBuf, process::Command};
+use std::{fs, path::Path, path::PathBuf, process::Command};
 
 const USAGE: &str = "usage: recipe [--device <name>] <source.rs> [export]";
 
@@ -50,7 +50,7 @@ fn run(source: &Path, device: Option<&str>) {
 	let library = library_path(&directory);
 	let dependencies = directory.join("deps");
 	// Each invocation compiles to its own output, so concurrent invocations never share one.
-	let output = directory.join(format!("recipe-script-{}", std::process::id()));
+	let output = directory.join(format!("recipe-script-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
 	fs::metadata(&library).unwrap_or_else(|error| panic!("cannot inspect {}: {error}", library.display()));
 	let status = Command::new("rustc").arg("--edition=2024").arg(source).arg("--extern").arg(format!("recipe={}", library.display())).arg("-L").arg(format!("dependency={}", dependencies.display())).arg("-o").arg(&output).status().expect("cannot execute rustc");
 	if !status.success() {
@@ -62,10 +62,18 @@ fn run(source: &Path, device: Option<&str>) {
 		command.env("RECIPE_DEVICE", device);
 	}
 	// The running child holds the inode, so unlinking now leaves nothing behind
-	// when this process is killed before it could otherwise clean up.
+	// when this process is killed before it could otherwise clean up. A platform
+	// that keeps a running image locked instead releases it once the child exits.
 	let status = command.spawn().and_then(|mut child| { fs::remove_file(&output).ok(); child.wait() });
 	let status = status.unwrap_or_else(|error| panic!("cannot execute Recipe script: {error}"));
-	std::process::exit(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
+	fs::remove_file(&output).ok();
+	// A signalled child reports no exit code where signals exist, and the shell
+	// convention renders the signal as 128 + n.
+	#[cfg(unix)]
+	let code = status.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0));
+	#[cfg(not(unix))]
+	let code = status.code().unwrap_or(128);
+	std::process::exit(code);
 }
 
 fn main() {
