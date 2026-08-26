@@ -915,6 +915,16 @@ pub(crate) enum BackendTarget {
 }
 
 impl BackendTarget {
+	/// The artifact target a device compiles for. Every device names its own
+	/// architecture, and this is the one place a backend is paired with it.
+	fn new(backend: Backend, architecture: String) -> Self {
+		match backend {
+			Backend::Cpu => Self::Cpu { target: architecture },
+			Backend::Amd => Self::Amd { architecture },
+			Backend::Nvidia => Self::Nvidia { architecture },
+		}
+	}
+
 	fn backend(&self) -> Backend {
 		match self {
 			Self::Cpu { .. } => Backend::Cpu,
@@ -998,7 +1008,7 @@ fn native_cpu_target() -> Result<BackendTarget> {
 	require(!features.is_empty(), "CPU native target query omitted target features")?;
 	let version = text.lines().find(|line| line.contains("clang version")).map(str::trim).ok_or_else(|| RecipeError::new("CPU native target query omitted compiler identity"))?;
 	let identity = format!("target={target};compiler={compiler}@{version};cpu={cpu};features={}", features.join(","));
-	let target = BackendTarget::Cpu { target: identity };
+	let target = BackendTarget::new(Backend::Cpu, identity);
 	target.validate()?;
 	Ok(target)
 }
@@ -5573,6 +5583,7 @@ struct NativeSchedule {
 	register_m: u32,
 	register_n: u32,
 	register_count: u32,
+	register_values: u32,
 	fragment_k: u32,
 	chunk_k: u32,
 	chunk_values: u32,
@@ -5955,6 +5966,7 @@ impl Drop for Buffer {
 }
 #[derive(Clone, Copy)]
 struct Kernel {
+	#[cfg(any(amd, nvidia))]
 	object: u64,
 	shared: u32,
 	element: u8,
@@ -6027,7 +6039,7 @@ struct NativeHsaProgram {
 	kernarg: usize,
 	kernarg_size: usize,
 	grid_sync: usize,
-	free: unsafe extern "C" fn(Ptr) -> i32,
+	driver: &'static Hsa,
 }
 
 #[cfg(amd)]
@@ -6046,14 +6058,14 @@ const HSA_GRID_SYNC_GROUPS_OFFSET: usize = 40;
 #[cfg(nvidia)]
 struct NativeCudaProgram {
 	module: usize,
-	unload: unsafe extern "C" fn(Ptr) -> i32,
+	driver: &'static Cuda,
 }
 
 #[cfg(nvidia)]
 impl Drop for NativeCudaProgram {
 	fn drop(&mut self) {
 		if self.module != 0 {
-			unsafe { (self.unload)(self.module as Ptr) };
+			unsafe { (self.driver.unload)(self.module as Ptr) };
 		}
 	}
 }
@@ -6084,7 +6096,7 @@ struct NativeProgram {
 impl Drop for NativeHsaProgram {
 	fn drop(&mut self) {
 		if self.kernarg != 0 {
-			unsafe { (self.free)(self.kernarg as Ptr) };
+			unsafe { (self.driver.free)(self.kernarg as Ptr) };
 		}
 	}
 }
@@ -6111,6 +6123,7 @@ fn native_artifact_contract(artifact: &NativeArtifact) -> Result<()> {
 impl Kernel {
 	const fn remote(shared: u32, element: u8, layout: &'static [u8]) -> Self {
 		Self {
+			#[cfg(any(amd, nvidia))]
 			object: 0,
 			shared,
 			element,
@@ -6197,6 +6210,20 @@ enum Driver {
 	Hsa(Hsa),
 	#[cfg(nvidia)]
 	Cuda(Cuda),
+}
+
+impl Driver {
+	/// Lanes per wave. The native CPU program is one lane, so a CPU wave is one
+	/// lane wide and the schedule reads that width the same way on every device.
+	fn wave(&self) -> u32 {
+		match self {
+			Self::Cpu => 1,
+			#[cfg(amd)]
+			Self::Hsa(driver) => driver.wave,
+			#[cfg(nvidia)]
+			Self::Cuda(driver) => driver.wave,
+		}
+	}
 }
 #[allow(dead_code)]
 struct Gpu {
@@ -6320,13 +6347,7 @@ impl Gpu {
 			let work = checked_mul(checked_mul(shape.gradient.m as usize, shape.gradient.n as usize, "native contraction output work")?, shape.gradient.k as usize, "native contraction work")?;
 			if dominant.is_none_or(|(_, best)| work > best) { dominant = Some((index, work)) }
 		}
-		let wave = match &self.driver {
-			Driver::Cpu => 1,
-			#[cfg(amd)]
-			Driver::Hsa(driver) => driver.wave,
-			#[cfg(nvidia)]
-			Driver::Cuda(driver) => driver.wave,
-		};
+		let wave = self.driver.wave();
 		let dominant_shape = dominant.and_then(|(index, _)| shapes[index]).map_or(limits, |shape| shape.gradient);
 		let fragment_k = narrow(natural("contraction fragment K", env!("RECIPE_CONTRACTION_FRAGMENT_K"))?, "contraction fragment K")? as u32;
 		let aligned_attention = graph.nodes.iter().filter(|node| node.op == Primitive::Attention).try_fold(true, |aligned, node| {
@@ -6390,9 +6411,9 @@ impl Gpu {
 		let chunk_bias_values = owned.checked_mul(register_n).ok_or_else(|| RecipeError::new("native contraction chunk bias buffer overflows"))?;
 		let scratch_base = narrow(graph.parameters.len().next_multiple_of(NATIVE_SCRATCH_ROW_VALUES), "native gradient scratch base")?;
 		debug(&format!("native schedule block={block} waves={waves} registers={register_count} shared={shared_values} contractions={contractions:?} attention={attention:?}"))?;
-		let schedule = NativeSchedule { matrix, block, tile: extent, register_m, register_n, register_count, fragment_k, chunk_k, chunk_values, chunk_bias_values, scratch_base, shared_values, contractions, attention };
+		let schedule = NativeSchedule { matrix, block, tile: extent, register_m, register_n, register_count, register_values, fragment_k, chunk_k, chunk_values, chunk_bias_values, scratch_base, shared_values, contractions, attention };
 		let artifact = compile_model(&self.native_target, graph, precision, loss, rows, schedule.clone())?;
-		let program = NativeProgram::load(self, artifact, graph, schedule, register_values, waves)?;
+		let program = NativeProgram::load(self, artifact, graph, schedule)?;
 		let fixed = program.forward.kernel.shared.max(program.epoch.map_or(0, |dispatch| dispatch.kernel.shared)).max(program.model_load.map_or(0, |dispatch| dispatch.kernel.shared));
 		let required = fixed.checked_add(shared_values.max(program.reduction_values).checked_mul(precision.bytes() as u32).ok_or_else(|| RecipeError::new("native model shared memory overflows"))?).ok_or_else(|| RecipeError::new("native model shared memory overflows"))?;
 		require(required <= self.shared_limit, "native model exceeds resident device shared memory")?;
@@ -6608,16 +6629,16 @@ unsafe fn hsa_kernel(symbol: HsaSymbol, info: HsaSymbolInfo, executable: u64, ag
 fn kfd_property(text: &str, name: &str) -> Result<u32> { text.lines().find_map(|line| line.split_once(' ').filter(|value| value.0 == name)).ok_or_else(|| RecipeError::new(format!("KFD property {name:?} is absent")))?.1.parse::<u32>().map_err(|error| RecipeError::new(format!("KFD property {name:?} is invalid: {error}"))) }
 #[cfg(amd)]
 impl Hsa {
-	unsafe fn native_dispatch(&self, executable: u64, artifact: &NativeArtifact, waves: u32, name: &str, layout: &'static [u8]) -> Result<Dispatch> {
+	unsafe fn native_dispatch(&self, executable: u64, artifact: &NativeArtifact, block: u32, name: &str, layout: &'static [u8]) -> Result<Dispatch> {
 		unsafe {
 		let name = std::ffi::CString::new(format!("{name}.kd")).map_err(|error| RecipeError::new(format!("AMD native symbol is invalid: {error}")))?;
 		let kernel = hsa_kernel(self.symbol, self.symbol_info, executable, self.agent, &name, artifact.precision.model.bytes() as u8, layout)?;
-		let geometry = amd(self.cus, self.wave, self.workgroup, self.lds, waves, Resources { shared: kernel.shared, max_block: self.workgroup })?;
+		let geometry = geometry(self.cus, self.wave, self.workgroup, self.lds, block, Resources { shared: kernel.shared, max_block: self.workgroup })?;
 		Ok(Dispatch { kernel, geometry })
 		}
 	}
 
-	unsafe fn load_native(&self, artifact: &NativeArtifact, waves: u32) -> Result<(NativeHsaProgram, Dispatch, Option<Dispatch>, Option<Dispatch>)> {
+	unsafe fn load_native(&'static self, artifact: &NativeArtifact, block: u32) -> Result<(NativeHsaProgram, Dispatch, Option<Dispatch>, Option<Dispatch>)> {
 		unsafe {
 		require(artifact.artifact.len() != 0, "native AMD artifact is empty")?;
 		let mut reader = HsaReader { handle: 0, destroy: self.reader_destroy };
@@ -6626,23 +6647,23 @@ impl Hsa {
 		driver_status(Backend::Amd, (self.executable_create)(1, 0, ptr::null_mut(), &mut executable.handle), "native executable creation")?;
 		driver_status(Backend::Amd, (self.executable_load)(executable.handle, self.agent, reader.handle, ptr::null_mut(), ptr::null_mut()), "native code-object load")?;
 		driver_status(Backend::Amd, (self.executable_freeze)(executable.handle, ptr::null_mut()), "native executable freeze")?;
-		let forward = self.native_dispatch(executable.handle, artifact, waves, NATIVE_FORWARD_SYMBOL, NATIVE_FORWARD_LAYOUT)?;
-		let epoch = artifact.training.then(|| self.native_dispatch(executable.handle, artifact, waves, NATIVE_EPOCH_SYMBOL, artifact.precision.epoch_layout)).transpose()?;
-		let model_load = (!artifact.storage.is_empty()).then(|| self.native_dispatch(executable.handle, artifact, waves, NATIVE_MODEL_LOAD_SYMBOL, NATIVE_MODEL_LOAD_LAYOUT)).transpose()?;
+		let forward = self.native_dispatch(executable.handle, artifact, block, NATIVE_FORWARD_SYMBOL, NATIVE_FORWARD_LAYOUT)?;
+		let epoch = artifact.training.then(|| self.native_dispatch(executable.handle, artifact, block, NATIVE_EPOCH_SYMBOL, artifact.precision.epoch_layout)).transpose()?;
+		let model_load = (!artifact.storage.is_empty()).then(|| self.native_dispatch(executable.handle, artifact, block, NATIVE_MODEL_LOAD_SYMBOL, NATIVE_MODEL_LOAD_LAYOUT)).transpose()?;
 		let kernarg_size = forward.kernel.kernarg.max(epoch.map_or(0, |dispatch| dispatch.kernel.kernarg)).max(model_load.map_or(0, |dispatch| dispatch.kernel.kernarg));
 		let grid_sync = kernarg_size.next_multiple_of(HSA_GRID_SYNC_ALIGNMENT);
 		let allocation_size = grid_sync.checked_add(HSA_GRID_SYNC_BYTES).ok_or_else(|| RecipeError::new("native AMD KERNARG allocation overflows"))?;
 		let mut kernarg = ptr::null_mut();
 		driver_status(Backend::Amd, (self.allocate)(self.kernarg_pool, allocation_size, 0, &mut kernarg), "native KERNARG allocation")?;
 		driver_status(Backend::Amd, (self.allow)(1, &self.agent, ptr::null(), kernarg), "native GPU KERNARG access")?;
-		Ok((NativeHsaProgram { executable, kernarg: kernarg as usize, kernarg_size, grid_sync: kernarg.add(grid_sync) as usize, free: self.free }, forward, epoch, model_load))
+		Ok((NativeHsaProgram { executable, kernarg: kernarg as usize, kernarg_size, grid_sync: kernarg.add(grid_sync) as usize, driver: self }, forward, epoch, model_load))
 		}
 	}
 
 }
 #[cfg(nvidia)]
 impl Cuda {
-	unsafe fn native_dispatch(&self, module: Ptr, name: &str, element: u8, layout: &'static [u8], waves: u32, shared_values: u32, register_values: u32) -> Result<Dispatch> {
+	unsafe fn native_dispatch(&self, module: Ptr, name: &str, element: u8, layout: &'static [u8], block: u32, shared_values: u32, register_values: u32) -> Result<Dispatch> {
 		unsafe {
 		let name = std::ffi::CString::new(name).map_err(|error| RecipeError::new(format!("NVIDIA native symbol is invalid: {error}")))?;
 		let mut object = 0;
@@ -6656,7 +6677,7 @@ impl Cuda {
 		require((self.registers / register_wave).min(self.threads / self.wave) != 0, "NVIDIA native symbol has no resident wave")?;
 		let resources = Resources { shared: shared as u32, max_block: max_block as u32 };
 		// The schedule sized every tile and the reduction buffer for its own workgroup, so the dispatch must use that width and not the wider one the register budget would allow.
-		let geometry = nvidia(self.cus, self.wave, self.workgroup, self.block_lds, self.sm_lds, waves, resources)?;
+		let geometry = nvidia(self.cus, self.wave, self.workgroup, self.block_lds, self.sm_lds, block, resources)?;
 		let mut active = 0;
 		// The grid is one workgroup per SM and the barrier only completes once every one of them
 		// is resident, so the occupancy question has to be asked about the launch this dispatch
@@ -6669,16 +6690,16 @@ impl Cuda {
 		}
 	}
 
-	unsafe fn load_native(&self, artifact: &NativeArtifact, waves: u32, shared_values: u32, register_values: u32) -> Result<(NativeCudaProgram, Dispatch, Option<Dispatch>, Option<Dispatch>)> {
+	unsafe fn load_native(&'static self, artifact: &NativeArtifact, block: u32, shared_values: u32, register_values: u32) -> Result<(NativeCudaProgram, Dispatch, Option<Dispatch>, Option<Dispatch>)> {
 		unsafe {
 		driver_status(Backend::Nvidia, (self.set)(self.context), "native context")?;
 		let mut module = ptr::null_mut();
 		driver_status(Backend::Nvidia, (self.load)(&mut module, artifact.artifact.as_ptr().cast()), "native cubin load")?;
-		let program = NativeCudaProgram { module: module as usize, unload: self.unload };
+		let program = NativeCudaProgram { module: module as usize, driver: self };
 		let element = u8::try_from(artifact.precision.model.bytes()).map_err(|_| RecipeError::new("native NVIDIA precision width is invalid"))?;
-		let forward = self.native_dispatch(program.module as Ptr, NATIVE_FORWARD_SYMBOL, element, NATIVE_FORWARD_LAYOUT, waves, shared_values, register_values)?;
-		let epoch = artifact.training.then(|| self.native_dispatch(program.module as Ptr, NATIVE_EPOCH_SYMBOL, element, artifact.precision.epoch_layout, waves, shared_values, register_values)).transpose()?;
-		let model_load = (!artifact.storage.is_empty()).then(|| self.native_dispatch(program.module as Ptr, NATIVE_MODEL_LOAD_SYMBOL, element, NATIVE_MODEL_LOAD_LAYOUT, waves, 0, 0)).transpose()?;
+		let forward = self.native_dispatch(program.module as Ptr, NATIVE_FORWARD_SYMBOL, element, NATIVE_FORWARD_LAYOUT, block, shared_values, register_values)?;
+		let epoch = artifact.training.then(|| self.native_dispatch(program.module as Ptr, NATIVE_EPOCH_SYMBOL, element, artifact.precision.epoch_layout, block, shared_values, register_values)).transpose()?;
+		let model_load = (!artifact.storage.is_empty()).then(|| self.native_dispatch(program.module as Ptr, NATIVE_MODEL_LOAD_SYMBOL, element, NATIVE_MODEL_LOAD_LAYOUT, block, 0, 0)).transpose()?;
 		Ok((program, forward, epoch, model_load))
 		}
 	}
@@ -6740,7 +6761,7 @@ unsafe fn launch_native_cpu(cpu: &NativeCpuProgram, entry: NativeEntry, argument
 }
 
 impl NativeProgram {
-	fn load(gpu: &'static Gpu, artifact: NativeArtifact, graph: &Graph, schedule: NativeSchedule, register_values: u32, waves: u32) -> Result<Self> {
+	fn load(gpu: &'static Gpu, artifact: NativeArtifact, graph: &Graph, schedule: NativeSchedule) -> Result<Self> {
 		native_artifact_contract(&artifact)?;
 		require(artifact.backend.backend() == gpu.backend, format!("native artifact backend {:?} does not match device {:?}", artifact.backend.backend(), gpu.backend))?;
 		let (backend, forward, epoch, model_load) = match &gpu.driver {
@@ -6753,18 +6774,18 @@ impl NativeProgram {
 			}
 			#[cfg(amd)]
 			Driver::Hsa(driver) => {
-				let (program, forward, epoch, model_load) = unsafe { driver.load_native(&artifact, waves)? };
+				let (program, forward, epoch, model_load) = unsafe { driver.load_native(&artifact, schedule.block)? };
 				(NativeBackend::Amd(program), forward, epoch, model_load)
 			}
 			#[cfg(nvidia)]
 			Driver::Cuda(driver) => {
-				let (program, forward, epoch, model_load) = unsafe { driver.load_native(&artifact, waves, schedule.shared_values, register_values)? };
+				let (program, forward, epoch, model_load) = unsafe { driver.load_native(&artifact, schedule.block, schedule.shared_values, schedule.register_values)? };
 				(NativeBackend::Nvidia(program), forward, epoch, model_load)
 			}
 		};
 		let entrypoints = [Some(NATIVE_FORWARD_SYMBOL), epoch.map(|_| NATIVE_EPOCH_SYMBOL), model_load.map(|_| NATIVE_MODEL_LOAD_SYMBOL)].into_iter().flatten().collect::<Vec<_>>().join(",");
 		debug(&format!("native load key={} path={} entrypoints={entrypoints}", artifact.path.parent().and_then(Path::file_name).and_then(|key| key.to_str()).unwrap_or("unknown"), artifact.path.display()))?; let block = forward.geometry.block.max(epoch.map_or(0, |dispatch| dispatch.geometry.block));
-		let reduction_values = block.checked_mul(register_values).ok_or_else(|| RecipeError::new("native contraction lane reduction overflows"))?;
+		let reduction_values = block.checked_mul(schedule.register_values).ok_or_else(|| RecipeError::new("native contraction lane reduction overflows"))?;
 		let gradient_values = native_gradient_values(graph.parameters.len(), &schedule.contractions)?;
 		Ok(Self { gpu, artifact, backend, forward, epoch, model_load, tile: schedule.tile, contractions: schedule.contractions, shared_values: schedule.shared_values, reduction_values, gradient_values })
 	}
@@ -6777,37 +6798,29 @@ impl NativeProgram {
 		}
 	}
 
-	fn launch_forward(&self, arguments: &mut [Ptr]) -> Result<()> {
-		self.launch(NativeEntry::Forward, arguments, self.forward.geometry.threads()?)
-	}
+	fn launch_forward(&self, arguments: &mut [Ptr]) -> Result<()> { self.launch(NativeEntry::Forward, arguments) }
 
-	fn launch_epoch(&self, arguments: &mut [Ptr]) -> Result<()> {
-		let dispatch = self.dispatch(NativeEntry::Epoch)?;
-		self.launch(NativeEntry::Epoch, arguments, dispatch.geometry.threads()?)
-	}
+	fn launch_epoch(&self, arguments: &mut [Ptr]) -> Result<()> { self.launch(NativeEntry::Epoch, arguments) }
 
-	fn launch_model_load(&self, arguments: &mut [Ptr]) -> Result<()> {
-		let dispatch = self.dispatch(NativeEntry::ModelLoad)?;
-		self.launch(NativeEntry::ModelLoad, arguments, dispatch.geometry.threads()?)
-	}
+	fn launch_model_load(&self, arguments: &mut [Ptr]) -> Result<()> { self.launch(NativeEntry::ModelLoad, arguments) }
 
-	fn launch(&self, entry: NativeEntry, arguments: &mut [Ptr], threads: u32) -> Result<()> {
+	fn launch(&self, entry: NativeEntry, arguments: &mut [Ptr]) -> Result<()> {
 		let gpu = self.gpu;
 		require(!INTERRUPTED.load(Ordering::Acquire), "interrupted before native dispatch")?;
 		let dispatch = self.dispatch(entry)?;
 		require(arguments.len() == dispatch.kernel.layout.len(), "native argument count is invalid")?;
 		gpu.activate()?;
-		let block = dispatch.geometry.block;
 		let values = if matches!(entry, NativeEntry::ModelLoad) { 0 } else { self.shared_values.max(self.reduction_values) };
 		let dynamic = values.checked_mul(u32::from(dispatch.kernel.element)).ok_or_else(|| RecipeError::new("native shared memory size overflows"))?;
 		let shared = dispatch.kernel.shared.checked_add(dynamic).ok_or_else(|| RecipeError::new("native shared memory size overflows"))?;
 		require(shared <= gpu.shared_limit, "native shared memory exceeds device limit")?;
 		let _guard = gpu.dispatch.lock().map_err(|_| RecipeError::new("GPU dispatch lock is poisoned"))?;
 		unsafe {
-			match (&self.backend, &gpu.driver) {
-				(NativeBackend::Cpu(cpu), Driver::Cpu) => launch_native_cpu(cpu, entry, arguments),
+			match &self.backend {
+				NativeBackend::Cpu(cpu) => launch_native_cpu(cpu, entry, arguments),
 				#[cfg(amd)]
-				(NativeBackend::Amd(program), Driver::Hsa(driver)) => {
+				NativeBackend::Amd(program) => {
+					let (driver, threads, block) = (program.driver, dispatch.geometry.threads()?, dispatch.geometry.block);
 					require(program.executable.handle != 0, "native AMD executable is absent")?;
 					let kernarg = program.kernarg as Ptr;
 					ptr::write_bytes(kernarg.cast::<u8>(), 0, program.kernarg_size);
@@ -6843,12 +6856,12 @@ impl NativeProgram {
 					require(completed == 0, "native AMD dispatch failed")
 				}
 				#[cfg(nvidia)]
-				(NativeBackend::Nvidia(program), Driver::Cuda(driver)) => {
+				NativeBackend::Nvidia(program) => {
+					let (driver, threads, block) = (program.driver, dispatch.geometry.threads()?, dispatch.geometry.block);
 					require(program.module != 0, "native NVIDIA module is absent")?;
 					let stream = ptr::null_mut();
 					driver_status(Backend::Nvidia, (driver.launch)(dispatch.kernel.object as usize, threads / block, 1, 1, block, 1, 1, dynamic, stream, arguments.as_mut_ptr(), ptr::null_mut()), "native dispatch")
 				}
-				_ => Err(RecipeError::new("native program backend changed after loading")),
 			}
 		}
 	}
@@ -6895,7 +6908,7 @@ fn load_amd_gpu(runtime: &std::sync::Arc<Library>, info: HsaInfo, cpu_agent: u64
 		let properties = fs::read_to_string(&path).map_err(|error| RecipeError::new(format!("cannot read {path}: {error}")))?;
 		let gfx = kfd_property(&properties, "gfx_target_version")?;
 		let target = format!("gfx{}{}{}", gfx / 10000, gfx / 100 % 100, gfx % 100);
-		let native_target = BackendTarget::Amd { architecture: target.clone() };
+		let native_target = BackendTarget::new(Backend::Amd, target.clone());
 		let reader_create: unsafe extern "C" fn(*const c_void, usize, *mut u64) -> i32 = runtime.function(b"hsa_code_object_reader_create_from_memory\0")?;
 		let reader_destroy: unsafe extern "C" fn(u64) -> i32 = runtime.function(b"hsa_code_object_reader_destroy\0")?;
 		let executable_create: unsafe extern "C" fn(i32, i32, Ptr, *mut u64) -> i32 = runtime.function(b"hsa_executable_create_alt\0")?;
@@ -6957,7 +6970,7 @@ fn load_nvidia() -> Result<Vec<Gpu>> {
 				check(attribute(output, kind, device), action)?;
 			}
 			require(compute_major > 0 && compute_minor >= 0, "Nvidia compute capability is invalid")?;
-			let native_target = BackendTarget::Nvidia { architecture: format!("sm_{compute_major}{compute_minor}") };
+			let native_target = BackendTarget::new(Backend::Nvidia, format!("sm_{compute_major}{compute_minor}"));
 			check(create(&mut context, 0, device), "context creation")?;
 			let cuda = Cuda { _runtime: runtime.clone(), context, set: runtime.function(b"cuCtxSetCurrent\0")?, allocate: runtime.function(b"cuMemAlloc_v2\0")?, free: runtime.function(b"cuMemFree_v2\0")?, upload: runtime.function(b"cuMemcpyHtoD_v2\0")?, download: runtime.function(b"cuMemcpyDtoH_v2\0")?, synchronize: runtime.function(b"cuCtxSynchronize\0")?, launch: runtime.function(b"cuLaunchKernel\0")?, load, unload, function, function_attribute, occupancy, cus: cus as u32, wave: wave as u32, workgroup: workgroup as u32, block_lds: block_lds as u32, sm_lds: sm_lds as u32, registers: registers as u32, threads: threads as u32 };
 			Ok(Gpu { name: format!("nv{index}"), backend: Backend::Nvidia, native_target, driver: Driver::Cuda(cuda), memory: memory as u64, shared_limit: (block_lds as u32).min(sm_lds as u32), dispatch: Mutex::new(()) })
@@ -7942,26 +7955,20 @@ struct Geometry {
 impl Geometry {
 	pub fn threads(self) -> Result<u32> { self.groups.checked_mul(self.block).filter(|value| *value != 0).ok_or_else(|| RecipeError::new("GPU launch size overflows")) }
 }
+/// The grid a scheduled workgroup dispatches on. The schedule sized every tile
+/// and the reduction buffer for one workgroup width, so the dispatch launches
+/// that width and the device only says whether it can host it.
 #[cfg(any(amd, nvidia))]
-fn geometry(cus: u32, wave: u32, workgroup: u32, lds: u32, groups_per_cu: u32, resources: Resources) -> Result<Geometry> {
-	require(wave != 0 && wave <= workgroup && wave <= resources.max_block, "GPU wave exceeds kernel workgroup")?;
-	let waves = groups_per_cu.min(workgroup / wave).min(resources.max_block / wave);
-	require(waves != 0, "GPU has no resident wave")?;
-	let block = waves.checked_mul(wave).ok_or_else(|| RecipeError::new("GPU workgroup size overflows"))?;
+fn geometry(cus: u32, wave: u32, workgroup: u32, lds: u32, block: u32, resources: Resources) -> Result<Geometry> {
+	require(wave != 0 && block != 0 && block % wave == 0, "GPU workgroup is not whole waves")?;
+	require(block <= workgroup && block <= resources.max_block, "GPU workgroup exceeds kernel workgroup")?;
 	require(resources.shared <= lds, "GPU tile exceeds local memory")?;
 	Ok(Geometry { groups: cus, block })
 }
-#[cfg(amd)]
-fn amd(cus: u32, wave: u32, workgroup: u32, lds: u32, waves: u32, resources: Resources) -> Result<Geometry> {
-	let block = wave.checked_mul(waves).ok_or_else(|| RecipeError::new("AMD workgroup size overflows"))?;
-	require(wave != 0 && block <= workgroup && block <= resources.max_block && waves != 0, "AMD workgroup geometry is invalid")?;
-	require(resources.shared <= lds, "AMD workgroup exceeds local memory")?;
-	Ok(Geometry { groups: cus, block })
-}
 #[cfg(nvidia)]
-fn nvidia(cus: u32, wave: u32, workgroup: u32, block_lds: u32, sm_lds: u32, waves_per_cu: u32, resources: Resources) -> Result<Geometry> {
+fn nvidia(cus: u32, wave: u32, workgroup: u32, block_lds: u32, sm_lds: u32, block: u32, resources: Resources) -> Result<Geometry> {
 	require(resources.shared <= block_lds, "Nvidia tile exceeds workgroup shared memory")?;
-	geometry(cus, wave, workgroup, sm_lds, waves_per_cu, resources)
+	geometry(cus, wave, workgroup, sm_lds, block, resources)
 }
 pub trait IntoDataSources {
 	const AUTO: bool = false;
