@@ -505,12 +505,23 @@ fn text<'a>(manifest: &'a str, key: &str) -> BuildResult<&'a str> { setting(mani
 /// same way as an unserved platform.
 fn configured(manifest: &str, key: &str, os: &str) -> BuildResult<Option<String>> {
 	let entries = setting(manifest, key)?.trim().strip_prefix('{').and_then(|value| value.strip_suffix('}')).ok_or_else(|| io::Error::other(format!("{key} must be a platform table")))?;
-	let Some(entry) = entries.split(',').map(str::trim).find_map(|entry| entry.strip_prefix(&format!("{os} = \""))) else { return Ok(None) };
-	let value = entry.strip_suffix('"').ok_or_else(|| io::Error::other(format!("{key} entry for {os} must be quoted")))?;
+	// A flag list is one value that may hold a separator of its own, so an entry
+	// runs to its closing quote rather than to the next comma.
+	let Some((_, entry)) = entries.split_once(&format!(" {os} = \"")) else { return Ok(None) };
+	let value = entry.split_once('"').map(|(value, _)| value).ok_or_else(|| io::Error::other(format!("{key} entry for {os} must be quoted")))?;
 	let Some(reference) = value.strip_prefix('$') else { return Ok(Some(value.to_owned())) };
 	let (name, inside) = reference.split_once('/').unwrap_or((reference, ""));
-	println!("cargo:rerun-if-env-changed={name}");
 	Ok(env::var_os(name).map(PathBuf::from).map(|root| if inside.is_empty() { root } else { root.join(inside) }.to_string_lossy().into_owned()))
+}
+/// Declare every environment reference this platform's toolchain tables name.
+/// A probe that short-circuits still leaves the build watching the variable a
+/// later probe would have read, so moving a toolkit always reconfigures.
+fn declare_environment(manifest: &str, os: &str) {
+	let marker = format!("{os} = \"$");
+	for line in manifest.lines() {
+		let Some((_, reference)) = line.split_once(&marker) else { continue };
+		println!("cargo:rerun-if-env-changed={}", reference.split(['/', '"']).next().unwrap_or_default());
+	}
 }
 fn platform(manifest: &str, key: &str, os: &str) -> BuildResult<String> { configured(manifest, key, os)?.ok_or_else(|| io::Error::other(format!("{key} is not configured for {os}")).into()) }
 /// The libdevice bitcode always sits at the same place inside a CUDA toolkit, so
@@ -588,7 +599,6 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -
 	println!("cargo:rustc-env=RECIPE_NV_RUNTIME={}", platform(manifest, "nvidia-runtime", os)?);
 	println!("cargo:rustc-env=RECIPE_NV_DEVICE_LIBRARY={}", nvidia_device_library(manifest, os)?.ok_or_else(|| io::Error::other(format!("nvidia-toolkit is not configured for {os}")))?.display());
 	println!("cargo:rustc-env=RECIPE_NV_PTX_VERSION=+{}", text(manifest, "nvidia-ptx")?);
-	println!("cargo:rustc-env=RECIPE_NV_PTX_GENERATOR={}", platform(manifest, "nvidia-ptx-generator", os)?);
 	Ok(())
 }
 fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
@@ -597,9 +607,13 @@ fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 	for (pattern, replacement) in CPU_REPLACEMENTS {
 		ir = ir.replace(pattern, replacement);
 	}
+	// The compiler drives the linker on the first model a run compiles, so both
+	// are a configuration requirement rather than a first-use surprise.
 	let clang = platform(manifest, "cpu-compiler", os)?;
-	if !Path::new(&clang).exists() {
-		return Err(io::Error::other(format!("cpu-compiler {clang:?} is absent")).into())
+	for (key, tool) in [("cpu-compiler", &clang), ("cpu-linker", &platform(manifest, "cpu-linker", os)?)] {
+		if !Path::new(tool).exists() {
+			return Err(io::Error::other(format!("{key} {tool:?} is absent")).into())
+		}
 	}
 	let mut values = Vec::new();
 	for (suffix, contents) in precision_sources(ir, schedule)? {
@@ -611,7 +625,7 @@ fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 	println!("cargo:rustc-env=RECIPE_CPU_IR={}", values.join("\x3b"));
 	println!("cargo:rustc-env=RECIPE_CPU_COMPILER={clang}");
 	println!("cargo:rustc-env=RECIPE_CPU_TARGET={target}");
-	for (key, environment) in [("null-device", "RECIPE_NULL_DEVICE"), ("cpu-library-flags", "RECIPE_CPU_LIBRARY_FLAGS"), ("cpu-entry-linkage", "RECIPE_CPU_ENTRY_LINKAGE")] {
+	for (key, environment) in [("null-device", "RECIPE_NULL_DEVICE"), ("cpu-linker", "RECIPE_CPU_LINKER"), ("cpu-library-flags", "RECIPE_CPU_LIBRARY_FLAGS"), ("cpu-link-flags", "RECIPE_CPU_LINK_FLAGS"), ("cpu-entry-linkage", "RECIPE_CPU_ENTRY_LINKAGE"), ("cpu-module-suffix", "RECIPE_CPU_MODULE_SUFFIX")] {
 		println!("cargo:rustc-env={environment}={}", platform(manifest, key, os)?);
 	}
 	Ok(())
@@ -684,12 +698,21 @@ fn main() -> BuildResult<()> {
 	println!("cargo::rustc-check-cfg=cfg(amd)");
 	println!("cargo::rustc-check-cfg=cfg(nvidia)");
 	let os = env::var("CARGO_CFG_TARGET_OS")?;
+	declare_environment(&manifest, &os);
 	let installed = |key: &str| -> BuildResult<bool> { Ok(configured(&manifest, key, &os)?.is_some_and(|path| Path::new(&path).exists())) };
 	compile_cpu(&manifest, &out, &os, schedule)?;
 	// GPU driver stubs and library search paths are host-arch: cross-compiled builds are CPU-only.
 	let native = env::var("TARGET")? == env::var("HOST")?;
 	let amd = native && installed("hsa-compiler")? && installed("hsa-device-library")?;
-	let nvidia = native && installed("nvidia-compiler")? && installed("nvidia-ptx-generator")? && nvidia_device_library(&manifest, &os)?.is_some_and(|library| library.exists());
+	// An installed toolkit that cannot serve a build is a broken installation and
+	// says so, rather than leaving the device quietly out of the build.
+	let toolkit = nvidia_device_library(&manifest, &os)?;
+	if let Some(library) = &toolkit {
+		if !library.exists() {
+			return Err(io::Error::other(format!("nvidia-toolkit is installed but its device library {} is absent", library.display())).into())
+		}
+	}
+	let nvidia = native && installed("nvidia-compiler")? && toolkit.is_some();
 	if amd {
 		println!("cargo:rustc-cfg=amd");
 		compile_amd(&manifest, &out, &os, schedule)?;

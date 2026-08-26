@@ -34,10 +34,18 @@ attention-query-tile = 24
 # followed by the path of the tool inside that root.
 null-device = { linux = "/dev/null", macos = "/dev/null", windows = "NUL" }
 cpu-compiler = { linux = "/usr/bin/clang", macos = "/usr/bin/clang", windows = "$ProgramFiles/LLVM/bin/clang.exe" }
+# The linker the compiler drives. The build requires it, so a toolchain missing
+# it fails at configuration rather than at the first model a run compiles.
+cpu-linker = { linux = "/usr/bin/ld", macos = "/usr/bin/ld", windows = "$ProgramFiles/LLVM/bin/lld-link.exe" }
 # A Windows dynamic library is position independent already, and rejects the
 # flag that asks for it, while it exports an entry only when the entry says so.
 cpu-library-flags = { linux = "-fPIC", macos = "-fPIC", windows = "" }
 cpu-entry-linkage = { linux = "", macos = "", windows = "dllexport " }
+# The generated module calls nothing, so a Windows artifact links against no C
+# runtime and needs no module entry of its own. It still owes the linker the
+# marker that says the module uses floating point, which a C runtime would own.
+cpu-link-flags = { linux = "", macos = "", windows = "-nostdlib -fuse-ld=lld -Wl,-noentry" }
+cpu-module-suffix = { linux = "", macos = "", windows = "@_fltused = dso_local constant i32 39029" }
 hsa-compiler = { linux = "/opt/rocm/lib/llvm/bin/clang" }
 hsa-runtime = { linux = "libhsa-runtime64.so.1" }
 hsa-device-library = { linux = "/opt/rocm/amdgcn/bitcode/ocml.bc" }
@@ -51,7 +59,6 @@ nvidia-compiler = { linux = "/usr/bin/clang", windows = "$ProgramFiles/LLVM/bin/
 nvidia-runtime = { linux = "libcuda.so.1", windows = "nvcuda.dll" }
 nvidia-toolkit = { linux = "/opt/cuda", windows = "$CUDA_PATH" }
 nvidia-device-library = "nvvm/libdevice/libdevice.10.bc"
-nvidia-ptx-generator = { linux = "/usr/bin/llc", windows = "$ProgramFiles/LLVM/bin/llc.exe" }
 
 [package.metadata.train]
 epochs = 210

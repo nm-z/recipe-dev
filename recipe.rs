@@ -1038,9 +1038,19 @@ pub(crate) struct NativePrecision {
 /// dynamic-library export.
 fn native_entry_prefix(backend: Backend) -> Result<&'static str> {
 	match backend {
-		Backend::Cpu => option_env!("RECIPE_CPU_ENTRY_LINKAGE").ok_or_else(|| RecipeError::new("CPU native entry linkage is unavailable")),
+		Backend::Cpu => native_cpu_setting("entry-linkage"),
 		Backend::Amd => Ok("protected amdgpu_kernel "),
 		Backend::Nvidia => Ok("protected ptx_kernel "),
+	}
+}
+
+/// What a backend's module carries beyond its own definitions. A CPU module
+/// links without a runtime library, so the platform states whatever that
+/// runtime would otherwise have owed the linker.
+fn native_module_suffix(backend: Backend) -> Result<&'static str> {
+	match backend {
+		Backend::Cpu => native_cpu_setting("module-suffix"),
+		Backend::Amd | Backend::Nvidia => Ok(""),
 	}
 }
 
@@ -2442,7 +2452,9 @@ impl NativeModelIr {
 			body.push_str("ret void\n}\n");
 		}
 		ir.push_str(&body);
-		Ok(prune_internal_definitions(ir))
+		let mut ir = prune_internal_definitions(ir);
+		ir.push_str(native_module_suffix(backend)?);
+		Ok(ir)
 	}
 
 	fn emit_loss_and_seed(&self, backend: Backend, loss: LossFunction, model_ty: &str, state_precision: Compute, state_ty: &str, pointer: &str, model_align: usize, state_align: usize) -> Result<String> {
@@ -2778,19 +2790,42 @@ impl Drop for NativeTemporaryFiles {
 /// reader of that directory asks here rather than deciding again.
 fn home_directory() -> Result<PathBuf> { std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).ok_or_else(|| RecipeError::new("home directory is absent")) }
 
+/// The name this host answers to, asked of the platform that owns it rather
+/// than of a file only one platform keeps. Every device label a run prints and
+/// every qualified name it accepts is built from this one answer.
+fn host_name() -> Result<String> {
+	#[cfg(unix)]
+	{
+		let mut name = [0_u8; 256];
+		require(unsafe { gethostname(name.as_mut_ptr().cast(), name.len()) } == 0, "cannot read the host name")?;
+		let end = name.iter().position(|byte| *byte == 0).ok_or_else(|| RecipeError::new("the host name is not terminated"))?;
+		String::from_utf8(name[..end].to_vec()).map_err(|error| RecipeError::new(format!("the host name is not UTF-8: {error}")))
+	}
+	#[cfg(windows)]
+	{
+		let mut name = [0_u16; 256];
+		let mut length = name.len() as u32;
+		require(unsafe { GetComputerNameExW(COMPUTER_NAME_DNS_HOSTNAME, name.as_mut_ptr(), &mut length) } != 0, "cannot read the host name")?;
+		String::from_utf16(&name[..length as usize]).map_err(|error| RecipeError::new(format!("the host name is not UTF-16: {error}")))
+	}
+}
+
 fn native_artifact_directory(key: &str) -> Result<PathBuf> {
 	require(!key.is_empty() && key != "." && key != ".." && !key.contains('/') && !key.contains('\\'), "native artifact key is not a single path component")?;
 	Ok(home_directory()?.join(".cache").join("recipe").join("native").join(key))
 }
 
-fn native_artifact_key(target: &BackendTarget, ir: &str) -> String {
+/// The identity of a compiled artifact: the device it targets, every configured
+/// value that decides what its compiler emits, and the program itself.
+fn native_artifact_key(target: &BackendTarget, ir: &str) -> Result<String> {
 	let mut hash = 14695981039346656037_u64;
-	for part in [b"recipe-native-v2".as_slice(), native_target_label(target).as_bytes(), ir.as_bytes()] {
+	let label = native_target_label(target);
+	for part in [b"recipe-native-v3".as_slice(), label.as_bytes()].into_iter().chain(native_toolchain(target)?.iter().map(|value| value.as_bytes())).chain([ir.as_bytes()]) {
 		for byte in (part.len() as u64).to_le_bytes().into_iter().chain(part.iter().copied()) {
 			hash = (hash ^ u64::from(byte)).wrapping_mul(1099511628211)
 		}
 	}
-	format!("recipe-native-{hash:016x}")
+	Ok(format!("recipe-native-{hash:016x}"))
 }
 
 /// Run a compiler and return whatever it wrote to its diagnostic stream, which
@@ -2842,6 +2877,20 @@ fn native_cpu_compiler() -> Result<&'static str> {
 	option_env!("RECIPE_CPU_COMPILER").ok_or_else(|| RecipeError::new("CPU native compiler is unavailable"))
 }
 
+/// One reader for the platform's CPU toolchain state, so the compile command,
+/// the emitted module, and the cache identity all name the same settings.
+fn native_cpu_setting(name: &'static str) -> Result<&'static str> {
+	option_env!("RECIPE_CPU_LINKER").filter(|_| name == "linker").or(option_env!("RECIPE_CPU_LIBRARY_FLAGS").filter(|_| name == "library-flags")).or(option_env!("RECIPE_CPU_LINK_FLAGS").filter(|_| name == "link-flags")).or(option_env!("RECIPE_CPU_ENTRY_LINKAGE").filter(|_| name == "entry-linkage")).or(option_env!("RECIPE_CPU_MODULE_SUFFIX").filter(|_| name == "module-suffix")).ok_or_else(|| RecipeError::new(format!("CPU native {name} is unavailable")))
+}
+
+fn native_nvidia_device_library() -> Result<&'static str> {
+	option_env!("RECIPE_NV_DEVICE_LIBRARY").ok_or_else(|| RecipeError::new("NVIDIA native device library is unavailable"))
+}
+
+fn native_nvidia_ptx_version() -> Result<&'static str> {
+	option_env!("RECIPE_NV_PTX_VERSION").ok_or_else(|| RecipeError::new("NVIDIA PTX version is unavailable"))
+}
+
 fn native_amd_compiler() -> Result<&'static str> {
 	option_env!("RECIPE_HSA_COMPILER").ok_or_else(|| RecipeError::new("AMD native compiler is unavailable"))
 }
@@ -2854,14 +2903,30 @@ fn native_amd_library(name: &'static str) -> Result<&'static str> {
 	option_env!("RECIPE_HSA_DEVICE_LIBRARY").filter(|_| name == "device").or(option_env!("RECIPE_HSA_CLOCK_LIBRARY").filter(|_| name == "clock")).or(option_env!("RECIPE_HSA_ABI_LIBRARY").filter(|_| name == "abi")).or(option_env!("RECIPE_HSA_FINITE_LIBRARY").filter(|_| name == "finite")).or(option_env!("RECIPE_HSA_MATH_LIBRARY").filter(|_| name == "math")).ok_or_else(|| RecipeError::new(format!("AMD native {name} library is unavailable")))
 }
 
-fn compile_native_artifact(target: &BackendTarget, source: &Path, output: &Path, bitcode: Option<&Path>, key: &str) -> Result<Vec<KernelResources>> {
+/// Every configured value that decides what a backend's compiler emits. The
+/// artifact cache is keyed by it, so a moved tool or an edited flag never reuses
+/// an artifact the previous toolchain built.
+fn native_toolchain(target: &BackendTarget) -> Result<Vec<&'static str>> {
+	Ok(match target {
+		BackendTarget::Cpu { .. } => vec![native_cpu_compiler()?, native_cpu_setting("linker")?, native_cpu_setting("library-flags")?, native_cpu_setting("link-flags")?, native_cpu_setting("entry-linkage")?, native_cpu_setting("module-suffix")?],
+		BackendTarget::Amd { .. } => ["device", "clock", "abi", "finite", "math"].into_iter().map(native_amd_library).collect::<Result<Vec<_>>>()?.into_iter().chain([native_amd_compiler()?]).collect(),
+		BackendTarget::Nvidia { .. } => vec![native_nvidia_compiler()?, native_nvidia_device_library()?, native_nvidia_ptx_version()?],
+	})
+}
+
+fn compile_native_artifact(target: &BackendTarget, source: &Path, output: &Path, key: &str) -> Result<Vec<KernelResources>> {
 	match target {
 		BackendTarget::Cpu { target } => {
 			let compiler = native_cpu_compiler()?;
 			let (target, _, _, _) = cpu_identity(target)?;
-			let flags = option_env!("RECIPE_CPU_LIBRARY_FLAGS").ok_or_else(|| RecipeError::new("CPU native library flags are unavailable"))?;
 			let mut command = Command::new(compiler);
-			command.args(["-target", target, "-march=native", "-Xclang", "-opaque-pointers", "-x", "ir", "-O2"]).args(flags.split_whitespace()).args(["-shared", "-o"]).arg(output).arg(source);
+			command.args(["-target", target, "-march=native", "-Xclang", "-opaque-pointers", "-x", "ir", "-O2"]);
+			// One command compiles and links, so the artifact is whatever the
+			// configured linker makes of a module that calls nothing outside itself.
+			for flags in [native_cpu_setting("library-flags")?, native_cpu_setting("link-flags")?] {
+				command.args(flags.split_whitespace());
+			}
+			command.args(["-shared", "-o"]).arg(output).arg(source);
 			native_command(command, "CPU LLVM IR compiler", key).map(|_| Vec::new())
 		}
 		BackendTarget::Amd { architecture } => {
@@ -2881,17 +2946,13 @@ fn compile_native_artifact(target: &BackendTarget, source: &Path, output: &Path,
 		}
 		BackendTarget::Nvidia { architecture } => {
 			let compiler = native_nvidia_compiler()?;
-			let device = option_env!("RECIPE_NV_DEVICE_LIBRARY").ok_or_else(|| RecipeError::new("NVIDIA native device library is unavailable"))?;
-			let bitcode = bitcode.ok_or_else(|| RecipeError::new("NVIDIA bitcode path is absent"))?;
-			let ptx_version = option_env!("RECIPE_NV_PTX_VERSION").ok_or_else(|| RecipeError::new("NVIDIA PTX version is unavailable"))?;
-			let mut llvm = Command::new(compiler);
-			llvm.args(["-target", "nvptx64-nvidia-cuda"]).arg(format!("-march={architecture}")).args(["-Xclang", "-target-feature", "-Xclang", ptx_version, "-O2", "-emit-llvm", "-c", "-x", "ir"]).arg(source.to_str().ok_or_else(|| RecipeError::new("native LLVM source path is not UTF-8"))?).args(["-Xclang", "-mlink-builtin-bitcode", "-Xclang", device, "-o"]).arg(bitcode);
-			native_command(llvm, "NVIDIA LLVM IR compiler", key)?;
-			// Both stages take the pinned ISA: the bitcode step rejects any target newer than its own default, and the generator stamps the version into the artifact so the driver JIT loads it on every driver at or above that version.
-			let generator = option_env!("RECIPE_NV_PTX_GENERATOR").ok_or_else(|| RecipeError::new("NVIDIA PTX generator is unavailable"))?;
-			let mut llc = Command::new(generator);
-			llc.args(["-march=nvptx64", &format!("-mcpu={architecture}"), &format!("-mattr={ptx_version}"), "-O2"]).arg(bitcode).args(["-o"]).arg(output);
-			native_command(llc, "NVIDIA PTX generator", key)?;
+			let ptx_version = native_nvidia_ptx_version()?;
+			// The compiler links the device library and emits the assembly in one
+			// pass, and the pinned ISA it stamps into the artifact is the version
+			// every driver at or above it will JIT.
+			let mut command = Command::new(compiler);
+			command.args(["-target", "nvptx64-nvidia-cuda"]).arg(format!("-march={architecture}")).args(["-Xclang", "-target-feature", "-Xclang", ptx_version, "-O2", "-S", "-x", "ir"]).arg(source).args(["-Xclang", "-mlink-builtin-bitcode", "-Xclang", native_nvidia_device_library()?, "-o"]).arg(output);
+			native_command(command, "NVIDIA LLVM IR compiler", key)?;
 			fs::read(output).and_then(|mut image| { image.push(0); fs::write(output, &image) }).map(|_| Vec::new()).map_err(|error| RecipeError::new(format!("cannot terminate native PTX artifact: {error}")))
 		}
 	}
@@ -2902,7 +2963,7 @@ pub(crate) fn compile_model(target: &BackendTarget, graph: &Graph, precision: Co
 	let model = NativeModelIr::from_graph(graph, rows, precision, schedule)?;
 	let matrix = match target { BackendTarget::Amd { architecture } if architecture.starts_with("gfx11") => Some(NativeMatrix::Gfx11), BackendTarget::Amd { architecture } if architecture.starts_with("gfx12") => Some(NativeMatrix::Gfx12), _ => None }.filter(|_| model.schedule.matrix);
 	let ir = model.emit(target.backend(), matrix, loss)?;
-	let key = native_artifact_key(target, &ir);
+	let key = native_artifact_key(target, &ir)?;
 	let directory = native_artifact_directory(&key)?;
 	fs::create_dir_all(&directory).map_err(|error| RecipeError::new(format!("cannot create native artifact directory: {error}")))?;
 	let path = directory.join(format!("artifact.{}", target.artifact_extension())); let cached = path.is_file(); debug(&format!("native artifact key={key} target={} arithmetic={} loss={} rows={rows} cache={} path={}", native_target_label(target).split(";features=").next().unwrap_or("unknown"), model.precision.model.label(), loss.map_or("none", |loss| loss.name()), if cached { "hit" } else { "miss" }, path.display()))?;
@@ -2913,8 +2974,7 @@ pub(crate) fn compile_model(target: &BackendTarget, graph: &Graph, precision: Co
 		let stem = format!(".recipe-native-{}-{serial}", std::process::id());
 		let source = directory.join(format!("{stem}.ll"));
 		let output = directory.join(format!("{stem}.{}", target.artifact_extension()));
-		let bitcode = (target.backend() == Backend::Nvidia).then(|| directory.join(format!("{stem}.bc")));
-		let temporary = NativeTemporaryFiles { paths: std::iter::once(source.clone()).chain(std::iter::once(output.clone())).chain(bitcode.iter().cloned()).collect() };
+		let temporary = NativeTemporaryFiles { paths: vec![source.clone(), output.clone()] };
 		fs::write(&source, ir).map_err(|error| RecipeError::new(format!("cannot write native LLVM IR: {error}")))?; debug(&format!("native source key={key} path={}", source.display()))?;
 		// The artifact is cached on disk, so this is the one moment the compiler's
 		// view of the kernel exists. A cooperative grid requires every workgroup to
@@ -2923,7 +2983,7 @@ pub(crate) fn compile_model(target: &BackendTarget, graph: &Graph, precision: Co
 		// nonzero occupancy here holds for every workgroup width the schedule can
 		// pick. It does not bound the tile: local memory is checked separately, and
 		// the schedule still does not resize itself from these numbers.
-		for kernel in compile_native_artifact(target, &source, &output, bitcode.as_deref(), &key)? {
+		for kernel in compile_native_artifact(target, &source, &output, &key)? {
 			debug(&format!("native kernel {} registers={} scalars={} occupancy={} waves per SIMD", kernel.name, kernel.registers, kernel.scalars, kernel.occupancy))?;
 			require(kernel.occupancy != 0, format!("native kernel {} cannot be resident at any workgroup width", kernel.name))?;
 		}
@@ -3486,7 +3546,7 @@ mod bundle {
 use std::{
 	collections::{BTreeMap, BTreeSet, HashMap},
 	error::Error,
-	ffi::c_void,
+	ffi::{OsStr, c_void},
 	fmt, fs,
 	io::{IsTerminal, Write},
 	mem::{size_of, size_of_val},
@@ -3508,12 +3568,32 @@ const DEBUG_LOG_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/recipe.log");
 const SIGINT: i32 = 2;
 const INTERRUPTED_EXIT: i32 = 128 + SIGINT;
 static SIGNAL: OnceLock<usize> = OnceLock::new();
-extern "C" fn interrupt(_: i32) {
+fn interrupted() {
 	if !INTERRUPTED.swap(true, Ordering::AcqRel) {
 		let message = b"\ninterrupt received, finishing checkpoint\n";
 		unsafe {
 			write(2, message.as_ptr().cast(), message.len());
 		}
+	}
+}
+#[cfg(unix)]
+extern "C" fn interrupt(_: i32) { interrupted() }
+#[cfg(windows)]
+unsafe extern "system" fn interrupt(_: u32) -> i32 {
+	interrupted();
+	CONSOLE_CTRL_HANDLED
+}
+/// Ask the platform to deliver its own interrupt: the console control event on
+/// Windows and the C signal on Unix. A run registers it once and the same
+/// checkpoint finishes either way.
+fn register_interrupt() -> usize {
+	#[cfg(unix)]
+	{
+		unsafe { signal(SIGINT, interrupt) }
+	}
+	#[cfg(windows)]
+	{
+		unsafe { SetConsoleCtrlHandler(interrupt, 1) as usize }
 	}
 }
 fn debug(message: &str) -> Result<()> {
@@ -5865,8 +5945,7 @@ impl NativeTape {
 		self.program.contractions.iter().flatten().map(|node| [node.forward, node.gradient, node.previous].map(|extent| format!("{}x{}x{}", extent.m, extent.n, extent.k)).join("/")).collect::<Vec<_>>().join(" ")
 	}
 	fn print_devices(&self) -> Result<()> {
-		let host = fs::read_to_string("/etc/hostname").map_err(|error| RecipeError::new(format!("cannot read hostname: {error}")))?;
-		eprintln!("{}:{}.{}", host.trim(), self.program.gpu.name, self.precision.model.label());
+		eprintln!("{}:{}.{}", host_name()?, self.program.gpu.name, self.precision.model.label());
 		Ok(())
 	}
 }
@@ -6278,9 +6357,11 @@ struct HsaPacket {
 type NvQuery = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
 struct Library(usize);
 impl Library {
-	fn open(name: &str) -> Result<Self> {
-		let name = format!("{name}\0");
-		let handle = unsafe { dlopen(name.as_ptr().cast(), 2) };
+	/// Load by the platform's own path encoding, so an artifact under an account
+	/// directory the platform does not spell in ASCII still opens.
+	fn open(name: impl AsRef<OsStr>) -> Result<Self> {
+		let name = name.as_ref();
+		let handle = unsafe { native_library(name) };
 		require(!handle.is_null(), format!("cannot load {name:?}"))?;
 		Ok(Self(handle as usize))
 	}
@@ -6303,8 +6384,7 @@ impl Drop for Library {
 }
 
 fn load_native_cpu(artifact: &NativeArtifact) -> Result<NativeCpuProgram> {
-	let path = artifact.path.to_str().ok_or_else(|| RecipeError::new("CPU native artifact path is not UTF-8"))?;
-	let library = Library::open(path)?;
+	let library = Library::open(&artifact.path)?;
 	let forward = library.function::<NativeForward>(&native_symbol(NATIVE_FORWARD_SYMBOL))?;
 	let epoch = |symbol: &str| -> Result<NativeCpuEpoch> { match artifact.precision.state.bytes() {
 		8 => library.function::<NativeEpochF64>(&native_symbol(symbol)).map(NativeCpuEpoch::F64),
@@ -6553,8 +6633,8 @@ fn device(name: Option<&str>) -> Result<&'static Gpu> {
 }
 fn selected_gpu() -> Result<&'static Gpu> {
 	let Some(name) = std::env::var("RECIPE_DEVICE").ok() else { return device(None) };
-	let host = fs::read_to_string("/etc/hostname").map_err(|error| RecipeError::new(format!("cannot read hostname: {error}")))?;
-	devices()?.iter().find(|gpu| gpu.name == name || format!("{}:{}", host.trim(), gpu.name) == name).ok_or_else(|| RecipeError::new(format!("GPU {name:?} is absent")))
+	let host = host_name()?;
+	devices()?.iter().find(|gpu| gpu.name == name || format!("{host}:{}", gpu.name) == name).ok_or_else(|| RecipeError::new(format!("GPU {name:?} is absent")))
 }
 #[cfg(amd)]
 type HsaInfo = unsafe extern "C" fn(u64, i32, Ptr) -> i32;
@@ -6995,19 +7075,41 @@ unsafe extern "C" {
 	fn dlsym(handle: Ptr, name: *const std::ffi::c_char) -> Ptr;
 	fn dlclose(handle: Ptr) -> i32;
 }
+/// A Unix path is bytes and a Windows path is UTF-16, so each platform hands its
+/// loader the name in the encoding that platform stores.
+#[cfg(unix)]
+unsafe fn native_library(name: &OsStr) -> Ptr {
+	use std::os::unix::ffi::OsStrExt;
+	let name = name.as_bytes().iter().copied().chain([0]).collect::<Vec<u8>>();
+	unsafe { dlopen(name.as_ptr().cast(), 2) }
+}
 #[cfg(windows)]
-unsafe fn dlopen(name: *const std::ffi::c_char, _: i32) -> Ptr { unsafe { LoadLibraryA(name) } }
+unsafe fn native_library(name: &OsStr) -> Ptr {
+	use std::os::windows::ffi::OsStrExt;
+	let name = name.encode_wide().chain([0]).collect::<Vec<u16>>();
+	unsafe { LoadLibraryW(name.as_ptr()) }
+}
 #[cfg(windows)]
 unsafe fn dlsym(handle: Ptr, name: *const std::ffi::c_char) -> Ptr { unsafe { GetProcAddress(handle, name) } }
 #[cfg(windows)]
+const COMPUTER_NAME_DNS_HOSTNAME: i32 = 1;
+#[cfg(windows)]
+const CONSOLE_CTRL_HANDLED: i32 = 1;
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-	fn LoadLibraryA(name: *const std::ffi::c_char) -> Ptr;
+	fn LoadLibraryW(name: *const u16) -> Ptr;
 	fn GetProcAddress(handle: Ptr, name: *const std::ffi::c_char) -> Ptr;
 	fn FreeLibrary(handle: Ptr) -> i32;
+	fn GetComputerNameExW(kind: i32, name: *mut u16, length: *mut u32) -> i32;
+	fn SetConsoleCtrlHandler(handler: unsafe extern "system" fn(u32) -> i32, add: i32) -> i32;
+}
+#[cfg(unix)]
+unsafe extern "C" {
+	fn gethostname(name: *mut std::ffi::c_char, length: usize) -> i32;
+	fn signal(number: i32, handler: extern "C" fn(i32)) -> usize;
 }
 unsafe extern "C" {
-	fn signal(number: i32, handler: extern "C" fn(i32)) -> usize;
 	#[cfg_attr(windows, link_name = "_write")]
 	fn write(file: i32, bytes: *const c_void, length: usize) -> isize;
 }
@@ -9984,7 +10086,7 @@ impl Train {
 		self
 	}
 	fn execute(&self, model: &Model, data: &Data, evaluation: bool) -> TrainingReport {
-		SIGNAL.get_or_init(|| unsafe { signal(SIGINT, interrupt) });
+		SIGNAL.get_or_init(register_interrupt);
 		INTERRUPT_CHECKPOINTED.store(false, Ordering::Release);
 		if INTERRUPTED.load(Ordering::Acquire) {
 			std::process::exit(INTERRUPTED_EXIT);
