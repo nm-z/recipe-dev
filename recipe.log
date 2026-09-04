@@ -1,0 +1,55 @@
+native schedule block=1 waves=1 registers=64 shared=28160 contractions=[Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 87 }, gradient: Tile { m: 8, n: 8, k: 1760 }, previous: Tile { m: 8, n: 8, k: 8 }, gradient_shape: Tile { m: 87, n: 8, k: 1760 }, parameters: 704 }), None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 1760 }, previous: Tile { m: 8, n: 8, k: 1 }, gradient_shape: Tile { m: 8, n: 1, k: 1760 }, parameters: 9 })] attention=[None, None, None]
+native artifact key=recipe-native-6ffdee066d54b277 target=target=x86_64-unknown-linux-gnu;compiler=/usr/bin/clang@clang version 22.1.8;cpu=haswell arithmetic=tf32 loss=mse rows=1760 cache=miss path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-6ffdee066d54b277/artifact.so
+native source key=recipe-native-6ffdee066d54b277 path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-6ffdee066d54b277/.recipe-native-723914-0.ll
+native compiler key=recipe-native-6ffdee066d54b277 role=CPU LLVM IR compiler command="/usr/bin/clang" "-target" "x86_64-unknown-linux-gnu" "-march=native" "-x" "ir" "-O2" "-fPIC" "-shared" "-o" "/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-6ffdee066d54b277/.recipe-native-723914-0.so" "/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-6ffdee066d54b277/.recipe-native-723914-0.ll"
+native load key=recipe-native-6ffdee066d54b277 path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-6ffdee066d54b277/artifact.so entrypoints=recipe_model_forward,recipe_model_epoch
+epoch 1 Full launch
+epoch 1 Full launch complete
+epoch 1 metric complete
+epoch 2 Full launch
+epoch 2 Full launch complete
+epoch 2 metric complete
+epoch 3 Full launch
+epoch 3 Full launch complete
+epoch 3 metric complete
+epoch 4 Full launch
+epoch 4 Full launch complete
+epoch 4 metric complete
+epoch 5 Full launch
+epoch 5 Full launch complete
+epoch 5 metric complete
+epoch 6 Full launch
+epoch 6 Full launch complete
+epoch 6 metric complete
+epoch 7 Full launch
+epoch 7 Full launch complete
+epoch 7 metric complete
+epoch 8 Full launch
+epoch 8 Full launch complete
+epoch 8 metric complete
+native schedule block=1 waves=1 registers=64 shared=12288 contractions=[Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 768 }, previous: Tile { m: 8, n: 8, k: 8 }, gradient_shape: Tile { m: 8, n: 8, k: 768 }, parameters: 72 }), None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 768 }, previous: Tile { m: 8, n: 8, k: 1 }, gradient_shape: Tile { m: 8, n: 1, k: 768 }, parameters: 9 })] attention=[None, None, None]
+native artifact key=recipe-native-41593ecca9f1c8e3 target=target=x86_64-unknown-linux-gnu;compiler=/usr/bin/clang@clang version 22.1.8;cpu=haswell arithmetic=tf32 loss=mse rows=768 cache=miss path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-41593ecca9f1c8e3/artifact.so
+native source key=recipe-native-41593ecca9f1c8e3 path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-41593ecca9f1c8e3/.recipe-native-723914-1.ll
+native compiler key=recipe-native-41593ecca9f1c8e3 role=CPU LLVM IR compiler command="/usr/bin/clang" "-target" "x86_64-unknown-linux-gnu" "-march=native" "-x" "ir" "-O2" "-fPIC" "-shared" "-o" "/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-41593ecca9f1c8e3/.recipe-native-723914-1.so" "/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-41593ecca9f1c8e3/.recipe-native-723914-1.ll"
+native load key=recipe-native-41593ecca9f1c8e3 path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-41593ecca9f1c8e3/artifact.so entrypoints=recipe_model_forward,recipe_model_epoch
+epoch 1 Full launch
+epoch 1 Full launch complete
+epoch 1 metric complete
+epoch 2 Optimizer launch
+epoch 2 Optimizer launch complete
+epoch 3 Full launch
+epoch 3 Full launch complete
+epoch 3 metric complete
+native schedule block=1 waves=1 registers=64 shared=28160 contractions=[None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 87 }, gradient: Tile { m: 8, n: 8, k: 1760 }, previous: Tile { m: 8, n: 8, k: 8 }, gradient_shape: Tile { m: 87, n: 8, k: 1760 }, parameters: 704 }), None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 1760 }, previous: Tile { m: 8, n: 8, k: 1 }, gradient_shape: Tile { m: 8, n: 1, k: 1760 }, parameters: 9 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 1 }, gradient: Tile { m: 8, n: 8, k: 1760 }, previous: Tile { m: 8, n: 8, k: 8 }, gradient_shape: Tile { m: 1, n: 8, k: 1760 }, parameters: 8 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 1760 }, previous: Tile { m: 8, n: 8, k: 1 }, gradient_shape: Tile { m: 8, n: 1, k: 1760 }, parameters: 9 })] attention=[None, None, None, None, None, None, None, None, None, None]
+native artifact key=recipe-native-de26f6e8561e3624 target=target=x86_64-unknown-linux-gnu;compiler=/usr/bin/clang@clang version 22.1.8;cpu=haswell arithmetic=tf32 loss=rmse rows=1760 cache=miss path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-de26f6e8561e3624/artifact.so
+native source key=recipe-native-de26f6e8561e3624 path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-de26f6e8561e3624/.recipe-native-723914-2.ll
+native compiler key=recipe-native-de26f6e8561e3624 role=CPU LLVM IR compiler command="/usr/bin/clang" "-target" "x86_64-unknown-linux-gnu" "-march=native" "-x" "ir" "-O2" "-fPIC" "-shared" "-o" "/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-de26f6e8561e3624/.recipe-native-723914-2.so" "/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-de26f6e8561e3624/.recipe-native-723914-2.ll"
+native load key=recipe-native-de26f6e8561e3624 path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-de26f6e8561e3624/artifact.so entrypoints=recipe_model_forward,recipe_model_epoch,recipe_model_load
+epoch 1 Full launch
+epoch 1 Full launch complete
+epoch 1 metric complete
+native schedule block=1 waves=1 registers=64 shared=7040 contractions=[None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 87 }, gradient: Tile { m: 8, n: 8, k: 440 }, previous: Tile { m: 8, n: 8, k: 8 }, gradient_shape: Tile { m: 87, n: 8, k: 440 }, parameters: 704 }), None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 440 }, previous: Tile { m: 8, n: 8, k: 1 }, gradient_shape: Tile { m: 8, n: 1, k: 440 }, parameters: 9 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 1 }, gradient: Tile { m: 8, n: 8, k: 440 }, previous: Tile { m: 8, n: 8, k: 8 }, gradient_shape: Tile { m: 1, n: 8, k: 440 }, parameters: 8 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 440 }, previous: Tile { m: 8, n: 8, k: 1 }, gradient_shape: Tile { m: 8, n: 1, k: 440 }, parameters: 9 })] attention=[None, None, None, None, None, None, None, None, None, None]
+native artifact key=recipe-native-bada626c07ef1574 target=target=x86_64-unknown-linux-gnu;compiler=/usr/bin/clang@clang version 22.1.8;cpu=haswell arithmetic=tf32 loss=none rows=440 cache=miss path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-bada626c07ef1574/artifact.so
+native source key=recipe-native-bada626c07ef1574 path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-bada626c07ef1574/.recipe-native-723914-3.ll
+native compiler key=recipe-native-bada626c07ef1574 role=CPU LLVM IR compiler command="/usr/bin/clang" "-target" "x86_64-unknown-linux-gnu" "-march=native" "-x" "ir" "-O2" "-fPIC" "-shared" "-o" "/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-bada626c07ef1574/.recipe-native-723914-3.so" "/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-bada626c07ef1574/.recipe-native-723914-3.ll"
+native load key=recipe-native-bada626c07ef1574 path=/home/nate/.cache/recipe-cold-610/.cache/recipe/native/recipe-native-bada626c07ef1574/artifact.so entrypoints=recipe_model_forward,recipe_model_load
