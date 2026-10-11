@@ -6079,7 +6079,9 @@ impl Kernel {
 #[cfg(nvidia)]
 struct Cuda {
 	_runtime: std::sync::Arc<Library>,
-	context: Ptr,
+	context: OnceLock<Ptr>,
+	ordinal: i32,
+	create: unsafe extern "C" fn(*mut Ptr, u32, i32) -> i32,
 	set: unsafe extern "C" fn(Ptr) -> i32,
 	allocate: unsafe extern "C" fn(*mut u64, usize) -> i32,
 	free: unsafe extern "C" fn(u64) -> i32,
@@ -6099,6 +6101,19 @@ struct Cuda {
 	sm_lds: u32,
 	registers: u32,
 	threads: u32,
+}
+#[cfg(nvidia)]
+impl Cuda {
+	/// Creates this device's context on first use. Enumerating the registry must not
+	/// occupy VRAM on every GPU in the host, only on the device a run actually uses.
+	fn establish(&self) -> Result<Ptr> {
+		if let Some(context) = self.context.get() {
+			return Ok(*context);
+		}
+		let mut created = ptr::null_mut();
+		driver_status(Backend::Nvidia, unsafe { (self.create)(&mut created, 0, self.ordinal) }, "context creation")?;
+		Ok(*self.context.get_or_init(|| created))
+	}
 }
 #[cfg(nvidia)]
 impl Kernel {
@@ -6258,7 +6273,7 @@ impl Gpu {
 		match &self.driver {
 			Driver::Cpu => Ok(()),
 			#[cfg(nvidia)]
-			Driver::Cuda(driver) => self.status(unsafe { (driver.set)(driver.context) }, "context"),
+			Driver::Cuda(driver) => self.status(unsafe { (driver.set)(driver.establish()?) }, "context"),
 			#[cfg(amd)]
 			Driver::Hsa(_) => Ok(()),
 		}
@@ -6395,7 +6410,7 @@ impl Gpu {
 				}
 				#[cfg(nvidia)]
 				Driver::Cuda(driver) => {
-					(driver.set)(driver.context);
+					(driver.set)(driver.context.get().copied().unwrap_or(ptr::null_mut()));
 					(driver.free)(pointer);
 				}
 				#[cfg(amd)]
@@ -6624,7 +6639,8 @@ impl Cuda {
 
 	unsafe fn load_native(&self, artifact: &NativeArtifact, waves: u32) -> Result<(NativeCudaProgram, Dispatch, Dispatch, Option<Dispatch>)> {
 		unsafe {
-		driver_status(Backend::Nvidia, (self.set)(self.context), "native context")?;
+		let context = self.establish()?;
+		driver_status(Backend::Nvidia, (self.set)(context), "native context")?;
 		let mut module = ptr::null_mut();
 		driver_status(Backend::Nvidia, (self.load)(&mut module, artifact.artifact.as_ptr().cast()), "native cubin load")?;
 		let program = NativeCudaProgram { module: module as usize, unload: self.unload };
@@ -6907,7 +6923,6 @@ fn load_nvidia() -> Result<Vec<Gpu>> {
 		check(count_devices(&mut count), "device enumeration")?;
 		let load_device = |device, index| -> Result<Gpu> {
 			let check = |s, a| driver_status(Backend::Nvidia, s, a);
-			let mut context = ptr::null_mut();
 			let (mut cus, mut wave, mut workgroup, mut block_lds, mut sm_lds, mut registers, mut threads, mut compute_major, mut compute_minor) = (0, 0, 0, 0, 0, 0, 0, 0, 0);
 			let mut memory = 0;
 			check(total(&mut memory, device), "VRAM size")?;
@@ -6916,8 +6931,7 @@ fn load_nvidia() -> Result<Vec<Gpu>> {
 			}
 			require(compute_major > 0 && compute_minor >= 0, "Nvidia compute capability is invalid")?;
 			let native_target = BackendTarget::Nvidia { architecture: format!("sm_{compute_major}{compute_minor}") };
-			check(create(&mut context, 0, device), "context creation")?;
-			let cuda = Cuda { _runtime: runtime.clone(), context, set: runtime.function(b"cuCtxSetCurrent\0")?, allocate: runtime.function(b"cuMemAlloc_v2\0")?, free: runtime.function(b"cuMemFree_v2\0")?, upload: runtime.function(b"cuMemcpyHtoD_v2\0")?, download: runtime.function(b"cuMemcpyDtoH_v2\0")?, synchronize: runtime.function(b"cuCtxSynchronize\0")?, launch: runtime.function(b"cuLaunchKernel\0")?, load, unload, function, function_attribute, occupancy, cus: cus as u32, wave: wave as u32, workgroup: workgroup as u32, block_lds: block_lds as u32, sm_lds: sm_lds as u32, registers: registers as u32, threads: threads as u32 };
+			let cuda = Cuda { _runtime: runtime.clone(), context: OnceLock::new(), ordinal: device, create, set: runtime.function(b"cuCtxSetCurrent\0")?, allocate: runtime.function(b"cuMemAlloc_v2\0")?, free: runtime.function(b"cuMemFree_v2\0")?, upload: runtime.function(b"cuMemcpyHtoD_v2\0")?, download: runtime.function(b"cuMemcpyDtoH_v2\0")?, synchronize: runtime.function(b"cuCtxSynchronize\0")?, launch: runtime.function(b"cuLaunchKernel\0")?, load, unload, function, function_attribute, occupancy, cus: cus as u32, wave: wave as u32, workgroup: workgroup as u32, block_lds: block_lds as u32, sm_lds: sm_lds as u32, registers: registers as u32, threads: threads as u32 };
 			Ok(Gpu { name: format!("nv{index}"), backend: Backend::Nvidia, native_target, driver: Driver::Cuda(cuda), memory: memory as u64, shared_limit: (block_lds as u32).min(sm_lds as u32), dispatch: Mutex::new(()) })
 		};
 		let mut found = Vec::new();
