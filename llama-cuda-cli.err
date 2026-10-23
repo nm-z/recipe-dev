@@ -1,0 +1,25 @@
+0.00.337.902 I llama_completion: llama backend init
+0.00.337.910 I llama_completion: load the model and apply lora adapter, if any
+0.04.529.796 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort
+0.23.526.683 I cmn          init: llama threadpool init, n_threads = 6
+0.24.000.703 I 
+0.24.000.769 I system_info: n_threads = 6 (n_threads_batch = 6) / 12 | CUDA : ARCHS = 520 | USE_GRAPHS = 1 | FA_QUANTS = q4_0-q4_0,q8_0-q8_0,f16-f16,bf16-bf16 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | REPACK = 1 | 
+0.24.000.772 I 
+0.24.000.848 I sampler seed: 4294967295
+0.24.000.876 I sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 20, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.24.000.888 I sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.24.000.889 I generate: n_ctx = 113920, n_batch = 2048, n_predict = 32, n_keep = 0
+0.24.000.889 I 
+0.25.477.897 I common_perf_print:    sampling time =       2.89 ms
+0.25.477.904 I common_perf_print:    samplers time =       0.47 ms /     8 tokens
+0.25.477.908 I common_perf_print:        load time =   19219.96 ms
+0.25.477.911 I common_perf_print: prompt eval time =     922.14 ms /     5 tokens (  184.43 ms per token,     5.42 tokens per second)
+0.25.477.913 I common_perf_print:        eval time =     551.82 ms /     2 runs   (  275.91 ms per token,     3.62 tokens per second)
+0.25.477.914 I common_perf_print:       total time =    1477.21 ms /     7 tokens
+0.25.477.915 I common_perf_print: unaccounted time =       0.36 ms /   0.0 %      (total - sampling - prompt eval - eval) / (total)
+0.25.477.916 I common_perf_print:    graphs reused =          1
+0.25.477.916 I common_perf_print:   graph reallocs =          0    /     0        (same size) / (changed size)

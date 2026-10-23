@@ -1,0 +1,785 @@
+.visible .func  (.param .b32 func_retval0) split_expert_layer(
+	.param .b64 split_expert_layer_param_0,
+	.param .b32 split_expert_layer_param_1,
+	.param .b32 split_expert_layer_param_2,
+	.param .b64 split_expert_layer_param_3,
+	.param .b64 split_expert_layer_param_4
+)                                       // @split_expert_layer
+{
+	.reg .pred 	%p<50>;
+	.reg .b32 	%r<120>;
+	.reg .b64 	%rd<72>;
+
+	ld.param.b64 	%rd34, [split_expert_layer_param_4];
+	ld.param.b32 	%r39, [split_expert_layer_param_1];
+	ld.param.b64 	%rd35, [split_expert_layer_param_0];
+	ld.global.b64 	%rd1, [%rd35];
+	ld.global.b64 	%rd2, [%rd35+8];
+	ld.global.b64 	%rd3, [%rd35+16];
+	ld.global.b64 	%rd4, [%rd35+24];
+	ld.global.b64 	%rd5, [%rd35+32];
+	ld.global.b64 	%rd6, [%rd35+40];
+	ld.global.b64 	%rd7, [%rd35+48];
+	ld.global.b64 	%rd8, [%rd35+56];
+	ld.global.b64 	%rd9, [%rd35+64];
+	ld.global.b64 	%rd10, [%rd35+72];
+	ld.global.b64 	%rd11, [%rd35+80];
+	ld.global.b64 	%rd12, [%rd35+88];
+	ld.global.b64 	%rd13, [%rd35+96];
+	ld.global.b64 	%rd14, [%rd35+104];
+	ld.global.b64 	%rd15, [%rd35+112];
+	ld.global.v2.b32 	{%r1, %r2}, [%rd35+128];
+	ld.global.b32 	%r3, [%rd35+140];
+	ld.global.b64 	%rd16, [%rd35+144];
+	ld.global.b64 	%rd17, [%rd35+152];
+	ld.global.b64 	%rd18, [%rd35+160];
+	mov.u32 	%r4, %tid.x;
+	mov.u32 	%r5, %ctaid.x;
+	mov.u32 	%r6, %ntid.x;
+	mad.lo.s32 	%r108, %r5, %r6, %r4;
+	setp.ne.b32 	%p3, %r108, 0;
+	mov.u64 	%rd19, %globaltimer;
+	add.s64 	%rd20, %rd19, 5000000000;
+	@%p3 bra 	$L__BB6_2;
+	st.global.b64 	[%rd34], %rd19;
+	st.global.v4.b32 	[%rd34+32], {0, 0, 0, 0};
+	st.global.b32 	[%rd34+48], 0;
+$L__BB6_2:                              // %when.71.done
+	{ // callseq 18, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b64 	param2;
+	.param .b32 	retval0;
+	st.param.b64 	[param2], %rd20;
+	st.param.b32 	[param1], %r39;
+	st.param.b64 	[param0], %rd2;
+	call.uni (retval0), p2p_wait, (param0, param1, param2);
+	ld.param.b32 	%r41, [retval0];
+	} // callseq 18
+	setp.eq.b32 	%p4, %r41, 0;
+	mov.b32 	%r119, 101;
+	@%p4 bra 	$L__BB6_52;
+	mov.u32 	%r7, %nctaid.x;
+	ld.param.b32 	%r40, [split_expert_layer_param_2];
+	mov.u64 	%rd21, %globaltimer;
+	@%p3 bra 	$L__BB6_5;
+	st.global.b64 	[%rd34+8], %rd21;
+$L__BB6_5:                              // %when.78.done
+	mul.lo.s32 	%r8, %r6, %r7;
+	mul.lo.s32 	%r9, %r1, %r40;
+	setp.ge.u32 	%p5, %r108, %r9;
+	@%p5 bra 	$L__BB6_10;
+	add.s32 	%r10, %r3, 1;
+	mov.b32 	%r106, %r108;
+	bra.uni 	$L__BB6_7;
+$L__BB6_9:                              // %when.99.done
+                                        //   in Loop: Header=BB6_7 Depth=1
+	mul.wide.u32 	%rd39, %r106, 4;
+	add.s64 	%rd40, %rd5, %rd39;
+	st.global.b32 	[%rd40], %r107;
+	add.s32 	%r106, %r106, %r8;
+	setp.lt.u32 	%p7, %r106, %r9;
+	@%p7 bra 	$L__BB6_7;
+	bra.uni 	$L__BB6_10;
+$L__BB6_7:                              // %loop.81.body
+                                        // =>This Inner Loop Header: Depth=1
+	div.u32 	%r42, %r106, %r1;
+	mul.lo.s32 	%r43, %r42, %r10;
+	mul.wide.u32 	%rd36, %r43, 4;
+	add.s64 	%rd37, %rd3, %rd36;
+	ld.volatile.global.b32 	%r44, [%rd37];
+	setp.eq.b32 	%p6, %r44, 0;
+	mov.b32 	%r107, 0f00000000;
+	@%p6 bra 	$L__BB6_9;
+                                        //   in Loop: Header=BB6_7 Depth=1
+	shl.b32 	%r45, %r42, 12;
+	mul.lo.s32 	%r46, %r42, %r1;
+	sub.s32 	%r47, %r106, %r46;
+	add.s32 	%r48, %r47, %r45;
+	mul.wide.u32 	%rd38, %r48, 4;
+	add.s64 	%rd22, %rd1, %rd38;
+	ld.volatile.global.b32 	%r107, [%rd22];
+	bra.uni 	$L__BB6_9;
+$L__BB6_10:                             // %loop.81.exit
+	mul.lo.s32 	%r11, %r3, %r9;
+	setp.ge.u32 	%p8, %r108, %r11;
+	@%p8 bra 	$L__BB6_12;
+$L__BB6_11:                             // %loop.107.body
+                                        // =>This Inner Loop Header: Depth=1
+	mul.wide.u32 	%rd41, %r108, 4;
+	add.s64 	%rd42, %rd9, %rd41;
+	st.global.b32 	[%rd42], 0;
+	add.s32 	%r108, %r108, %r8;
+	setp.lt.u32 	%p9, %r108, %r11;
+	@%p9 bra 	$L__BB6_11;
+$L__BB6_12:                             // %loop.107.exit
+	@%p3 bra 	$L__BB6_25;
+	setp.eq.b32 	%p10, %r40, 0;
+	mov.b32 	%r110, 0;
+	@%p10 bra 	$L__BB6_24;
+	add.s32 	%r12, %r3, 1;
+	add.s64 	%rd23, %rd3, 1028;
+	mov.b32 	%r110, 0;
+	mov.b32 	%r109, %r110;
+	bra.uni 	$L__BB6_15;
+$L__BB6_23:                             // %loop.126.exit
+                                        //   in Loop: Header=BB6_15 Depth=1
+	add.s32 	%r109, %r109, 1;
+	setp.ne.b32 	%p18, %r109, %r40;
+	@%p18 bra 	$L__BB6_15;
+	bra.uni 	$L__BB6_24;
+$L__BB6_15:                             // %loop.116.body
+                                        // =>This Loop Header: Depth=1
+                                        //     Child Loop BB6_17 Depth 2
+                                        //       Child Loop BB6_19 Depth 3
+	mul.lo.s32 	%r49, %r109, %r12;
+	mul.wide.u32 	%rd43, %r49, 4;
+	add.s64 	%rd24, %rd3, %rd43;
+	ld.volatile.global.b32 	%r13, [%rd24];
+	setp.eq.b32 	%p11, %r13, 0;
+	@%p11 bra 	$L__BB6_23;
+                                        //   in Loop: Header=BB6_15 Depth=1
+	mov.b32 	%r111, 0;
+	bra.uni 	$L__BB6_17;
+$L__BB6_21:                             // %when.155
+                                        //   in Loop: Header=BB6_17 Depth=2
+	add.s32 	%r16, %r110, 1;
+	mul.wide.u32 	%rd46, %r110, 4;
+	add.s64 	%rd47, %rd3, %rd46;
+	st.volatile.global.b32 	[%rd47+1028], %r14;
+	mov.b32 	%r110, %r16;
+$L__BB6_22:                             // %when.155.done
+                                        //   in Loop: Header=BB6_17 Depth=2
+	add.s32 	%r111, %r111, 1;
+	setp.ne.b32 	%p17, %r111, %r13;
+	@%p17 bra 	$L__BB6_17;
+	bra.uni 	$L__BB6_23;
+$L__BB6_17:                             // %loop.126.body
+                                        //   Parent Loop BB6_15 Depth=1
+                                        // =>  This Loop Header: Depth=2
+                                        //       Child Loop BB6_19 Depth 3
+	mul.wide.u32 	%rd44, %r111, 4;
+	add.s64 	%rd45, %rd24, %rd44;
+	ld.volatile.global.b32 	%r14, [%rd45+4];
+	setp.eq.b32 	%p12, %r110, 0;
+	@%p12 bra 	$L__BB6_21;
+                                        //   in Loop: Header=BB6_17 Depth=2
+	mov.b32 	%r112, 1;
+	mov.b64 	%rd71, %rd23;
+$L__BB6_19:                             // %loop.135.body
+                                        //   Parent Loop BB6_15 Depth=1
+                                        //     Parent Loop BB6_17 Depth=2
+                                        // =>    This Inner Loop Header: Depth=3
+	ld.volatile.global.b32 	%r15, [%rd71];
+	setp.ne.b32 	%p13, %r14, %r15;
+	setp.lt.u32 	%p14, %r112, %r110;
+	and.pred 	%p15, %p13, %p14;
+	add.s32 	%r112, %r112, 1;
+	add.s64 	%rd71, %rd71, 4;
+	@%p15 bra 	$L__BB6_19;
+                                        //   in Loop: Header=BB6_17 Depth=2
+	setp.eq.b32 	%p16, %r14, %r15;
+	@%p16 bra 	$L__BB6_22;
+	bra.uni 	$L__BB6_21;
+$L__BB6_24:                             // %loop.116.exit
+	st.volatile.global.b32 	[%rd3+1024], %r110;
+	st.global.b32 	[%rd34+56], %r110;
+$L__BB6_25:                             // %list.build.115.skip
+	shl.b32 	%r17, %r39, 6;
+	{ // callseq 19, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b32 	param2;
+	.param .b64 	param3;
+	.param .b32 	retval0;
+	st.param.b64 	[param3], %rd20;
+	st.param.b64 	[param1], %rd13;
+	st.param.b64 	[param0], %rd12;
+	st.param.b32 	[param2], %r17;
+	call.uni (retval0), split_grid, (param0, param1, param2, param3);
+	ld.param.b32 	%r50, [retval0];
+	} // callseq 19
+	setp.eq.b32 	%p19, %r50, 0;
+	mov.b32 	%r119, 102;
+	@%p19 bra 	$L__BB6_52;
+	{ // callseq 20, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b64 	param2;
+	.param .b32 	param3;
+	.param .b32 	param4;
+	.param .b32 	param5;
+	.param .b32 	param6;
+	.param .b32 	param7;
+	st.param.b32 	[param7], %r7;
+	st.param.b32 	[param6], %r5;
+	st.param.b32 	[param5], %r1;
+	st.param.b32 	[param4], %r1;
+	st.param.b32 	[param3], %r1;
+	st.param.b64 	[param2], %rd7;
+	st.param.b64 	[param1], %rd6;
+	st.param.b64 	[param0], %rd5;
+	call.uni packed_prepare, (param0, param1, param2, param3, param4, param5, param6, param7);
+	} // callseq 20
+	or.b32 	%r51, %r17, 1;
+	{ // callseq 21, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b32 	param2;
+	.param .b64 	param3;
+	.param .b32 	retval0;
+	st.param.b64 	[param3], %rd20;
+	st.param.b32 	[param2], %r51;
+	st.param.b64 	[param1], %rd13;
+	st.param.b64 	[param0], %rd12;
+	call.uni (retval0), split_grid, (param0, param1, param2, param3);
+	ld.param.b32 	%r52, [retval0];
+	} // callseq 21
+	setp.eq.b32 	%p20, %r52, 0;
+	mov.b32 	%r119, 103;
+	@%p20 bra 	$L__BB6_52;
+	ld.volatile.global.b32 	%r18, [%rd3+1024];
+	setp.eq.b32 	%p21, %r18, 0;
+	mov.b32 	%r113, 1;
+	@%p21 bra 	$L__BB6_48;
+	shl.b32 	%r19, %r2, 3;
+	or.b32 	%r20, %r17, 2;
+	mov.b32 	%r114, 0;
+	mov.b32 	%r113, 1;
+$L__BB6_30:                             // %loop.182.body
+                                        // =>This Loop Header: Depth=1
+                                        //     Child Loop BB6_36 Depth 2
+                                        //     Child Loop BB6_46 Depth 2
+	sub.s32 	%r53, %r18, %r114;
+	min.u32 	%r21, %r53, %r7;
+	div.u32 	%r22, %r5, %r21;
+	mul.lo.s32 	%r54, %r22, %r21;
+	sub.s32 	%r23, %r5, %r54;
+	add.s32 	%r55, %r21, %r7;
+	not.b32 	%r56, %r23;
+	add.s32 	%r57, %r55, %r56;
+	div.u32 	%r24, %r57, %r21;
+	add.s32 	%r58, %r23, %r114;
+	mul.wide.u32 	%rd48, %r58, 4;
+	add.s64 	%rd49, %rd3, %rd48;
+	ld.volatile.global.b32 	%r59, [%rd49+1028];
+	{ // callseq 22, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b32 	param2;
+	.param .b32 	param3;
+	.param .b64 	retval0;
+	st.param.b32 	[param3], %r59;
+	st.param.b32 	[param2], %r3;
+	st.param.b32 	[param1], %r40;
+	st.param.b64 	[param0], %rd3;
+	call.uni (retval0), mtp_group_cta, (param0, param1, param2, param3);
+	ld.param.b64 	%rd50, [retval0];
+	} // callseq 22
+	cvt.u32.u64 	%r25, %rd50;
+	popc.b32 	%r26, %r25;
+	setp.gt.u32 	%p22, %r26, 1;
+	setp.gt.u32 	%p23, %r26, 2;
+	setp.gt.u32 	%p24, %r26, 4;
+	selp.b32 	%r27, 2, 1, %p22;
+	selp.b32 	%r60, 4, %r27, %p23;
+	selp.b32 	%r28, 8, %r60, %p24;
+	mul.wide.u32 	%rd51, %r59, 40;
+	add.s64 	%rd52, %rd8, %rd51;
+	ld.global.b64 	%rd25, [%rd52];
+	ld.global.b64 	%rd26, [%rd52+8];
+	ld.global.b64 	%rd27, [%rd52+16];
+	ld.global.v2.b32 	{%r29, %r30}, [%rd52+24];
+	ld.global.b32 	%r31, [%rd52+32];
+	mul.wide.u32 	%rd53, %r23, 163840;
+	add.s64 	%rd28, %rd11, %rd53;
+	setp.ne.b32 	%p25, %r29, %r30;
+	add.s32 	%r61, %r29, -19;
+	setp.lt.u32 	%p26, %r61, -2;
+	or.pred 	%p27, %p25, %p26;
+	or.pred 	%p1, %p23, %p27;
+	@%p1 bra 	$L__BB6_32;
+	bra.uni 	$L__BB6_31;
+$L__BB6_32:                             // %wave.fused.241.separate
+                                        //   in Loop: Header=BB6_30 Depth=1
+	add.s64 	%rd29, %rd28, 20480;
+	{ // callseq 25, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b64 	param2;
+	.param .b64 	param3;
+	.param .b64 	param4;
+	.param .b32 	param5;
+	.param .b32 	param6;
+	.param .b32 	param7;
+	.param .b32 	param8;
+	.param .b32 	param9;
+	.param .b32 	param10;
+	.param .b32 	param11;
+	.param .b64 	param12;
+	.param .b32 	retval0;
+	st.param.b32 	[param11], %r24;
+	st.param.b32 	[param10], %r22;
+	st.param.b32 	[param9], %r25;
+	st.param.b32 	[param8], %r26;
+	st.param.b32 	[param7], %r28;
+	st.param.b32 	[param6], %r2;
+	st.param.b32 	[param5], %r1;
+	st.param.b64 	[param4], %rd28;
+	st.param.b64 	[param3], %rd7;
+	st.param.b64 	[param2], %rd6;
+	st.param.b32 	[param1], %r29;
+	st.param.b64 	[param0], %rd25;
+	call.uni (retval0), split_mv, (param0, param1, param2, param3, param4, param5, param6, param7, param8, param9, param10, param11, param12);
+	ld.param.b32 	%r64, [retval0];
+	} // callseq 25
+	{ // callseq 26, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b32 	param2;
+	.param .b32 	param3;
+	st.param.b32 	[param3], %r64;
+	st.param.b32 	[param1], %r22;
+	st.param.b64 	[param0], %rd34;
+	st.param.b32 	[param2], 0;
+	call.uni split_route_count, (param0, param1, param2, param3);
+	} // callseq 26
+	setp.eq.b32 	%p29, %r64, 0;
+	selp.b32 	%r65, 204, %r113, %p29;
+	{ // callseq 27, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b64 	param2;
+	.param .b64 	param3;
+	.param .b64 	param4;
+	.param .b32 	param5;
+	.param .b32 	param6;
+	.param .b32 	param7;
+	.param .b32 	param8;
+	.param .b32 	param9;
+	.param .b32 	param10;
+	.param .b32 	param11;
+	.param .b64 	param12;
+	.param .b32 	retval0;
+	st.param.b32 	[param11], %r24;
+	st.param.b32 	[param10], %r22;
+	st.param.b32 	[param9], %r25;
+	st.param.b32 	[param8], %r26;
+	st.param.b32 	[param7], %r28;
+	st.param.b32 	[param6], %r2;
+	st.param.b32 	[param5], %r1;
+	st.param.b64 	[param4], %rd29;
+	st.param.b64 	[param3], %rd7;
+	st.param.b64 	[param2], %rd6;
+	st.param.b32 	[param1], %r30;
+	st.param.b64 	[param0], %rd26;
+	call.uni (retval0), split_mv, (param0, param1, param2, param3, param4, param5, param6, param7, param8, param9, param10, param11, param12);
+	ld.param.b32 	%r66, [retval0];
+	} // callseq 27
+	{ // callseq 28, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b32 	param2;
+	.param .b32 	param3;
+	st.param.b32 	[param3], %r66;
+	st.param.b32 	[param1], %r22;
+	st.param.b64 	[param0], %rd34;
+	st.param.b32 	[param2], 0;
+	call.uni split_route_count, (param0, param1, param2, param3);
+	} // callseq 28
+	setp.eq.b32 	%p30, %r66, 0;
+	selp.b32 	%r115, 205, %r65, %p30;
+	bra.uni 	$L__BB6_33;
+$L__BB6_31:                             // %wave.fused.241
+                                        //   in Loop: Header=BB6_30 Depth=1
+	mul.lo.s32 	%r62, %r19, %r23;
+	mul.wide.u32 	%rd54, %r62, 4;
+	add.s64 	%rd55, %rd16, %rd54;
+	{ // callseq 23, 0
+	.param .b32 	param0;
+	.param .b32 	param1;
+	.param .b32 	param2;
+	.param .b32 	param3;
+	.param .b32 	param4;
+	.param .b64 	param5;
+	.param .b64 	param6;
+	.param .b64 	param7;
+	.param .b64 	param8;
+	.param .b64 	param9;
+	.param .b32 	param10;
+	.param .b32 	param11;
+	.param .b32 	param12;
+	.param .b32 	param13;
+	.param .b32 	retval0;
+	st.param.b32 	[param13], %r24;
+	st.param.b32 	[param12], %r22;
+	st.param.b32 	[param11], %r2;
+	st.param.b32 	[param10], %r1;
+	st.param.b64 	[param8], %rd7;
+	st.param.b64 	[param7], %rd6;
+	st.param.b64 	[param6], %rd26;
+	st.param.b64 	[param5], %rd25;
+	st.param.b32 	[param4], %r25;
+	st.param.b32 	[param2], %r26;
+	st.param.b32 	[param1], %r27;
+	st.param.b32 	[param0], %r29;
+	st.param.b64 	[param9], %rd55;
+	st.param.b32 	[param3], 16;
+	call.uni (retval0), packed_gate_up, (param0, param1, param2, param3, param4, param5, param6, param7, param8, param9, param10, param11, param12, param13);
+	ld.param.b32 	%r63, [retval0];
+	} // callseq 23
+	{ // callseq 24, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b32 	param2;
+	.param .b32 	param3;
+	st.param.b32 	[param3], %r63;
+	st.param.b32 	[param1], %r22;
+	st.param.b64 	[param0], %rd34;
+	st.param.b32 	[param2], 0;
+	call.uni split_route_count, (param0, param1, param2, param3);
+	} // callseq 24
+	setp.eq.b32 	%p28, %r63, 0;
+	selp.b32 	%r115, 206, %r113, %p28;
+$L__BB6_33:                             // %wave.fused.241.gate_up
+                                        //   in Loop: Header=BB6_30 Depth=1
+	div.u32 	%r67, %r114, %r7;
+	shl.b32 	%r68, %r67, 3;
+	add.s32 	%r32, %r68, %r20;
+	{ // callseq 29, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b32 	param2;
+	.param .b64 	param3;
+	.param .b32 	retval0;
+	st.param.b64 	[param3], %rd20;
+	st.param.b64 	[param1], %rd13;
+	st.param.b64 	[param0], %rd12;
+	st.param.b32 	[param2], %r32;
+	call.uni (retval0), split_grid, (param0, param1, param2, param3);
+	ld.param.b32 	%r69, [retval0];
+	} // callseq 29
+	setp.eq.b32 	%p31, %r69, 0;
+	mov.b32 	%r119, 106;
+	@%p31 bra 	$L__BB6_52;
+                                        //   in Loop: Header=BB6_30 Depth=1
+	mul.lo.s32 	%r34, %r24, %r6;
+	mad.lo.s32 	%r118, %r22, %r6, %r4;
+	setp.ge.u32 	%p32, %r118, %r19;
+	@%p32 bra 	$L__BB6_41;
+                                        //   in Loop: Header=BB6_30 Depth=1
+	mul.lo.s32 	%r33, %r26, %r2;
+	mul.lo.s32 	%r35, %r23, %r19;
+	not.pred 	%p33, %p1;
+	mov.b32 	%r116, %r118;
+	bra.uni 	$L__BB6_36;
+$L__BB6_40:                             // %when.296.done
+                                        //   in Loop: Header=BB6_36 Depth=2
+	add.s32 	%r116, %r116, %r34;
+	setp.lt.u32 	%p37, %r116, %r19;
+	@%p37 bra 	$L__BB6_36;
+	bra.uni 	$L__BB6_41;
+$L__BB6_36:                             // %loop.269.body
+                                        //   Parent Loop BB6_30 Depth=1
+                                        // =>  This Inner Loop Header: Depth=2
+	setp.ge.u32 	%p34, %r116, %r33;
+	mov.b32 	%r117, 0f00000000;
+	or.pred 	%p35, %p33, %p34;
+	@%p35 bra 	$L__BB6_38;
+                                        //   in Loop: Header=BB6_36 Depth=2
+	mul.wide.u32 	%rd58, %r116, 4;
+	add.s64 	%rd56, %rd28, %rd58;
+	// begin inline asm
+	ld.global.cg.f32 %r70, [%rd56];
+	// end inline asm
+	add.s64 	%rd57, %rd56, 20480;
+	// begin inline asm
+	ld.global.cg.f32 %r71, [%rd57];
+	// end inline asm
+	mul.rn.f32 	%r72, %r70, 0fBFB8AA3B;
+	ex2.approx.f32 	%r73, %r72;
+	add.rn.f32 	%r74, %r73, 0f3F800000;
+	rcp.rn.f32 	%r75, %r74;
+	mul.rn.f32 	%r76, %r70, %r75;
+	mul.rn.f32 	%r117, %r71, %r76;
+$L__BB6_38:                             // %when.279.done
+                                        //   in Loop: Header=BB6_36 Depth=2
+	or.pred 	%p2, %p1, %p34;
+	not.pred 	%p36, %p2;
+	@%p36 bra 	$L__BB6_40;
+                                        //   in Loop: Header=BB6_36 Depth=2
+	add.s32 	%r77, %r116, %r35;
+	mul.wide.u32 	%rd59, %r77, 4;
+	add.s64 	%rd31, %rd16, %rd59;
+	st.global.b32 	[%rd31], %r117;
+	bra.uni 	$L__BB6_40;
+$L__BB6_41:                             // %loop.269.exit
+                                        //   in Loop: Header=BB6_30 Depth=1
+	or.b32 	%r78, %r32, 1;
+	{ // callseq 30, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b32 	param2;
+	.param .b64 	param3;
+	.param .b32 	retval0;
+	st.param.b64 	[param3], %rd20;
+	st.param.b64 	[param1], %rd13;
+	st.param.b64 	[param0], %rd12;
+	st.param.b32 	[param2], %r78;
+	call.uni (retval0), split_grid, (param0, param1, param2, param3);
+	ld.param.b32 	%r79, [retval0];
+	} // callseq 30
+	setp.eq.b32 	%p38, %r79, 0;
+	mov.b32 	%r119, 107;
+	@%p38 bra 	$L__BB6_52;
+                                        //   in Loop: Header=BB6_30 Depth=1
+	shl.b32 	%r80, %r21, 3;
+	{ // callseq 31, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b64 	param2;
+	.param .b32 	param3;
+	.param .b32 	param4;
+	.param .b32 	param5;
+	.param .b32 	param6;
+	.param .b32 	param7;
+	st.param.b32 	[param7], %r7;
+	st.param.b32 	[param6], %r5;
+	st.param.b32 	[param3], %r2;
+	st.param.b64 	[param2], %rd18;
+	st.param.b64 	[param1], %rd17;
+	st.param.b64 	[param0], %rd16;
+	st.param.b32 	[param5], %r80;
+	st.param.b32 	[param4], %r80;
+	call.uni packed_prepare, (param0, param1, param2, param3, param4, param5, param6, param7);
+	} // callseq 31
+	add.s32 	%r81, %r32, 2;
+	{ // callseq 32, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b32 	param2;
+	.param .b64 	param3;
+	.param .b32 	retval0;
+	st.param.b64 	[param3], %rd20;
+	st.param.b32 	[param2], %r81;
+	st.param.b64 	[param1], %rd13;
+	st.param.b64 	[param0], %rd12;
+	call.uni (retval0), split_grid, (param0, param1, param2, param3);
+	ld.param.b32 	%r82, [retval0];
+	} // callseq 32
+	setp.eq.b32 	%p39, %r82, 0;
+	mov.b32 	%r119, 108;
+	@%p39 bra 	$L__BB6_52;
+                                        //   in Loop: Header=BB6_30 Depth=1
+	add.s64 	%rd30, %rd28, 65536;
+	mul.lo.s32 	%r83, %r23, %r2;
+	mul.wide.u32 	%rd60, %r83, 16;
+	add.s64 	%rd61, %rd17, %rd60;
+	mul.wide.u32 	%rd62, %r83, 2;
+	add.s64 	%rd63, %rd18, %rd62;
+	{ // callseq 33, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b64 	param2;
+	.param .b64 	param3;
+	.param .b64 	param4;
+	.param .b32 	param5;
+	.param .b32 	param6;
+	.param .b32 	param7;
+	.param .b32 	param8;
+	.param .b32 	param9;
+	.param .b32 	param10;
+	.param .b32 	param11;
+	.param .b64 	param12;
+	.param .b32 	retval0;
+	st.param.b32 	[param11], %r24;
+	st.param.b32 	[param10], %r22;
+	st.param.b32 	[param8], %r26;
+	st.param.b32 	[param7], %r28;
+	st.param.b32 	[param6], %r1;
+	st.param.b32 	[param5], %r2;
+	st.param.b64 	[param4], %rd30;
+	st.param.b32 	[param1], %r31;
+	st.param.b64 	[param0], %rd27;
+	st.param.b64 	[param3], %rd63;
+	st.param.b64 	[param2], %rd61;
+	st.param.b32 	[param9], 0;
+	call.uni (retval0), split_mv, (param0, param1, param2, param3, param4, param5, param6, param7, param8, param9, param10, param11, param12);
+	ld.param.b32 	%r84, [retval0];
+	} // callseq 33
+	{ // callseq 34, 0
+	.param .b64 	param0;
+	.param .b32 	param1;
+	.param .b32 	param2;
+	.param .b32 	param3;
+	st.param.b32 	[param3], %r84;
+	st.param.b32 	[param1], %r22;
+	st.param.b64 	[param0], %rd34;
+	st.param.b32 	[param2], 0;
+	call.uni split_route_count, (param0, param1, param2, param3);
+	} // callseq 34
+	add.s32 	%r85, %r32, 3;
+	{ // callseq 35, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b32 	param2;
+	.param .b64 	param3;
+	.param .b32 	retval0;
+	st.param.b64 	[param3], %rd20;
+	st.param.b32 	[param2], %r85;
+	st.param.b64 	[param1], %rd13;
+	st.param.b64 	[param0], %rd12;
+	call.uni (retval0), split_grid, (param0, param1, param2, param3);
+	ld.param.b32 	%r86, [retval0];
+	} // callseq 35
+	setp.eq.b32 	%p41, %r86, 0;
+	mov.b32 	%r119, 110;
+	@%p41 bra 	$L__BB6_52;
+                                        //   in Loop: Header=BB6_30 Depth=1
+	{ // callseq 36, 0
+	.param .b32 	param0;
+	.param .b32 	retval0;
+	st.param.b32 	[param0], %r25;
+	call.uni (retval0), mtp_column_word, (param0);
+	ld.param.b32 	%r87, [retval0];
+	} // callseq 36
+	mul.lo.s32 	%r37, %r26, %r1;
+	setp.ge.u32 	%p42, %r118, %r37;
+	@%p42 bra 	$L__BB6_47;
+                                        //   in Loop: Header=BB6_30 Depth=1
+	mov.b64 	{_, %r36}, %rd50;
+$L__BB6_46:                             // %loop.337.body
+                                        //   Parent Loop BB6_30 Depth=1
+                                        // =>  This Inner Loop Header: Depth=2
+	div.u32 	%r89, %r118, %r1;
+	mul.lo.s32 	%r90, %r89, %r1;
+	sub.s32 	%r91, %r118, %r90;
+	shl.b32 	%r92, %r89, 2;
+	shr.u32 	%r93, %r87, %r92;
+	and.b32 	%r94, %r93, 15;
+	shl.b32 	%r95, %r94, 2;
+	shr.u32 	%r96, %r36, %r95;
+	and.b32 	%r97, %r96, 15;
+	mad.lo.s32 	%r98, %r94, %r3, %r97;
+	mad.lo.s32 	%r99, %r98, %r1, %r91;
+	mul.wide.u32 	%rd65, %r118, 4;
+	add.s64 	%rd66, %rd28, %rd65;
+	add.s64 	%rd64, %rd66, 65536;
+	// begin inline asm
+	ld.global.cg.f32 %r88, [%rd64];
+	// end inline asm
+	mul.wide.u32 	%rd67, %r99, 4;
+	add.s64 	%rd68, %rd9, %rd67;
+	st.global.b32 	[%rd68], %r88;
+	add.s32 	%r118, %r118, %r34;
+	setp.lt.u32 	%p43, %r118, %r37;
+	@%p43 bra 	$L__BB6_46;
+$L__BB6_47:                             // %loop.337.exit
+                                        //   in Loop: Header=BB6_30 Depth=1
+	or.b32 	%r100, %r32, 4;
+	{ // callseq 37, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b32 	param2;
+	.param .b64 	param3;
+	.param .b32 	retval0;
+	st.param.b64 	[param3], %rd20;
+	st.param.b64 	[param1], %rd13;
+	st.param.b64 	[param0], %rd12;
+	st.param.b32 	[param2], %r100;
+	call.uni (retval0), split_grid, (param0, param1, param2, param3);
+	ld.param.b32 	%r101, [retval0];
+	} // callseq 37
+	setp.eq.b32 	%p44, %r101, 0;
+	mov.b32 	%r119, 111;
+	@%p44 bra 	$L__BB6_52;
+                                        //   in Loop: Header=BB6_30 Depth=1
+	setp.eq.b32 	%p40, %r84, 0;
+	selp.b32 	%r113, 209, %r115, %p40;
+	add.s32 	%r114, %r114, %r7;
+	setp.ge.u32 	%p45, %r114, %r18;
+	@%p45 bra 	$L__BB6_48;
+	bra.uni 	$L__BB6_30;
+$L__BB6_48:                             // %loop.182.exit
+	@%p3 bra 	$L__BB6_50;
+	mov.u64 	%rd69, %globaltimer;
+	st.global.b64 	[%rd34+16], %rd69;
+$L__BB6_50:                             // %when.368.done
+	{ // callseq 38, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b64 	param2;
+	.param .b64 	param3;
+	.param .b32 	param4;
+	.param .b32 	param5;
+	.param .b32 	param6;
+	.param .b32 	retval0;
+	st.param.b32 	[param6], %r40;
+	st.param.b32 	[param5], %r1;
+	st.param.b32 	[param4], %r3;
+	st.param.b64 	[param3], %rd10;
+	st.param.b64 	[param2], %rd9;
+	st.param.b64 	[param1], %rd4;
+	st.param.b64 	[param0], %rd3;
+	call.uni (retval0), split_local_combine, (param0, param1, param2, param3, param4, param5, param6);
+	ld.param.b32 	%r102, [retval0];
+	} // callseq 38
+	or.b32 	%r103, %r17, 62;
+	{ // callseq 39, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b32 	param2;
+	.param .b64 	param3;
+	.param .b32 	retval0;
+	st.param.b64 	[param3], %rd20;
+	st.param.b32 	[param2], %r103;
+	st.param.b64 	[param1], %rd13;
+	st.param.b64 	[param0], %rd12;
+	call.uni (retval0), split_grid, (param0, param1, param2, param3);
+	ld.param.b32 	%r104, [retval0];
+	} // callseq 39
+	setp.eq.b32 	%p46, %r104, 0;
+	mov.b32 	%r119, 113;
+	@%p46 bra 	$L__BB6_52;
+	setp.eq.b32 	%p47, %r102, 0;
+	selp.b32 	%r38, 212, %r113, %p47;
+	{ // callseq 40, 0
+	.param .b64 	param0;
+	.param .b64 	param1;
+	.param .b64 	param2;
+	.param .b64 	param3;
+	.param .b32 	param4;
+	.param .b64 	param5;
+	.param .b32 	param6;
+	.param .b32 	param7;
+	.param .b32 	param8;
+	.param .b32 	retval0;
+	st.param.b32 	[param7], %r40;
+	st.param.b32 	[param6], %r1;
+	st.param.b64 	[param5], %rd20;
+	st.param.b32 	[param4], %r39;
+	st.param.b64 	[param3], %rd15;
+	st.param.b64 	[param2], %rd12;
+	st.param.b64 	[param1], %rd14;
+	st.param.b64 	[param0], %rd10;
+	st.param.b32 	[param8], 4096;
+	call.uni (retval0), split_return, (param0, param1, param2, param3, param4, param5, param6, param7, param8);
+	ld.param.b32 	%r105, [retval0];
+	} // callseq 40
+	setp.eq.b32 	%p48, %r105, 0;
+	selp.b32 	%r119, 114, %r38, %p48;
+$L__BB6_52:                             // %split.done
+	mov.u64 	%rd32, %globaltimer;
+	@%p3 bra 	$L__BB6_54;
+	st.global.b64 	[%rd34+24], %rd32;
+$L__BB6_54:                             // %when.383.done
+	setp.ne.b32 	%p49, %r4, 0;
+	@%p49 bra 	$L__BB6_56;
+	mul.wide.u32 	%rd70, %r5, 4;
+	add.s64 	%rd33, %rd34, %rd70;
+	st.global.b32 	[%rd33+64], %r119;
+$L__BB6_56:                             // %when.387.done
+	st.param.b32 	[func_retval0], %r119;
+	ret;
+                                        // -- End function
+}

@@ -1,0 +1,27 @@
+| Physical die | Role | Free bytes | KV/scratch reserve | Assigned weight bytes | Expert bundles | Remaining bytes |
+|---:|---|---:|---:|---:|---:|---:|
+| 0 | experts | 8450998272 | 134217728 | 8315299072 | 3872 | 1481472 |
+| 1 | experts | 8450998272 | 134217728 | 8315080960 | 3872 | 1699584 |
+| 2 | excluded | 0 | 0 | 0 | 0 | 0 |
+| 3 | experts | 7915765760 | 134217728 | 7781274624 | 3587 | 273408 |
+| 4 | main | 8450998272 | 1416244794 | 7034072320 | 2762 | 681158 |
+| 5 | experts | 8450998272 | 134217728 | 8316697344 | 3873 | 83200 |
+| 6 | experts | 5926861824 | 134217728 | 5393356800 | 2886 | 399287296 |
+| 7 | experts | 8450998272 | 134217728 | 7916236800 | 4236 | 400543744 |
+
+| Physical die | Target dense read bytes/position | MTP dense read bytes/position | Resident expert bytes | RAM expert bytes | RAM bundles | Reference selected expert bytes, all recorded picks |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 461650096 | 156807456 | 7705190400 | 0 | 0 | 16388044800 |
+| 1 | 461734916 | 156810176 | 7704883200 | 0 | 0 | 16349900800 |
+| 3 | 461764196 | 156812896 | 7171046400 | 0 | 0 | 8220697600 |
+| 4 | 461734916 | 156810176 | 5161625600 | 0 | 0 | 0 |
+| 5 | 461785316 | 156815616 | 7706444800 | 0 | 0 | 16332876800 |
+| 6 | 0 | 0 | 5393356800 | 0 | 0 | 0 |
+| 7 | 0 | 0 | 7916236800 | 0 | 0 | 0 |
+
+Unplaced expert bundles: 0; unplaced packed bytes: 0; pinned RAM expert bytes: 0; complete placement fit: true.
+
+resident weights 0 bytes  average rate 0.0000 GB/s
+pp ...  tg ...  input ...  out ...  cached ...  time 148.131s
+~ We need to respond to user: "Explain how a GPU executes parallel work in five short sentences." Need final answer exactly five short sentences. Ensure short.
+pp 6.81 tok/s  tg 4.12 tok/s  input 65  out 32  cached 0  time 17.839s  drafted 27  accepted 18  verifications 14

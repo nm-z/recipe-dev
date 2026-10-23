@@ -1,0 +1,1704 @@
+-- The C compiler identification is Clang 22.1.8
+-- The CXX compiler identification is Clang 22.1.8
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/clang - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/clang++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- llama.cpp version: 0.6.0-dev
+CMAKE_BUILD_TYPE=Release
+-- Found Git: /usr/bin/git (found version "2.55.0")
+-- The ASM compiler identification is Clang with GNU-like command-line
+-- Found assembler: /usr/bin/clang
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Warning: ccache not found - consider installing it for faster compilation or disable this warning with GGML_CCACHE=OFF
+-- CMAKE_SYSTEM_PROCESSOR: x86_64
+-- GGML_SYSTEM_ARCH: x86
+-- Could NOT find OpenMP_C (missing: OpenMP_C_FLAGS OpenMP_C_LIB_NAMES) 
+-- Could NOT find OpenMP_CXX (missing: OpenMP_CXX_FLAGS OpenMP_CXX_LIB_NAMES) 
+-- Could NOT find OpenMP (missing: OpenMP_C_FOUND OpenMP_CXX_FOUND) 
+CMake Warning at ggml/src/CMakeLists.txt:347 (message):
+  OpenMP not found
+
+
+-- Including CPU backend
+-- x86 detected
+-- Adding CPU backend variant ggml-cpu: -march=native 
+-- Found CUDAToolkit: /mnt/sentry-nfs/flash-next-q2/cuda-11.8/include (found version "11.8.89")
+-- CUDA Toolkit found
+-- The CUDA compiler identification is Clang 22.1.8
+-- Detecting CUDA compiler ABI info
+-- Detecting CUDA compiler ABI info - done
+-- Check for working CUDA compiler: /usr/bin/clang++ - skipped
+-- Detecting CUDA compile features
+-- Detecting CUDA compile features - done
+-- Using CMAKE_CUDA_ARCHITECTURES=52 CMAKE_CUDA_ARCHITECTURES_NATIVE=52-real
+-- FlashAttention K-V type combinations: f16-f16;q4_0-q4_0;q8_0-q8_0;bf16-bf16
+-- Could NOT find NCCL (missing: NCCL_LIBRARY NCCL_INCLUDE_DIR) 
+-- Warning: NCCL not found, performance for multiple CUDA GPUs will be suboptimal
+-- CUDA host compiler is Clang 22.1.8
+-- Including CUDA backend
+-- ggml version: 0.26.0
+-- ggml commit:  fcac190-dirty
+-- Found OpenSSL: /usr/lib/libcrypto.so (found version "3.6.3")
+-- Performing Test OPENSSL_VERSION_SUPPORTED
+-- Performing Test OPENSSL_VERSION_SUPPORTED - Success
+-- OpenSSL found: 3.6.3
+-- Generating embedded license file for target: llama-app
+-- Configuring done (7.4s)
+-- Generating done (0.4s)
+-- Build files have been written to: /home/nate/claude/llama.cpp-cuda/build
+[  0%] Building CXX object common/CMakeFiles/llama-common-base.dir/build-info.cpp.o
+[  2%] Building CXX object vendor/cpp-httplib/CMakeFiles/cpp-httplib.dir/httplib.cpp.o
+[  2%] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml.cpp.o
+[  2%] Building C object ggml/src/CMakeFiles/ggml-base.dir/ggml.c.o
+[  2%] Building C object ggml/src/CMakeFiles/ggml-base.dir/ggml-alloc.c.o
+[  2%] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-backend.cpp.o
+[  2%] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-backend-meta.cpp.o
+[  2%] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-opt.cpp.o
+[  4%] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-threading.cpp.o
+[  4%] Building C object ggml/src/CMakeFiles/ggml-base.dir/ggml-quants.c.o
+[  4%] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/gguf.cpp.o
+[  4%] Linking CXX static library libllama-common-base.a
+[  4%] Built target llama-common-base
+[  4%] Linking CXX shared library ../../bin/libggml-base.so
+[  4%] Built target ggml-base
+[  4%] Building C object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/ggml-cpu.c.o
+[  4%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/hbm.cpp.o
+[  6%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/repack.cpp.o
+[  6%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/ggml-cpu.cpp.o
+[  6%] Building C object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/quants.c.o
+[  6%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/amx/amx.cpp.o
+[  6%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/traits.cpp.o
+[  6%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/amx/mmq.cpp.o
+[  6%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/acc.cu.o
+[  8%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/tiled/tiled.cpp.o
+[  8%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/tiled/tiled-kernel.cpp.o
+[  8%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/binary-ops.cpp.o
+[  8%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/unary-ops.cpp.o
+[  8%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/vec.cpp.o
+[ 10%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/ops.cpp.o
+[ 10%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/llamafile/sgemm.cpp.o
+[ 12%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/add-id.cu.o
+[ 12%] Building C object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/arch/x86/quants.c.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/acc.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/acc.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 12%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/allreduce.cu.o
+[ 12%] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/arch/x86/repack.cpp.o
+[ 12%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/arange.cu.o
+[ 12%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/argmax.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/add-id.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/add-id.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+[ 12%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/argsort.cu.o
+1 warning generated when compiling for host.
+[ 12%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/binbcast.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/allreduce.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/allreduce.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+[ 14%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/clamp.cu.o
+[ 14%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/col2im-1d.cu.o
+[ 14%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/concat.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/arange.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/arange.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 14%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/conv-transpose-1d.cu.o
+1 warning generated when compiling for host.
+[ 14%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/conv2d-dw.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/argmax.cu:4:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/argmax.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 14%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/conv2d-transpose.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/clamp.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/clamp.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/col2im-1d.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/col2im-1d.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 17%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/conv2d.cu.o
+1 warning generated when compiling for host.
+[ 17%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/conv3d.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv-transpose-1d.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv-transpose-1d.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/concat.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/concat.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 17%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/convert.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d-dw.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d-dw.cuh:2:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 17%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/count-equal.cu.o
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cu:127:24: warning: loop not unrolled: the optimizer was unable to perform the requested transformation; the transformation might be disabled or specified as part of an unsupported transformation ordering [-Wpass-failed=transform-warning]
+  127 | static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
+      |                        ^
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cu:127:24: warning: loop not unrolled: the optimizer was unable to perform the requested transformation; the transformation might be disabled or specified as part of an unsupported transformation ordering [-Wpass-failed=transform-warning]
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cu:127:24: warning: loop not unrolled: the optimizer was unable to perform the requested transformation; the transformation might be disabled or specified as part of an unsupported transformation ordering [-Wpass-failed=transform-warning]
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cu:127:24: warning: loop not unrolled: the optimizer was unable to perform the requested transformation; the transformation might be disabled or specified as part of an unsupported transformation ordering [-Wpass-failed=transform-warning]
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cu:127:24: warning: loop not unrolled: the optimizer was unable to perform the requested transformation; the transformation might be disabled or specified as part of an unsupported transformation ordering [-Wpass-failed=transform-warning]
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cu:127:24: warning: loop not unrolled: the optimizer was unable to perform the requested transformation; the transformation might be disabled or specified as part of an unsupported transformation ordering [-Wpass-failed=transform-warning]
+1 warning generated when compiling for host.
+[ 17%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/cpy.cu.o
+6 warnings generated when compiling for sm_52.
+[ 17%] Linking CXX shared library ../../bin/libggml-cpu.so
+[ 17%] Built target ggml-cpu
+[ 17%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/cross-entropy-loss.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d-transpose.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d-transpose.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 19%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/cumsum.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cuh:2:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv2d.cu:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 19%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/diag.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/binbcast.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/binbcast.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/count-equal.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/cross-entropy-loss.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 19%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/diagmask.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/convert.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/convert.cuh:2:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv3d.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv3d.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 19%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/dsv4-hc.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/conv3d.cu:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+[ 19%] Linking CXX static library libcpp-httplib.a
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/cpy.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/cpy.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+[ 19%] Built target cpp-httplib
+[ 19%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/fattn-tile.cu.o
+2 warnings generated when compiling for host.
+[ 21%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/fattn.cu.o
+1 warning generated when compiling for host.
+[ 21%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/fill.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/cumsum.cu:2:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/cumsum.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/diag.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/convert.cuh:2:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 21%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/fwht.cu.o
+1 warning generated when compiling for host.
+[ 21%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/gated_delta_net.cu.o
+1 warning generated when compiling for host.
+[ 21%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/getrows.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/diagmask.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/diagmask.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 21%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/ggml-cuda.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/dsv4-hc.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/fattn-tile.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 23%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/gla.cu.o
+1 warning generated when compiling for host.
+[ 23%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/im2col.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/fill.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/fill.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 23%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/lightning-indexer.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/fattn.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/fwht.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/fattn.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/gated_delta_net.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/gated_delta_net.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 23%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/mean.cu.o
+1 warning generated when compiling for host.
+[ 23%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/mmf.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/im2col.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/im2col.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/gla.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+[ 23%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/mmid.cu.o
+1 warning generated when compiling for host.
+[ 25%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/mmq.cu.o
+1 warning generated when compiling for host.
+[ 25%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/mmvf.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/ggml-cuda.cu:5:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/../ggml-cuda/allreduce.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/../ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/ggml-cuda.cu:32:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/../ggml-cuda/mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/../ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmf.cu:2:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmf.cu:2:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/getrows.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/getrows.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 25%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/mmvq.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mean.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mean.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/lightning-indexer.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmid.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmq.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 25%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/moe-weighted-reduction.cu.o
+1 warning generated when compiling for host.
+[ 25%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/norm.cu.o
+1 warning generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmq.cu:2:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+[ 25%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/opt-step-adamw.cu.o
+2 warnings generated when compiling for host.
+[ 27%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/opt-step-sgd.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/argsort.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/argsort.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 27%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/out-prod.cu.o
+2 warnings generated when compiling for host.
+[ 27%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/pad.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/moe-weighted-reduction.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/moe-weighted-reduction.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/norm.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/norm.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 27%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/pad_reflect_1d.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/opt-step-sgd.cu:2:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/opt-step-sgd.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/opt-step-adamw.cu:2:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/opt-step-adamw.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 27%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/pool1d.cu.o
+1 warning generated when compiling for host.
+[ 27%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/pool2d.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/out-prod.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/out-prod.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 29%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/quantize.cu.o
+1 warning generated when compiling for host.
+[ 29%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/roll.cu.o
+1 warning generated when compiling for host.
+[ 29%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/rope.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/pad.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/pad.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 29%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/scale.cu.o
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/quantize.cu:457:24: warning: loop not unrolled: the optimizer was unable to perform the requested transformation; the transformation might be disabled or specified as part of an unsupported transformation ordering [-Wpass-failed=transform-warning]
+  457 | static __global__ void quantize_mmq_q8_1(
+      |                        ^
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/quantize.cu:457:24: warning: loop not unrolled: the optimizer was unable to perform the requested transformation; the transformation might be disabled or specified as part of an unsupported transformation ordering [-Wpass-failed=transform-warning]
+2 warnings generated when compiling for sm_52.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/pad_reflect_1d.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/pad_reflect_1d.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/pool2d.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/pool2d.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/pool1d.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/pool1d.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 29%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/set-rows.cu.o
+1 warning generated when compiling for host.
+[ 31%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/set.cu.o
+1 warning generated when compiling for host.
+[ 31%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/snake.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/roll.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/../ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 31%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/softcap.cu.o
+1 warning generated when compiling for host.
+[ 31%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/softmax.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/quantize.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/quantize.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/quantize.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/quantize.cuh:4:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/scale.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/scale.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmvf.cu:2:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmvf.cu:5:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 31%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/solve_tri.cu.o
+1 warning generated when compiling for host.
+[ 31%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/ssm-conv.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/set.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/set.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/snake.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/snake.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 34%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/ssm-scan.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/rope.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/convert.cuh:2:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/set-rows.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/set-rows.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 34%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/sum.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/softcap.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/softcap.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/softmax.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+[ 34%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/sumrows.cu.o
+1 warning generated when compiling for host.
+[ 34%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/top-k.cu.o
+1 warning generated when compiling for host.
+[ 34%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/topk-moe.cu.o
+1 warning generated when compiling for host.
+[ 34%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/tri.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/ssm-conv.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+1 warning generated when compiling for host.
+[ 34%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/unary.cu.o
+[ 36%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/tsembd.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/solve_tri.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 36%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/upscale.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/top-k.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/argsort.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/tri.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/sum.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/sum.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/sumrows.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/reduce_rows.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+1 warning generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/topk-moe.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/../ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+[ 36%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/wkv.cu.o
+[ 36%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq112-dv112.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/ssm-scan.cu:10:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/ssm-scan.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 36%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq128-dv128.cu.o
+1 warning generated when compiling for host.
+[ 38%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq192-dv128.cu.o
+1 warning generated when compiling for host.
+[ 38%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq256-dv256.cu.o
+1 warning generated when compiling for host.
+[ 38%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq320-dv256.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/tsembd.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/tsembd.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 38%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq40-dv40.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/upscale.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/upscale.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 38%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq512-dv512.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/unary.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/unary.cuh:2:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/wkv.cu:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 38%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq576-dv512.cu.o
+1 warning generated when compiling for host.
+[ 40%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq64-dv64.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq320-dv256.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 40%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq72-dv72.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq192-dv128.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 40%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq80-dv80.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq112-dv112.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq40-dv40.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 40%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-tile-instance-dkq96-dv96.cu.o
+1 warning generated when compiling for host.
+[ 40%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_16.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq576-dv512.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq72-dv72.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+[ 42%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_32.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq64-dv64.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq80-dv80.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq512-dv512.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 42%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_8.cu.o
+1 warning generated when compiling for host.
+[ 42%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_1.cu.o
+1 warning generated when compiling for host.
+[ 42%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_2.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_32.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_32.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+1 warning generated when compiling for host.
+[ 42%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_4.cu.o
+1 warning generated when compiling for host.
+[ 42%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_16.cu.o
+2 warnings generated when compiling for host.
+[ 44%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_32.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_1-ncols2_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq96-dv96.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 44%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_4.cu.o
+2 warnings generated when compiling for host.
+[ 44%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_8.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_16-ncols2_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_32.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_32.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 44%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_32-ncols2_1.cu.o
+2 warnings generated when compiling for host.
+[ 44%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_32-ncols2_2.cu.o
+2 warnings generated when compiling for host.
+[ 44%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_16.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq128-dv128.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 46%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_2.cu.o
+1 warning generated when compiling for host.
+[ 46%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_4.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-tile-instance-dkq256-dv256.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-tile.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_2-ncols2_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_32-ncols2_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_32-ncols2_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_32-ncols2_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_32-ncols2_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+1 warning generated when compiling for host.
+[ 46%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_8.cu.o
+2 warnings generated when compiling for host.
+[ 46%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_64-ncols2_1.cu.o
+2 warnings generated when compiling for host.
+[ 46%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_1.cu.o
+2 warnings generated when compiling for host.
+[ 46%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_2.cu.o
+2 warnings generated when compiling for host.
+[ 48%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_4.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+1 warning generated when compiling for host.
+[ 48%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_8.cu.o
+2 warnings generated when compiling for host.
+[ 48%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-iq1_s.cu.o
+2 warnings generated when compiling for host.
+[ 48%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-iq2_s.cu.o
+2 warnings generated when compiling for host.
+[ 48%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-iq2_xs.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_64-ncols2_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_64-ncols2_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_4-ncols2_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 51%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-iq2_xxs.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-mma-f16-instance-ncols1_8-ncols2_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-mma-f16.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 51%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-iq3_s.cu.o
+2 warnings generated when compiling for host.
+[ 51%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-iq3_xxs.cu.o
+2 warnings generated when compiling for host.
+[ 51%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-iq4_nl.cu.o
+2 warnings generated when compiling for host.
+[ 51%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-iq4_xs.cu.o
+2 warnings generated when compiling for host.
+[ 51%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-mxfp4.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq1_s.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_xs.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq1_s.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_xs.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_s.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_s.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmvq.cu:1:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmvq.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmvq.cu:2:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/quantize.cuh:4:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq3_xxs.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_xxs.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq3_xxs.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq3_s.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_xxs.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 53%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-nvfp4.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq3_s.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq4_nl.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq4_xs.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 53%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q1_0.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq4_nl.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-iq4_xs.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 53%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q2_0.cu.o
+2 warnings generated when compiling for host.
+[ 53%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q2_k.cu.o
+2 warnings generated when compiling for host.
+[ 53%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q3_k.cu.o
+2 warnings generated when compiling for host.
+[ 53%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q4_0.cu.o
+2 warnings generated when compiling for host.
+[ 55%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q4_1.cu.o
+2 warnings generated when compiling for host.
+[ 55%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q4_k.cu.o
+2 warnings generated when compiling for host.
+[ 55%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q5_0.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-mxfp4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-mxfp4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q2_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q1_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q2_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q1_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q3_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q3_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q4_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q4_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q4_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q4_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 55%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q5_1.cu.o
+2 warnings generated when compiling for host.
+[ 55%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q5_k.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q5_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 55%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q6_k.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q5_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-nvfp4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 57%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmq-instance-q8_0.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-nvfp4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 57%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_1.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q4_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q4_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 57%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_10.cu.o
+2 warnings generated when compiling for host.
+[ 57%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_11.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 57%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_12.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_10.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_10.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 57%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_13.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_11.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_11.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 59%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_14.cu.o
+2 warnings generated when compiling for host.
+[ 59%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_15.cu.o
+2 warnings generated when compiling for host.
+[ 59%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_16.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_12.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_12.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_13.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_13.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q5_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q5_1.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_14.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_14.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_15.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_15.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 59%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_2.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 59%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_3.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q8_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q8_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 61%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_4.cu.o
+2 warnings generated when compiling for host.
+[ 61%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_5.cu.o
+2 warnings generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q5_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+[ 61%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_6.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q6_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q5_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q6_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_2.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_3.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_3.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_4.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 61%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_7.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_5.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_5.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q2_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmq-instance-q2_k.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq.cuh:430:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmq-vec-dot.cuh:4:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_6.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 61%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_8.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_6.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+[ 61%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/mmf-instance-ncols_9.cu.o
+2 warnings generated when compiling for host.
+[ 63%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-vec-instance-f16-f16.cu.o
+2 warnings generated when compiling for host.
+[ 63%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-vec-instance-q4_0-q4_0.cu.o
+2 warnings generated when compiling for host.
+[ 63%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-vec-instance-q8_0-q8_0.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_7.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+2 warnings generated when compiling for host.
+[ 63%] Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/template-instances/fattn-vec-instance-bf16-bf16.cu.o
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_7.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+2 warnings generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_9.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_9.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:19:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/mmf-instance-ncols_8.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mmf.cuh:3:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../mma.cuh:709:5: warning: non-void function does not return a value [-Wreturn-type]
+  709 |     }
+      |     ^
+2 warnings generated when compiling for host.
+2 warnings generated when compiling for host.
+2 warnings generated when compiling for host.
+2 warnings generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-f16-f16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-vec.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-bf16-bf16.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-vec.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q8_0-q8_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-vec.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/fattn-vec-instance-q4_0-q4_0.cu:3:
+In file included from /home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../fattn-vec.cuh:1:
+/home/nate/claude/llama.cpp-cuda/ggml/src/ggml-cuda/template-instances/../common.cuh:887:1: warning: non-void function does not return a value [-Wreturn-type]
+  887 | }
+      | ^
+1 warning generated when compiling for host.
+1 warning generated when compiling for host.
+[ 63%] Linking CUDA shared library ../../../bin/libggml-cuda.so
+[ 63%] Built target ggml-cuda
+[ 63%] Building CXX object ggml/src/CMakeFiles/ggml.dir/ggml-backend-reg.cpp.o
+[ 63%] Building CXX object ggml/src/CMakeFiles/ggml.dir/ggml-backend-dl.cpp.o
+[ 63%] Linking CXX shared library ../../bin/libggml.so
+[ 63%] Built target ggml
+[ 63%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_5_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_4_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_9_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_8_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_1_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_6_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_7_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_3_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx.o
+[ 65%] Building CXX object src/CMakeFiles/llama.dir/llama.cpp.o
+[ 68%] Building CXX object src/CMakeFiles/llama.dir/llama-adapter.cpp.o
+[ 68%] Building CXX object src/CMakeFiles/llama.dir/llama-arch.cpp.o
+[ 68%] Building CXX object src/CMakeFiles/llama.dir/llama-batch.cpp.o
+[ 68%] Building CXX object src/CMakeFiles/llama.dir/llama-chat.cpp.o
+[ 68%] Building CXX object src/CMakeFiles/llama.dir/llama-context.cpp.o
+[ 70%] Building CXX object src/CMakeFiles/llama.dir/llama-cparams.cpp.o
+[ 70%] Building CXX object src/CMakeFiles/llama.dir/llama-grammar.cpp.o
+[ 70%] Building CXX object src/CMakeFiles/llama.dir/llama-graph.cpp.o
+[ 70%] Building CXX object src/CMakeFiles/llama.dir/llama-hparams.cpp.o
+[ 70%] Building CXX object src/CMakeFiles/llama.dir/llama-impl.cpp.o
+[ 70%] Building CXX object src/CMakeFiles/llama.dir/llama-io.cpp.o
+[ 72%] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache.cpp.o
+[ 72%] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-iswa.cpp.o
+[ 72%] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa.cpp.o
+[ 72%] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa-iswa.cpp.o
+[ 72%] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-msa.cpp.o
+[ 72%] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsv4.cpp.o
+[ 74%] Building CXX object src/CMakeFiles/llama.dir/llama-memory.cpp.o
+[ 74%] Building CXX object src/CMakeFiles/llama.dir/llama-moe-cache.cpp.o
+[ 74%] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid.cpp.o
+[ 74%] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-iswa.cpp.o
+[ 74%] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-idx.cpp.o
+[ 74%] Building CXX object src/CMakeFiles/llama.dir/llama-memory-recurrent.cpp.o
+[ 76%] Building CXX object src/CMakeFiles/llama.dir/llama-mmap.cpp.o
+[ 76%] Building CXX object src/CMakeFiles/llama.dir/llama-model-loader.cpp.o
+[ 76%] Building CXX object src/CMakeFiles/llama.dir/llama-model-saver.cpp.o
+[ 76%] Building CXX object src/CMakeFiles/llama.dir/llama-model.cpp.o
+[ 76%] Building CXX object src/CMakeFiles/llama.dir/llama-quant.cpp.o
+[ 76%] Building CXX object src/CMakeFiles/llama.dir/llama-sampler.cpp.o
+[ 78%] Building CXX object src/CMakeFiles/llama.dir/llama-vocab.cpp.o
+[ 78%] Building CXX object src/CMakeFiles/llama.dir/unicode-data.cpp.o
+[ 78%] Building CXX object src/CMakeFiles/llama.dir/unicode.cpp.o
+[ 78%] Linking CXX shared library ../bin/libllama.so
+[ 78%] Built target llama
+[ 78%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/functionary-v3-2.cpp.o
+[ 78%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/gigachat-v3.cpp.o
+[ 78%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/parsers.cpp.o
+[ 78%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/cohere2moe.cpp.o
+[ 80%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/gemma4.cpp.o
+[ 80%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/gpt-oss.cpp.o
+[ 80%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/k2-horizon.cpp.o
+[ 80%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/kimi-k2.cpp.o
+[ 80%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/deepseek.cpp.o
+[ 80%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/kimi-k3.cpp.o
+[ 82%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/ling3.cpp.o
+[ 82%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/lfm2.cpp.o
+[ 82%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/llm-jp-harmony.cpp.o
+[ 82%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/minicpm5.cpp.o
+[ 82%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/minimax-m3.cpp.o
+[ 82%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/ministral3.cpp.o
+[ 85%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/muse-glimmer.cpp.o
+[ 85%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/qwen3-coder.cpp.o
+[ 85%] Building CXX object common/CMakeFiles/llama-common.dir/parsers/translate-gemma.cpp.o
+[ 85%] Building CXX object common/CMakeFiles/llama-common.dir/arg.cpp.o
+[ 85%] Building CXX object common/CMakeFiles/llama-common.dir/chat-auto-parser-generator.cpp.o
+[ 85%] Building CXX object common/CMakeFiles/llama-common.dir/chat-auto-parser-helpers.cpp.o
+[ 87%] Building CXX object common/CMakeFiles/llama-common.dir/chat-diff-analyzer.cpp.o
+[ 87%] Building CXX object common/CMakeFiles/llama-common.dir/chat-peg-parser.cpp.o
+[ 87%] Building CXX object common/CMakeFiles/llama-common.dir/chat.cpp.o
+[ 87%] Building CXX object common/CMakeFiles/llama-common.dir/common.cpp.o
+[ 87%] Building CXX object common/CMakeFiles/llama-common.dir/console.cpp.o
+[ 87%] Building CXX object common/CMakeFiles/llama-common.dir/debug.cpp.o
+[ 89%] Building CXX object common/CMakeFiles/llama-common.dir/download.cpp.o
+[ 89%] Building CXX object common/CMakeFiles/llama-common.dir/fit.cpp.o
+[ 89%] Building CXX object common/CMakeFiles/llama-common.dir/hf-cache.cpp.o
+[ 89%] Building CXX object common/CMakeFiles/llama-common.dir/imatrix-loader.cpp.o
+[ 89%] Building CXX object common/CMakeFiles/llama-common.dir/json-schema-to-grammar.cpp.o
+[ 91%] Building CXX object common/CMakeFiles/llama-common.dir/json.cpp.o
+[ 91%] Building CXX object common/CMakeFiles/llama-common.dir/json-schema.cpp.o
+[ 91%] Building CXX object common/CMakeFiles/llama-common.dir/llguidance.cpp.o
+[ 91%] Building CXX object common/CMakeFiles/llama-common.dir/log.cpp.o
+[ 91%] Building CXX object common/CMakeFiles/llama-common.dir/ngram-cache.cpp.o
+[ 91%] Building CXX object common/CMakeFiles/llama-common.dir/ngram-map.cpp.o
+[ 93%] Building CXX object common/CMakeFiles/llama-common.dir/ngram-mod.cpp.o
+[ 93%] Building CXX object common/CMakeFiles/llama-common.dir/peg-parser.cpp.o
+[ 93%] Building CXX object common/CMakeFiles/llama-common.dir/preset.cpp.o
+[ 93%] Building CXX object common/CMakeFiles/llama-common.dir/reasoning-budget.cpp.o
+[ 93%] Building CXX object common/CMakeFiles/llama-common.dir/sampling.cpp.o
+[ 93%] Building CXX object common/CMakeFiles/llama-common.dir/speculative.cpp.o
+[ 95%] Building CXX object common/CMakeFiles/llama-common.dir/subproc.cpp.o
+[ 95%] Building CXX object common/CMakeFiles/llama-common.dir/trie.cpp.o
+[ 95%] Building CXX object common/CMakeFiles/llama-common.dir/unicode.cpp.o
+[ 95%] Building CXX object common/CMakeFiles/llama-common.dir/jinja/lexer.cpp.o
+[ 95%] Building CXX object common/CMakeFiles/llama-common.dir/jinja/parser.cpp.o
+[ 95%] Building CXX object common/CMakeFiles/llama-common.dir/jinja/runtime.cpp.o
+[ 97%] Building CXX object common/CMakeFiles/llama-common.dir/jinja/value.cpp.o
+[ 97%] Building CXX object common/CMakeFiles/llama-common.dir/jinja/string.cpp.o
+[ 97%] Building CXX object common/CMakeFiles/llama-common.dir/jinja/caps.cpp.o
+[ 97%] Linking CXX shared library ../bin/libllama-common.so
+[ 97%] Built target llama-common
+[ 97%] Building CXX object tools/llama-bench/CMakeFiles/llama-bench-impl.dir/llama-bench.cpp.o
+[100%] Linking CXX shared library ../../bin/libllama-bench-impl.so
+[100%] Built target llama-bench-impl
+[100%] Building CXX object tools/llama-bench/CMakeFiles/llama-bench.dir/main.cpp.o
+[100%] Linking CXX executable ../../bin/llama-bench
+[100%] Built target llama-bench
+[  1%] Provisioning UI assets
+[  1%] Building C object vendor/hash/CMakeFiles/vendor-hash.dir/xxhash/xxhash.c.o
+[  1%] Building CXX object vendor/hash/CMakeFiles/vendor-hash.dir/hash.cpp.o
+[  1%] Building C object vendor/hash/CMakeFiles/vendor-hash.dir/sha256/sha256.c.o
+[  1%] Building CXX object vendor/hash/CMakeFiles/vendor-hash.dir/sha1/sha1.c.o
+[  1%] Built target llama-common-base
+[  1%] Built target cpp-httplib
+-- UI: downloading from b1: https://huggingface.co/buckets/ggml-org/llama-ui/resolve/b1/dist.tar.gz
+[  4%] Built target ggml-base
+[  9%] Built target ggml-cpu
+[ 50%] Built target ggml-cuda
+[ 50%] Built target ggml
+-- UI: download dist.tar.gz.sha256 from b1 failed: "HTTP response code said error"
+-- UI: downloading from latest: https://huggingface.co/buckets/ggml-org/llama-ui/resolve/latest/dist.tar.gz
+[ 62%] Built target llama
+[ 63%] Linking CXX static library libvendor-hash.a
+[ 78%] Built target llama-common
+[ 78%] Built target vendor-hash
+[ 78%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-image.cpp.o
+[ 78%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/clip.cpp.o
+[ 78%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-helper-gen.cpp.o
+[ 78%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd.cpp.o
+[ 80%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-helper.cpp.o
+[ 80%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-audio.cpp.o
+[ 80%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/conformer.cpp.o
+[ 80%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/cogvlm.cpp.o
+[ 80%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/deepseek4v.cpp.o
+[ 81%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/dots3note.cpp.o
+-- UI: archive verified and extracted
+-- UI: HF download succeeded, stamp updated (ggml-org/llama-ui|b1, resolved: latest)
+[ 81%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/dotsocr.cpp.o
+[ 81%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/exaone4_5.cpp.o
+-- UI: gzip compression applied (/home/nate/claude/llama.cpp-cuda/build/tools/ui/ui-gzip/_gzip)
+[ 81%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/gemma4a.cpp.o
+[ 81%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/gemma4v.cpp.o
+[ 83%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/gemma4ua.cpp.o
+[ 83%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/gemma4uv.cpp.o
+[ 83%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/glm4v.cpp.o
+[ 83%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/granite-speech.cpp.o
+[ 83%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/granite4-vision.cpp.o
+[ 83%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/hunyuanvl.cpp.o
+[ 85%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/internvl.cpp.o
+[ 85%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/kimivl.cpp.o
+[ 85%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/kimik25.cpp.o
+[ 85%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/nemotron-v2-vl.cpp.o
+[ 85%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/muse-glimmer.cpp.o
+[ 85%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/llama4.cpp.o
+[ 86%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/llava.cpp.o
+[ 86%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/minicpmv.cpp.o
+[ 86%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/paddleocr.cpp.o
+[ 86%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/pixtral.cpp.o
+-- UI: embedded 70 assets
+[ 86%] Built target llama-ui-assets
+[ 86%] Building CXX object tools/ui/CMakeFiles/llama-ui.dir/ui.cpp.o
+[ 86%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/qwen2vl.cpp.o
+[ 86%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/minimax-m3.cpp.o
+[ 88%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/qwen3vl.cpp.o
+[ 88%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/ling3vl.cpp.o
+[ 88%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/mimovl.cpp.o
+[ 88%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/qwen3a.cpp.o
+[ 88%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/mimo-audio.cpp.o
+[ 88%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/qwen3tts-spkenc.cpp.o
+[ 90%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/qwen3tts-gen.cpp.o
+[ 90%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/pockettts-seanet.cpp.o
+[ 90%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/pockettts-spkenc.cpp.o
+[ 90%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/pockettts-gen.cpp.o
+[ 90%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/step3vl.cpp.o
+[ 91%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/siglip.cpp.o
+[ 91%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/whisper-enc.cpp.o
+[ 91%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/deepseekocr.cpp.o
+[ 91%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/deepseekocr2.cpp.o
+[ 91%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/mobilenetv5.cpp.o
+[ 91%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/youtuvl.cpp.o
+[ 93%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/yasa2.cpp.o
+[ 93%] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/models/parakeet.cpp.o
+[ 93%] Linking CXX shared library ../../bin/libmtmd.so
+[ 93%] Built target mtmd
+[ 93%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-decision.cpp.o
+[ 93%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-queue.cpp.o
+[ 93%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-task.cpp.o
+[ 93%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-chat.cpp.o
+[ 93%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-tools.cpp.o
+[ 95%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-context.cpp.o
+[ 95%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-common.cpp.o
+[ 95%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-stream.cpp.o
+[ 95%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-mcp.cpp.o
+[ 95%] Linking CXX static library libllama-ui.a
+[ 95%] Built target llama-ui
+[ 96%] Building CXX object tools/server/CMakeFiles/server-context.dir/server-schema.cpp.o
+[ 96%] Linking CXX static library libserver-context.a
+[ 96%] Built target server-context
+[ 98%] Building CXX object tools/server/CMakeFiles/llama-server-impl.dir/server-models.cpp.o
+[ 98%] Building CXX object tools/server/CMakeFiles/llama-server-impl.dir/server-http.cpp.o
+[ 98%] Building CXX object tools/server/CMakeFiles/llama-server-impl.dir/server.cpp.o
+[ 98%] Linking CXX shared library ../../bin/libllama-server-impl.so
+[ 98%] Built target llama-server-impl
+[ 98%] Building CXX object tools/cli/CMakeFiles/llama-cli-impl.dir/cli.cpp.o
+[ 98%] Building CXX object tools/cli/CMakeFiles/llama-cli-impl.dir/cli-context.cpp.o
+[ 98%] Building CXX object tools/cli/CMakeFiles/llama-cli-impl.dir/cli-client.cpp.o
+[100%] Linking CXX shared library ../../bin/libllama-cli-impl.so
+[100%] Built target llama-cli-impl
+[100%] Building CXX object tools/cli/CMakeFiles/llama-cli.dir/main.cpp.o
+[100%] Linking CXX executable ../../bin/llama-cli
+[100%] Built target llama-cli
+[  5%] Built target ggml-base
+[ 13%] Built target ggml-cpu
+[ 81%] Built target ggml-cuda
+[ 81%] Built target ggml
+[100%] Built target llama
+[100%] Building CXX object examples/simple/CMakeFiles/llama-simple.dir/simple.cpp.o
+[100%] Linking CXX executable ../../bin/llama-simple
+[100%] Built target llama-simple

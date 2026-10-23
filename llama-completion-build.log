@@ -1,0 +1,14 @@
+[  0%] Built target llama-common-base
+[  0%] Built target cpp-httplib
+[  4%] Built target ggml-base
+[ 10%] Built target ggml-cpu
+[ 63%] Built target ggml-cuda
+[ 63%] Built target ggml
+[ 78%] Built target llama
+[ 97%] Built target llama-common
+[ 97%] Building CXX object tools/completion/CMakeFiles/llama-completion-impl.dir/completion.cpp.o
+[ 97%] Linking CXX shared library ../../bin/libllama-completion-impl.so
+[ 97%] Built target llama-completion-impl
+[100%] Building CXX object tools/completion/CMakeFiles/llama-completion.dir/main.cpp.o
+[100%] Linking CXX executable ../../bin/llama-completion
+[100%] Built target llama-completion

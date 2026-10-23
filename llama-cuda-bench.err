@@ -1,0 +1,8 @@
+ggml_cuda_init: found 7 CUDA devices (Total VRAM: 56394 MiB):
+  Device 0: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+  Device 1: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+  Device 2: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 7618 MiB
+  Device 3: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+  Device 4: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+  Device 5: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+  Device 6: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
