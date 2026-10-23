@@ -1,0 +1,4 @@
+make: Entering directory '/home/nate/codex/asm-port/recipe58-20261007-lead/baseline'
+as --64 -I . -o build/test-check_qwen_decode.o tests/check_qwen_decode.s
+ld -o build/check-qwen-decode /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen_decode.o build/test-test_support.o build/qwen.o build/qwen_weights.o build/qwen_model.o build/qwen_step.o build/weights.o build/gguf.o build/sys.o build/fmt.o build/heap.o build/ptx.o build/ptx_q4.o build/ptx_q6.o build/ptx_transformer.o build/ptx_attention.o build/rope.o build/cuda.o build/cuda_runtime.o build/test-cuda_identity.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+make: Leaving directory '/home/nate/codex/asm-port/recipe58-20261007-lead/baseline'

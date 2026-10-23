@@ -1,0 +1,8 @@
+{
+  "body": "## `Problem`\n\n| `field` | `value` |\n| --- | --- |\n| `artifact` | `/home/nate/claude/asm-port/recipe-predict/differential/exch-entry-request.txt` |\n| `SHA256` | `c7bb7a1ce47e3c016cf3f40b3c091894402058d8552784c2751f905725208973` |\n| `gate_status` | `FAIL` |\n| `gate_rule` | `CORE` |\n| `deliveries_after_gate_failure` | `1` |\n\n## `Fix`\n\n| `field` | `value` |\n| --- | --- |\n| `replacement_format` | `data_fields,literal_request` |\n| `delivery_prerequisite` | `gate_status=PASS` |\n\n## `Repro`\n\n| `field` | `value` |\n| --- | --- |\n| `program` | `/home/nate/.local/bin/anti-slop` |\n| `argument` | `--json` |\n| `input` | `/home/nate/claude/asm-port/recipe-predict/differential/exch-entry-request.txt` |\n| `exit` | `1` |\n| `gate_status` | `FAIL` |\n| `gate_rule` | `CORE` |\n| `DSH_recipient` | `01a0f59c-9df6-7402-b5a7-cd09b81e7e12` |\n",
+  "labels": [],
+  "number": 37,
+  "title": "Gate the M04 coordination artifact before delivery",
+  "updatedAt": "2026-10-01T10:31:05Z",
+  "url": "https://github.com/nm-z/recipe-asm/issues/37"
+}

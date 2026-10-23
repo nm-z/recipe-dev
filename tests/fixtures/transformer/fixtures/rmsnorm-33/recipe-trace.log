@@ -1,0 +1,27 @@
+bind block 0 identity, node 0 Normalize, input 33x1, output 33x1, offset=0 count=33, source=-1 tensor scale [33]
+native schedule block=512 waves=16 registers=1 shared=1545 contractions=[None] attention=[None]
+layout node 0 slot 0 bytes 132 last 0 retained true source -1 second -2
+precision node 0 block 0 identity, node 0 Normalize, input 33x1, output 33x1, offset=0 count=33, source=-1 fp32 kv fp32 device=nv4 stored_formats=fp32:33 stored_bytes=132 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+native artifact key=recipe-native-160c9c7316170535 target=sm_52 arithmetic=fp32 loss=none rows=1 cache=miss path=/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/artifact.cubin
+native source key=recipe-native-160c9c7316170535 path=/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.ll
+native compiler key=recipe-native-160c9c7316170535 role=NVIDIA LLVM IR compiler command="/usr/bin/clang" "-target" "nvptx64-nvidia-cuda" "-march=sm_52" "-Xclang" "-target-feature" "-Xclang" "+ptx71" "-O2" "-emit-llvm" "-c" "-x" "ir" "/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.ll" "-Xclang" "-mlink-builtin-bitcode" "-Xclang" "/opt/cuda/nvvm/libdevice/libdevice.10.bc" "-o" "/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.bc"
+native compiler key=recipe-native-160c9c7316170535 role=NVIDIA PTX code generator command="/usr/bin/llc" "-mtriple=nvptx64-nvidia-cuda" "-mcpu=sm_52" "-mattr=+ptx71" "-O2" "-o" "/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.cubin" "/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.bc"
+native compiler key=recipe-native-160c9c7316170535 role=NVIDIA PTX assembler command="/opt/cuda-11.4/bin/ptxas" "-arch=sm_52" "-O3" "-c" "-o" "/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.o.cubin" "/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.ptx"
+native compiler key=recipe-native-160c9c7316170535 role=NVIDIA linker command="/opt/cuda-11.4/bin/nvlink" "-arch=sm_52" "/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.o.cubin" "-o" "/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/.recipe-native-3420235-0.cubin"
+native load key=recipe-native-160c9c7316170535 path=/home/nate/.cache/recipe/native/recipe-native-160c9c7316170535/artifact.cubin entrypoints=recipe_model_forward
+route identity fp32 -> generic IR
+allocate 132 bytes on nv4 at 0xf04760000, 1501298688 free after
+allocate 152 bytes on nv4 at 0xf04760200, 1501298688 free after
+allocate 144 bytes on nv4 at 0xf04760400, 1501298688 free after
+allocate 180 bytes on nv4 at 0xf04760600, 1501298688 free after
+native tape device=nv4 mode=inference rows=1 values=144 contexts=180 weights=152 adjoints=1
+allocate 1 bytes on nv4 at 0xf04760800, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04760a00, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04760c00, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04760e00, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04761000, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04761200, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04761400, 1501298688 free after
+allocate 48 bytes on nv4 at 0xf04761600, 1501298688 free after
+clocks window 0..1 ticks device=archy:nv4
+values node 0 block 0 identity, node 0 Normalize, input 33x1, output 33x1, offset=0 count=33, source=-1 33x1 first [0.11822269856929779, -0.3192012906074524, -3.416635751724243] last [0.508357584476471, -3.27181339263916, -0.8571146130561829] at 0 [0.11822269856929779, -0.3192012906074524, -3.416635751724243] ending [0.11822269856929779, -0.3192012906074524, -3.416635751724243] row 0 [0.11822269856929779, -0.3192012906074524, -3.416635751724243, -0.3192012906074524, 0.11822269856929779, -3.369346857070923, -0.6620470881462097, 0.7980031967163086, -3.1772351264953613, -0.9576038718223572, 1.4482280015945435, -2.917145013809204, -1.087648868560791, 2.193031072616577, -2.4590320587158203, -1.1172044277191162, -2.7516331672668457, 1.8088072538375854, -1.0344486236572266, -3.0590121746063232, 1.1112934350967407, -0.7980031967163086, -3.3102357387542725, 0.37240150570869446, -0.5024464130401611, -3.404813766479492, -0.11231156438589096, -0.11231156438589096, -3.390035629272461, -0.5852023363113403, 0.508357584476471, -3.27181339263916, -0.8571146130561829] sum -34.51511637866497
