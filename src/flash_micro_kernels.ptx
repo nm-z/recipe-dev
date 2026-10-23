@@ -1,0 +1,44 @@
+// Persistent peer exchange. Mode 3 uses an occupancy-bounded grid per rank.
+.visible .entry flash_xchg(.param .u64 table,.param .u32 rank,.param .u32 nranks,.param .u64 src,.param .u32 length,.param .u32 epoch,.param .u64 local,.param .u32 stride,.param .u32 iters,.param .u32 mode) {
+.reg .u64 %a<16>; .reg .u32 %r<24>; .reg .b64 %word; .reg .pred %p<6>;
+ld.param.u64 %a0,[table]; ld.param.u32 %r0,[rank]; ld.param.u32 %r1,[nranks]; ld.param.u64 %a1,[src]; ld.param.u32 %r2,[length]; ld.param.u32 %r3,[epoch]; ld.param.u64 %a2,[local]; ld.param.u32 %r4,[stride]; ld.param.u32 %r15,[iters]; ld.param.u32 %r20,[mode]; mov.u32 %r5,%tid.x;
+mov.u32 %r21,128; setp.eq.u32 %p5,%r20,3; @!%p5 bra GRID_READY;
+mov.u32 %r22,%ctaid.x; mad.lo.u32 %r5,%r22,128,%r5; mov.u32 %r22,%nctaid.x; mul.lo.u32 %r21,%r22,128;
+GRID_READY:
+OUTER:
+and.b32 %r16,%r3,1; mul.lo.u32 %r17,%r1,%r4; mul.lo.u32 %r16,%r16,%r17; setp.ne.u32 %p4,%r20,1; @%p4 mov.u32 %r16,0; mov.u32 %r6,0;
+PEER:
+setp.ge.u32 %p0,%r6,%r1; @%p0 bra COPIED; setp.eq.u32 %p1,%r6,%r0; @%p1 bra NEXT;
+mul.wide.u32 %a3,%r6,16; add.u64 %a3,%a0,%a3; ld.global.u64 %a4,[%a3]; mad.lo.u32 %r7,%r0,%r4,%r16; selp.u32 %r18,4,8,%p4; mul.wide.u32 %a5,%r7,%r18; add.u64 %a4,%a4,%a5; mov.u32 %r8,%r5;
+COPY:
+setp.ge.u32 %p0,%r8,%r2; @%p0 bra NEXT; mul.wide.u32 %a6,%r8,4; add.u64 %a7,%a1,%a6; ld.global.u32 %r9,[%a7]; mul.wide.u32 %a8,%r8,%r18; add.u64 %a8,%a4,%a8; @%p4 st.global.u32 [%a8],%r9; @!%p4 mov.b64 %word,{%r9,%r3}; @!%p4 st.volatile.global.u64 [%a8],%word; add.u32 %r8,%r8,%r21; bra COPY;
+NEXT: add.u32 %r6,%r6,1; bra PEER;
+COPIED: membar.sys;
+setp.eq.u32 %p5,%r20,3; @!%p5 bra COPIED_BLOCK;
+{ .param .u64 bs; .param .u32 bn; .param .u32 br;
+add.u64 %a12,%a2,64; mov.u32 %r23,%nctaid.x; st.param.u64 [bs],%a12; st.param.u32 [bn],%r23; call.uni (br),persistent_local_barrier,(bs,bn); ld.param.u32 %r23,[br]; }
+setp.ne.u32 %p5,%r23,0; @%p5 bra DONE;
+COPIED_BLOCK: bar.sync 0; @!%p4 bra WAIT_DATA;
+setp.ge.u32 %p0,%r5,%r1; @%p0 bra WAITED; setp.eq.u32 %p1,%r5,%r0; @%p1 bra WAITED;
+mul.wide.u32 %a3,%r5,16; add.u64 %a3,%a0,%a3; ld.global.u64 %a4,[%a3+8]; mul.wide.u32 %a5,%r0,4; add.u64 %a4,%a4,%a5; st.volatile.global.u32 [%a4],%r3; mul.wide.u32 %a5,%r5,4; add.u64 %a9,%a2,%a5;
+mov.u64 %a10,%globaltimer;
+WAIT_FLAG: ld.volatile.global.u32 %r9,[%a9]; setp.ge.u32 %p3,%r9,%r3; @%p3 bra WAITED;
+setp.eq.u32 %p5,%r20,3; @!%p5 bra WAIT_FLAG;
+mov.u64 %a11,%globaltimer; sub.u64 %a11,%a11,%a10; setp.gt.u64 %p5,%a11,10000000000; @!%p5 bra WAIT_FLAG;
+st.volatile.global.u32 [%a2+72],1; bra WAITED;
+WAIT_DATA:
+mov.u32 %r6,0;
+WAIT_PEER:
+setp.ge.u32 %p0,%r6,%r1; @%p0 bra WAITED; setp.eq.u32 %p1,%r6,%r0; @%p1 bra WAIT_NEXT; mov.u32 %r8,%r5;
+WAIT_VALUE:
+setp.ge.u32 %p0,%r8,%r2; @%p0 bra WAIT_NEXT; mad.lo.u32 %r7,%r6,%r4,%r16; add.u32 %r7,%r7,%r8; mul.wide.u32 %a5,%r7,8; add.u64 %a9,%a2,%a5;
+WAIT_WORD: ld.volatile.global.u64 %word,[%a9]; mov.b64 {%r9,%r10},%word; setp.ne.u32 %p3,%r10,%r3; @%p3 bra WAIT_WORD; add.u32 %r8,%r8,128; bra WAIT_VALUE;
+WAIT_NEXT: add.u32 %r6,%r6,1; bra WAIT_PEER;
+WAITED: bar.sync 0;
+setp.eq.u32 %p5,%r20,3; @!%p5 bra EXCHANGE_DONE;
+{ .param .u64 bs; .param .u32 bn; .param .u32 br;
+add.u64 %a12,%a2,64; mov.u32 %r23,%nctaid.x; st.param.u64 [bs],%a12; st.param.u32 [bn],%r23; call.uni (br),persistent_local_barrier,(bs,bn); ld.param.u32 %r23,[br]; }
+setp.ne.u32 %p5,%r23,0; @%p5 bra DONE;
+EXCHANGE_DONE: add.u32 %r3,%r3,1; sub.u32 %r15,%r15,1; setp.gt.u32 %p0,%r15,0; @%p0 bra OUTER;
+DONE: ret;
+}

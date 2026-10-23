@@ -1,0 +1,4 @@
+make: Entering directory '/home/nate/codex/asm-port/recipe61-20261007-lead/candidate'
+as --64 -I . -o build/test-check_fixture_number.o tests/check_fixture_number.s
+ld -o build/check-fixture-number /usr/lib/crt1.o /usr/lib/crti.o build/test-check_fixture_number.o build/test-test_support.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+make: Leaving directory '/home/nate/codex/asm-port/recipe61-20261007-lead/candidate'

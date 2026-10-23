@@ -1,0 +1,8 @@
+{
+  "steps": 31,
+  "barriers_per_step": 308,
+  "wait_us_per_step": 2718.125419354839,
+  "probe_us_per_step": 1231.7398709677418,
+  "head_us_per_step": 2942.9429677419357,
+  "gpu_us_per_step": 14547.241290322581
+}

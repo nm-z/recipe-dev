@@ -1,0 +1,23 @@
+as --64 -I . -o build/test-check_qwen_decode.o tests/check_qwen_decode.s
+as --64 -I . -o build/test-test_support.o tests/test_support.s
+as --64 -I . -o build/qwen.o src/qwen.s
+as --64 -I . -o build/qwen_weights.o src/qwen_weights.s
+as --64 -I . -o build/qwen_model.o src/qwen_model.s
+as --64 -I . -o build/qwen_step.o src/qwen_step.s
+as --64 -I . -o build/weights.o src/weights.s
+as --64 -I . -o build/gguf.o src/gguf.s
+as --64 -I . -o build/sys.o src/sys.s
+as --64 -I . -o build/fmt.o src/fmt.s
+as --64 -I . -o build/heap.o src/heap.s
+as --64 -I . -o build/ptx.o src/ptx.s
+as --64 -I . -o build/ptx_q4.o src/ptx_q4.s
+as --64 -I . -o build/ptx_q6.o src/ptx_q6.s
+as --64 -I . -o build/ptx_transformer.o src/ptx_transformer.s
+as --64 -I . -o build/ptx_attention.o src/ptx_attention.s
+as --64 -I . -o build/rope.o src/rope.s
+as --64 -I . -o build/cuda.o src/cuda.s
+as --64 -I . -o build/cuda_runtime.o src/cuda_runtime.s
+as --64 -I . -o build/test-cuda_identity.o tests/cuda_identity.s
+as --64 -I . -o build/test-check_transformer_recipe.o tests/check_transformer_recipe.s
+ld -o build/check-qwen-decode /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen_decode.o build/test-test_support.o build/qwen.o build/qwen_weights.o build/qwen_model.o build/qwen_step.o build/weights.o build/gguf.o build/sys.o build/fmt.o build/heap.o build/ptx.o build/ptx_q4.o build/ptx_q6.o build/ptx_transformer.o build/ptx_attention.o build/rope.o build/cuda.o build/cuda_runtime.o build/test-cuda_identity.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+ld -o build/check-transformer-recipe /usr/lib/crt1.o /usr/lib/crti.o build/test-check_transformer_recipe.o build/test-test_support.o build/ptx.o build/cuda.o build/cuda_runtime.o build/ptx_transformer.o build/ptx_attention.o build/rope.o build/test-cuda_identity.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
