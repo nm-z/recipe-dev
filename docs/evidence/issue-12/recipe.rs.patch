@@ -1,0 +1,340 @@
+diff --git a/recipe.rs b/recipe.rs
+index 27d426c0..9d8e672c 100644
+--- a/recipe.rs
++++ b/recipe.rs
+@@ -1679,6 +1679,10 @@ use std::sync::atomic::AtomicUsize;
+ pub(crate) struct NativeLayout {
+ 	pub window_positions: usize,
+ 	pub values: Vec<usize>,
++	pub value_bytes: Vec<usize>,
++	pub context_bytes: Vec<usize>,
++	pub fusion_owner: Vec<usize>,
++	pub fusion_end: Vec<usize>,
+ 	pub contexts: Vec<usize>,
+ 	pub contexts_in_values: Vec<bool>,
+ 	pub context_resets: Vec<(usize, usize)>,
+@@ -2283,6 +2287,22 @@ impl BufferPlan {
+ 	}
+ }
+ 
++fn scalar_fusion_groups(graph: &Graph, inference: bool) -> (Vec<usize>, Vec<usize>) {
++	let (mut owner, mut end) = ((0..graph.nodes.len()).collect::<Vec<_>>(), (0..graph.nodes.len()).collect::<Vec<_>>());
++	if !inference || !std::env::var("RECIPE_SCALAR_FUSION").is_ok_and(|value| value == "1") { return (owner, end); }
++	let mut readers = vec![0_usize; graph.nodes.len()];
++	for node in &graph.nodes { for source in [node.source, node.second] { if let Ok(source) = usize::try_from(source) { readers[source] += 1; } } }
++	for index in 0..graph.nodes.len().saturating_sub(1) {
++		let (producer, consumer) = (&graph.nodes[index], &graph.nodes[index + 1]);
++		if owner[index] != index || !matches!(producer.op, Primitive::Elementwise | Primitive::Normalize) || producer.block_kind == "recur_body" || readers[index] != 1 || graph.stream == Some(index) { continue; }
++		if consumer.op == Primitive::Elementwise && consumer.source == index as i32 && consumer.second == -2 && consumer.parameters == 0
++			&& consumer.input == producer.output && consumer.output == producer.output && consumer.precision == producer.precision && consumer.block_index == producer.block_index {
++			owner[index + 1] = index;
++			end[index] = index + 1;
++		}
++	}
++	(owner, end)
++}
+ impl NativeLayout {
+ 
+ 	/// Training gives every node its own value, context and adjoint slot for the
+@@ -2293,9 +2313,12 @@ impl NativeLayout {
+ 	/// transient regions share storage after their last reader's barrier.
+ 	pub(crate) fn for_graph(graph: &Graph, rows: usize, precision: Compute, inference: bool) -> Result<Self> {
+ 		let window_positions = inference_window(graph, rows, inference);
++		let (fusion_owner, fusion_end) = scalar_fusion_groups(graph, inference);
+ 		let element = precision.bytes();
+ 		let unit = 8;
+ 		let mut values = Vec::with_capacity(graph.nodes.len());
++		let mut value_bytes = Vec::with_capacity(graph.nodes.len());
++		let mut context_bytes = Vec::with_capacity(graph.nodes.len());
+ 		let mut contexts = Vec::with_capacity(graph.nodes.len());
+ 		let mut contexts_in_values = Vec::with_capacity(graph.nodes.len());
+ 		let mut attention_kv = Vec::with_capacity(graph.nodes.len());
+@@ -2306,7 +2329,11 @@ impl NativeLayout {
+ 		let mut kept = Vec::new();
+ 		let mut cast_adjoints = Vec::with_capacity(graph.nodes.len());
+ 		let (mut value_plan, mut context_plan, mut adjoint_plan) = (BufferPlan::default(), BufferPlan::default(), BufferPlan::default());
+-		let (retained, last) = if inference { (retained_outputs(graph), last_uses(graph)) } else { (Vec::new(), Vec::new()) };
++		let (retained, last) = if inference {
++			let mut last = last_uses(graph);
++			for (index, node) in graph.nodes.iter().enumerate() { for source in [node.source, node.second] { if let Ok(source) = usize::try_from(source) { last[source] = last[source].max(fusion_end[index]); } } }
++			(retained_outputs(graph), last)
++		} else { (Vec::new(), Vec::new()) };
+ 		let signatures = window_signatures(graph);
+ 		let lifetimes = (0..graph.nodes.len()).map(|index| {
+ 			let observed = tracing() && traced_node(index, graph.nodes.len()) && std::env::var("RECIPE_TRACE_REUSE").is_err();
+@@ -2320,6 +2347,7 @@ impl NativeLayout {
+ 			let state = NativePrecision::new(node.precision, node.acc)?.state;
+ 			let cast_step = checked_mul(index, 2, "buffer step")?;
+ 			let step = checked_add(cast_step, 1, "buffer step")?;
++			let group_step = checked_add(checked_mul(fusion_end[index], 2, "fusion lifetime")?, 1, "fusion lifetime")?;
+ 			// A traced run keeps the nodes its dump reads: the first forty and the
+ 			// last four, or the RECIPE_TRACE_NODES=a..b range; every other slot is
+ 			// reused as in an untraced run.
+@@ -2330,6 +2358,7 @@ impl NativeLayout {
+ 				trace(&format!("layout node {index} slot {slot} bytes {bytes} last {} retained {} source {} second {}", last.get(index).copied().unwrap_or(0), retained.get(index).copied().unwrap_or(false), node.source, node.second))?;
+ 			}
+ 			values.push(slot);
++			value_bytes.push(bytes);
+ 			// An operand computed in another arithmetic is converted into this
+ 			// node's type first; the converted copy and, in training, the adjoint
+ 			// contribution on its way back each take a slot of their own.
+@@ -2344,7 +2373,7 @@ impl NativeLayout {
+ 				} else { continue };
+ 				if source.precision != node.precision && !(inference && matches!(node.op, Primitive::Elementwise | Primitive::Last)) {
+ 					let converted = graph_rows_buffer(window_shape(shape, graph.input.length, window_positions), rows, node.precision.bytes())?;
+-					let lifetime = if inference && !retained_operand(graph, index, position, &signatures) { BufferLifetime::Until(step) } else { BufferLifetime::Retained };
++					let lifetime = if inference && !retained_operand(graph, index, position, &signatures) { BufferLifetime::Until(group_step) } else { BufferLifetime::Retained };
+ 					let slot = value_plan.allocate(&[(converted, lifetime)], unit, cast_step, inference)?;
+ 					node_casts[position] = Some(slot);
+ 				}
+@@ -2361,7 +2390,7 @@ impl NativeLayout {
+ 				context_node.input = window_shape(node.input, graph.input.length, window_positions);
+ 				context_node.output = output;
+ 			}
+-			let regions = node_context(graph, &context_node, rows, node.precision, inference, step)?;
++			let regions = node_context(graph, &context_node, rows, node.precision, inference, group_step)?;
+ 			let temporary = inference && regions.iter().all(|(_, lifetime)| matches!(lifetime, BufferLifetime::Until(_) | BufferLifetime::Unused));
+ 			let plan = if temporary { &mut value_plan } else { &mut context_plan };
+ 			let offset = plan.allocate(&regions, unit, step, inference)?;
+@@ -2370,6 +2399,7 @@ impl NativeLayout {
+ 				kept.push((offset, checked_add(offset, before, "kept state offset")?, live));
+ 			}
+ 			contexts.push(offset);
++			context_bytes.push(if regions.iter().any(|(bytes, life)| *bytes != 0 && !matches!(life, BufferLifetime::Unused)) { regions.iter().map(|(bytes, _)| *bytes).sum() } else { 0 });
+ 			contexts_in_values.push(temporary);
+ 			let kv = if inference && node.op == Primitive::Attention {
+ 				let offset = context_plan.allocate(&[(attention_kv_bytes(node, rows, node.kv_precision)?, BufferLifetime::Retained)], unit, step, false)?;
+@@ -2435,7 +2465,7 @@ impl NativeLayout {
+ 		let split_bytes = graph.nodes.iter().filter(|node| matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut)).map(|node| node.output.channels.saturating_mul(node.input.channels.div_ceil(32)).saturating_mul(8)).max().unwrap_or(0);
+ 		let split_scratch = if inference && split_bytes != 0 { Some(context_plan.allocate(&[(split_bytes, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
+ 		let (dead_bytes, dead_buffers) = if inference { BufferPlan::unreused_dead_storage(&[&value_plan, &context_plan])? } else { (0, 0) };
+-		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, indexer_history, indexer_blocks, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, last_column, split_scratch, knobs, kept })
++		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, value_bytes, context_bytes, fusion_owner, fusion_end, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, indexer_history, indexer_blocks, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, last_column, split_scratch, knobs, kept })
+ 	}
+ }
+ 
+@@ -4410,6 +4440,7 @@ impl NativeModelIr {
+ 		let blocked = !reverse && !training;
+ 		let mut windows = String::new();
+ 		let mut block = None;
++		let mut phase = Vec::new();
+ 		let order = if reverse {
+ 			self.plans.iter().rev().enumerate().map(|(position, plan)| (self.plans.len() - position - 1, plan)).collect::<Vec<_>>()
+ 		} else {
+@@ -4423,6 +4454,14 @@ impl NativeModelIr {
+ 			if plan.node.block_kind == "recur_body" {
+ 				continue;
+ 			}
++			if self.inference && !reverse && !training && self.layout.fusion_owner[index] != index {
++				self.emit_node_window(index, &plan.node, &mut windows)?;
++				continue;
++			}
++			if !reverse && self.inference && std::env::var("RECIPE_BARRIER_ELIDE").is_ok_and(|value| value == "1") && ir.ends_with(barrier(backend)) {
++				if !phase.is_empty() && self.shares_phase(&phase, index) { ir.truncate(ir.len() - barrier(backend).len()); ir.push_str("call void @recipe.local.barrier()\n"); phase.push(index); }
++				else { phase = vec![index]; }
++			} else { phase.push(index); }
+ 			if blocked && block != Some(plan.node.block_index) {
+ 				block = Some(plan.node.block_index);
+ 				ir.push_str(&format!("{BLOCK_MARK}{}\n", plan.node.block_index));
+@@ -4438,6 +4477,11 @@ impl NativeModelIr {
+ 					trash = clocks + self.graph.nodes.len().max(1) * 8
+ 				));
+ 			}
++			if self.inference && !reverse && !training && self.layout.fusion_end[index] > index && let Some(clocks) = self.layout.clocks {
++				let child = self.layout.fusion_end[index];
++				let pointer = pointer_type(backend);
++				ir.push_str(&format!("%clk.f{index}.slot = select i1 %clk.n{index}.zero, i64 {at}, i64 {trash}\n%clk.f{index}.ptr = getelementptr i8, {pointer} %contexts, i64 %clk.f{index}.slot\nstore i64 %clk.n{index}.value, {pointer} %clk.f{index}.ptr, align 8\n", at = clocks + child * 8, trash = clocks + self.graph.nodes.len().max(1) * 8));
++			}
+ 			let node = &plan.node;
+ 			let v = self.variant(node);
+ 			// The run decoder a packed sum over stored weights calls, when it has one.
+@@ -5180,6 +5224,7 @@ impl NativeModelIr {
+ 						},
+ 					)
+ 					.map_err(|error| RecipeError::new(error.to_string()))?;
++					let follower = self.scalar_follower(backend, index, &format!("%n{index}.fused.first"), &mut ir)?;
+ 					emit_runtime_window_loop(&mut ir, index, "scalar", node.output, &window, |ir, _p, wide| {
+ 						let output_pointer = format!("%{prefix}.output.ptr");
+ 						self.emit_operand_load(backend, index, 0, &pointers.source, wide, &first, ir);
+@@ -5194,6 +5239,7 @@ impl NativeModelIr {
+ 							result = forward.value,
+ 							align = alignment(ty)
+ 						));
++						self.scalar_follower_store(backend, index, &forward.value, wide, &follower, ir);
+ 					})?;
+ 					ir.push_str(barrier(backend));
+ 				}
+@@ -5814,6 +5860,7 @@ impl NativeModelIr {
+ 						ir.push_str(&self.emit_normalize_stats(backend, index, node, &pointers, mode, &window)?);
+ 						ir.push_str(barrier(backend));
+ 					}
++					let follower = self.scalar_follower(backend, index, &format!("%n{index}.fused.first"), &mut ir)?;
+ 							emit_runtime_window_loop(&mut ir, index, "normalize", node.output, &window, |ir, _p, wide| {
+ 						let source_pointer = format!("%{prefix}.source.ptr");
+ 						let source_value = format!("%{prefix}.source.value");
+@@ -5852,6 +5899,7 @@ impl NativeModelIr {
+ 							result = fragment.value,
+ 							align = alignment(ty)
+ 						));
++						self.scalar_follower_store(backend, index, &fragment.value, wide, &follower, ir);
+ 					})?;
+ 					ir.push_str(barrier(backend));
+ 				}
+@@ -7587,6 +7635,56 @@ impl NativeModelIr {
+ 		ir.push_str(&format!("{name} = getelementptr i8, {} {context}, i64 {}\n", pointer_type(backend), kept - live));
+ 		Ok((name, draft_positions()?))
+ 	}
++	fn scalar_follower(&self, backend: Backend, index: usize, first: &str, ir: &mut String) -> Result<Option<(String, String, String)>> {
++		let child = self.layout.fusion_end[index];
++		if !self.inference || child == index { return Ok(None); }
++		let plan = &self.plans[child];
++		let node = &plan.node;
++		let pointers = self.emit_pointers(backend, child, plan, false, ir)?;
++		let precision = self.node_precision(node);
++		let prefix = format!("n{child}.scalar");
++		let suffix = self.variant(node);
++		let literal = |value: f64, ty: &str| native_literal(precision.model, ty, value);
++		let code = self.graph.programs.get(node.program_offset..node.program_offset + node.program_count * 3).ok_or_else(|| RecipeError::new("fused scalar program range is invalid"))?;
++		let forward = program_ir::emit_scalar_forward(code, program_ir::ScalarContext {
++			value_type: precision.model_type, state_type: precision.state_type, libm: self.graph.profile.libm, suffix, pointer_type: pointer_type(backend), alignment: alignment(precision.model_type),
++			first, second: first, weights: &pointers.weights, decode: plan.decode(child), prefix: &prefix, literal: &literal,
++		}).map_err(|error| RecipeError::new(error.to_string()))?;
++		Ok(Some((forward.code, forward.value, pointers.value)))
++	}
++	fn scalar_follower_store(&self, backend: Backend, index: usize, first: &str, wide: &str, follower: &Option<(String, String, String)>, ir: &mut String) {
++		if let Some((code, result, value)) = follower {
++			let ty = self.node_precision(&self.plans[index].node).model_type;
++			let pointer = pointer_type(backend);
++			ir.push_str(&format!("%n{index}.fused.first = freeze {ty} {first}\n"));
++			ir.push_str(code);
++			ir.push_str(&format!("%n{index}.fused.out = getelementptr inbounds {ty}, {pointer} {value}, i64 {wide}\nstore {ty} {result}, {pointer} %n{index}.fused.out, align {}\n", alignment(ty)));
++		}
++	}
++	fn shares_phase(&self, phase: &[usize], index: usize) -> bool {
++		let eligible = |index: usize| {
++			let node = &self.plans[index].node;
++			let op = matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut | Primitive::Elementwise | Primitive::Normalize | Primitive::Outer | Primitive::Read | Primitive::Rope | Primitive::TopK);
++			op && self.layout.casts[index].iter().all(Option::is_none)
++		};
++		let ranges = |index: usize| {
++			let mut writes = Vec::new();
++			let mut inputs = Vec::new();
++			for index in self.layout.fusion_owner[index]..=self.layout.fusion_end[index] {
++				let node = &self.plans[index].node;
++				writes.push((true, self.layout.values[index], self.layout.value_bytes[index]));
++				if self.layout.context_bytes[index] != 0 { writes.push((self.layout.contexts_in_values[index], self.layout.contexts[index], self.layout.context_bytes[index])); }
++				inputs.extend([node.source, node.second].into_iter().filter_map(|source| usize::try_from(source).ok()).map(|source| (true, self.layout.values[source], self.layout.value_bytes[source])));
++			}
++			let mut reads = writes.clone(); reads.extend(inputs); (reads, writes)
++		};
++		let overlap = |left: &[(bool, usize, usize)], right: &[(bool, usize, usize)]| {
++			left.iter().any(|&(memory, begin, bytes)| bytes != 0 && right.iter().any(|&(other_memory, other_begin, other_bytes)| other_bytes != 0 && memory == other_memory && begin < other_begin + other_bytes && other_begin < begin + bytes))
++		};
++		if !eligible(index) || phase.iter().any(|index| !eligible(*index)) { return false; }
++		let (reads, writes) = ranges(index);
++		phase.iter().all(|other| { let (other_reads, other_writes) = ranges(*other); !overlap(&reads, &other_writes) && !overlap(&writes, &other_reads) })
++	}
+ 	fn split_scratch_gep(&self, backend: Backend, index: usize) -> String {
+ 		self.layout.split_scratch.map_or(String::new(), |offset| ptr_gep(backend, "contexts", offset, &format!("n{index}.split")))
+ 	}
+@@ -8191,6 +8289,7 @@ impl NativeModelIr {
+ 		let (prelude, blocks) = block_functions(&inference_forward, &forward_args)?;
+ 		body.push_str(&blocks.definitions);
+ 		body.push_str(&format!("define internal void @recipe_model_inference_forward_body({forward_args}) #1 {{\nentry:\n%tid = {thread}\n"));
++		if cfg!(recipe_barrier_probe) && backend == Backend::Nvidia { body.push_str("call void @recipe_barrier_probe_reset()\n"); }
+ 		body.push_str(&timing_start("timing.inference.start", self.layout.timing));
+ 		body.push_str(&prelude);
+ 		body.push_str(&blocks.calls);
+@@ -19223,10 +19322,18 @@ fn ngram_draft(ids: &[u32], limit: usize) -> Vec<u32> {
+ 	}
+ 	Vec::new()
+ }
++#[cfg(recipe_barrier_probe)]
++static BARRIER_ROWS: Mutex<Vec<[i64; 7]>> = Mutex::new(Vec::new());
++#[cfg(recipe_barrier_probe)]
++static BARRIER_ACTIVE: AtomicBool = AtomicBool::new(false);
++#[cfg(recipe_barrier_probe)]
++std::thread_local! { static BARRIER_END: std::cell::Cell<i64> = const { std::cell::Cell::new(0) }; }
+ fn decode_sequence(
+ 	samples: &mut [f64], prompt: &[u32], sampler: &mut Sampler, stop: &[u32], budget: usize, profile: Precisions, exact: bool, progress: Option<&InferenceLive>, state: &mut DecodeState,
+ 	mut emit: impl FnMut(u32) -> Result<()>, mut logits: impl FnMut(&[f64], u32, u32) -> Result<(Vec<f64>, Vec<f64>)>, mut drafting: Option<&mut dyn Drafting>,
+ ) -> Result<Generation> {
++	#[cfg(recipe_barrier_probe)]
++	{ BARRIER_ROWS.lock().unwrap().clear(); BARRIER_ACTIVE.store(false, Ordering::Relaxed); }
+ 	let mut reference = reference::Reference::open(f64::from_bits(profile.tolerance), exact).map_err(RecipeError::new)?;
+ 	let mut cached = prompt.iter().zip(&state.ids).take_while(|(left, right)| left == right).count();
+ 	// A shorter prompt needs its own terminal logits. Earlier KV positions are
+@@ -19316,7 +19423,11 @@ fn decode_sequence(
+ 		if step == 0 {
+ 			let boundary = Instant::now();
+ 			generation.prefill_seconds = boundary.duration_since(prefill_started).as_secs_f64();
+-			if budget > 0 { generation_started = Some(boundary); }
++			if budget > 0 {
++				generation_started = Some(boundary);
++				#[cfg(recipe_barrier_probe)]
++				BARRIER_ACTIVE.store(true, Ordering::Relaxed);
++			}
+ 			if let Some(progress) = progress {
+ 				progress.prefilled(prompt.len());
+ 				progress.phase(if budget > 0 { "tg" } else { "done" }, boundary);
+@@ -19347,6 +19458,8 @@ fn decode_sequence(
+ 	let ended = ended.unwrap_or_else(Instant::now);
+ 	if let Some(started) = generation_started { generation.generation_seconds = ended.duration_since(started).as_secs_f64(); }
+ 	if let Some(progress) = progress { progress.phase("done", ended); }
++	#[cfg(recipe_barrier_probe)]
++	{ BARRIER_ACTIVE.store(false, Ordering::Relaxed); eprintln!("barrier_rows {:?}", *BARRIER_ROWS.lock().unwrap()); }
+ 	require(reference.finish().map_err(RecipeError::new)?.ok(), "reference logits comparison failed")?;
+ 	Ok(generation)
+ }
+@@ -24406,15 +24519,42 @@ impl NativeTape {
+ 		if let Some(clocks) = self.program.artifact.layout.clocks.filter(|_| tuning || tracing()) {
+ 			let count = self.program.artifact.layout.precisions.len();
+ 			let ticks = self.contexts.download_range::<i64>(clocks / 8, count)?;
++			#[cfg(recipe_barrier_probe)]
++			if BARRIER_ACTIVE.load(Ordering::Relaxed) && end == begin + 1 {
++				#[cfg(nvidia)]
++				if let (Driver::Cuda(driver), NativeBackend::Nvidia(program)) = (&self.program.gpu.driver, &self.program.backend) {
++					unsafe {
++						let (mut address, mut bytes) = (0_u64, 0_usize);
++						require((driver.module_global)(&mut address, &mut bytes, program.module as Ptr, b"recipe_barrier_probe_stats\0".as_ptr()) == 0 && bytes == 32, "barrier statistics are absent")?;
++						let mut values = [0_i64; 4];
++						driver_status(Backend::Nvidia, (driver.download)(values.as_mut_ptr().cast(), address, 32), "barrier statistics download")?;
++						require(values[3] == 0, "barrier statistics exceeded their capacity")?;
++						let head = BARRIER_END.with(|clock| clock.get().wrapping_sub(*ticks.last().unwrap_or(&clock.get())).max(0));
++						BARRIER_ROWS.lock().unwrap().push([i64::from(begin), values[0], values[1], values[2], head, (seconds * 1e9) as i64, self.nodes.len() as i64]);
++					}
++				}
++			}
++
+ 			if tuning && let Some(tuner) = tuner.as_mut() {
+ 				tuner.observe(&ticks);
+ 			}
+ 			if tracing() {
+ 				let unit = match self.program.backend { NativeBackend::Cpu(_) => "ns", _ => "ticks" };
+ 				let mut line = format!("clocks window {begin}..{end} {unit}");
++				if self.program.artifact.layout.fusion_end.iter().enumerate().any(|(index, end)| *end > index) {
++					line = format!("clocks group window {begin}..{end} {unit}");
++					let mut index = 0;
++					while index < count {
++						let last = self.program.artifact.layout.fusion_end[index];
++						let next = last + 1;
++						if next < count { line.push_str(&format!(" g{index}..{last}:{}", ticks[next].wrapping_sub(ticks[index]))); }
++						index = next;
++					}
++				} else {
+ 				for index in 1..count {
+ 					line.push_str(&format!(" n{}:{}", index - 1, ticks[index].wrapping_sub(ticks[index - 1])));
+ 				}
++				}
+ 				line.push_str(&format!(" device={}", self.device_label()?));
+ 				trace(&line)?;
+ 			}
+@@ -24854,6 +24994,8 @@ impl NativeTape {
+ 	/// entry mark to the last worker's exit.
+ 	fn kernel_seconds(&self) -> Result<f64> {
+ 		let ticks = self.contexts.download_range::<i64>(self.program.artifact.layout.timing / 8, 2)?;
++		#[cfg(recipe_barrier_probe)]
++		BARRIER_END.with(|end| end.set(ticks[1]));
+ 		Ok(ticks[1].wrapping_sub(ticks[0]).max(0) as f64 / 1e9)
+ 	}
+ 	fn epoch_metrics(&self) -> Result<EpochMetrics> {

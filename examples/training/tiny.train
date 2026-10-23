@@ -1,0 +1,12 @@
+recipe_train 1
+input 2
+linear 8
+tanh
+linear 2
+mse
+csv examples/training/pairs.csv
+epochs 80
+lr 0.02
+seed 7
+save examples/training/tiny.weights
+end

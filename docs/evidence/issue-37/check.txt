@@ -1,0 +1,1 @@
+PASS explicit deletion instruction and historical FAIL/post-failure delivery retained
