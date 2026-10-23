@@ -1,0 +1,9 @@
+split=[8, 8, 8]
+resident_bytes=[1695362504, 1367325864, 1574309224]
+memory device=nv2 weights=946562324 values=195850988 contexts=552948872 input=320 scratch=0
+memory device=nv3 weights=618525684 values=195850988 contexts=552948872 input=320 scratch=0
+memory device=nv5 weights=825509044 values=195850988 contexts=552948872 input=320 scratch=0
+
+thread 'main' (637120) panicked at recipe.rs:20383:91:
+device nv2 Nvidia: Nvidia synchronization failed: 214
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
