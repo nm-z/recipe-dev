@@ -1,0 +1,4 @@
+split=[12, 12] prompt=" \n = Robert Boulter = \n \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 200"
+draft=0 prefill_seconds=1.995 generation_seconds=0.002 tok_s=442.42 drafted=0 accepted=0
+ids=[201127]
+text="nud"
