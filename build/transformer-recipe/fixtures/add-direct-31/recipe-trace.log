@@ -1,0 +1,32 @@
+native schedule block=512 waves=16 registers=1 shared=1545 contractions=[None, None, None] attention=[None, None, None]
+layout node 0 slot 0 bytes 124 last 2 retained false source -1 second -2
+layout node 1 slot 136 bytes 124 last 2 retained false source -1 second -2
+layout node 2 slot 272 bytes 124 last 2 retained true source 0 second 1
+precision node 0 block 0 ensemble, node 0 Elementwise, input 31x1, output 31x1, offset=0 count=0, source=-1 fp32 kv fp32 device=nv4
+precision node 1 block 0 ensemble, node 1 Elementwise, input 31x1, output 31x1, offset=0 count=0, source=-1 fp32 kv fp32 device=nv4
+precision node 2 block 0 ensemble, node 2 Elementwise, input 31x1, output 31x1, offset=0 count=0, source=0 fp32 kv fp32 device=nv4
+native artifact key=recipe-native-229c08761a479c00 target=sm_52 arithmetic=fp32 loss=none rows=1 cache=miss path=/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/artifact.cubin
+native source key=recipe-native-229c08761a479c00 path=/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.ll
+native compiler key=recipe-native-229c08761a479c00 role=NVIDIA LLVM IR compiler command="/usr/bin/clang" "-target" "nvptx64-nvidia-cuda" "-march=sm_52" "-Xclang" "-target-feature" "-Xclang" "+ptx71" "-O2" "-emit-llvm" "-c" "-x" "ir" "/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.ll" "-Xclang" "-mlink-builtin-bitcode" "-Xclang" "/opt/cuda/nvvm/libdevice/libdevice.10.bc" "-o" "/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.bc"
+native compiler key=recipe-native-229c08761a479c00 role=NVIDIA PTX code generator command="/usr/bin/llc" "-mtriple=nvptx64-nvidia-cuda" "-mcpu=sm_52" "-mattr=+ptx71" "-O2" "-o" "/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.cubin" "/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.bc"
+native compiler key=recipe-native-229c08761a479c00 role=NVIDIA PTX assembler command="/opt/cuda-11.4/bin/ptxas" "-arch=sm_52" "-O3" "-c" "-o" "/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.o.cubin" "/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.ptx"
+native compiler key=recipe-native-229c08761a479c00 role=NVIDIA linker command="/opt/cuda-11.4/bin/nvlink" "-arch=sm_52" "/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.o.cubin" "-o" "/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/.recipe-native-3447246-0.cubin"
+native load key=recipe-native-229c08761a479c00 path=/home/nate/.cache/recipe/native/recipe-native-229c08761a479c00/artifact.cubin entrypoints=recipe_model_forward
+route ensemble fp32 -> generic IR
+allocate 124 bytes on nv4 at 0xf04760000, 1501298688 free after
+allocate 20 bytes on nv4 at 0xf04760200, 1501298688 free after
+allocate 404 bytes on nv4 at 0xf04760400, 1501298688 free after
+allocate 196 bytes on nv4 at 0xf04760600, 1501298688 free after
+native tape device=nv4 mode=inference rows=1 values=404 contexts=196 weights=20 adjoints=1
+allocate 1 bytes on nv4 at 0xf04760800, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04760a00, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04760c00, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04760e00, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04761000, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04761200, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04761400, 1501298688 free after
+allocate 24 bytes on nv4 at 0xf04761600, 1501298688 free after
+clocks window 0..1 ticks n0:4096 n1:3072 device=archy:nv4
+values node 0 block 0 ensemble, node 0 Elementwise, input 31x1, output 31x1, offset=0 count=0, source=-1 31x1 first [-5.0, -0.375, 4.25] last [4.625, -4.125, 0.5] at 0 [-5.0, -0.375, 4.25] ending [-5.0, -0.375, 4.25] row 0 [-5.0, -0.375, 4.25, -4.5, 0.125, 4.75, -4.0, 0.75, 5.375, -3.375, 1.25, 5.875, -2.875, 1.75, 6.5, -2.25, 2.375, -6.375, -1.75, 2.875, -5.875, -1.125, 3.5, -5.25, -0.625, 4.0, -4.75, -0.125, 4.625, -4.125, 0.5] sum -3.875
+values node 1 block 0 ensemble, node 1 Elementwise, input 31x1, output 31x1, offset=0 count=0, source=-1 31x1 first [3.75, 0.28125, -3.1875] last [-3.46875, 3.09375, -0.375] at 0 [3.75, 0.28125, -3.1875] ending [3.75, 0.28125, -3.1875] row 0 [3.75, 0.28125, -3.1875, 3.375, -0.09375, -3.5625, 3.0, -0.5625, -4.03125, 2.53125, -0.9375, -4.40625, 2.15625, -1.3125, -4.875, 1.6875, -1.78125, 4.78125, 1.3125, -2.15625, 4.40625, 0.84375, -2.625, 3.9375, 0.46875, -3.0, 3.5625, 0.09375, -3.46875, 3.09375, -0.375] sum 2.90625
+values node 2 block 0 ensemble, node 2 Elementwise, input 31x1, output 31x1, offset=0 count=0, source=0 31x1 first [-1.25, -0.09375, 1.0625] last [1.15625, -1.03125, 0.125] at 0 [-1.25, -0.09375, 1.0625] ending [-1.25, -0.09375, 1.0625] row 0 [-1.25, -0.09375, 1.0625, -1.125, 0.03125, 1.1875, -1.0, 0.1875, 1.34375, -0.84375, 0.3125, 1.46875, -0.71875, 0.4375, 1.625, -0.5625, 0.59375, -1.59375, -0.4375, 0.71875, -1.46875, -0.28125, 0.875, -1.3125, -0.15625, 1.0, -1.1875, -0.03125, 1.15625, -1.03125, 0.125] sum -0.96875
