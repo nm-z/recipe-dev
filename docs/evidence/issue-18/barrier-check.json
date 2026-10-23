@@ -1,0 +1,6 @@
+{
+  "steps_match": true,
+  "barriers_match": true,
+  "wait_matches": true,
+  "probe_matches": true
+}

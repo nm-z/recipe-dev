@@ -1,0 +1,1 @@
+PASS confirmed current native receipt; historical failed delivery retained

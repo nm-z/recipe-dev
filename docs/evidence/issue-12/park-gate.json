@@ -1,0 +1,19 @@
+{
+  "rules": "/home/nate/ceo-orders/anti-slop-rules.md",
+  "rulesSha256": "ad28a6444c72d9da8c3fcc3fc99004fc2538d071fcd09dfac7ee82e3259d9d52",
+  "rulesSourceChanged": false,
+  "results": [
+    {
+      "file": "/home/nate/codex/recipe-barrier/recipe.rs-hunks.rs",
+      "sha256": "2e4cad31dd146f4e9080022274f879f41beaa83730f6d18fd218722a9964259d",
+      "failures": [],
+      "status": "PASS"
+    },
+    {
+      "file": "/home/nate/codex/recipe-barrier/build.rs-hunks.rs",
+      "sha256": "5e86d038a5511e1e3321c6a58c806b1ba88939777b3824a97aaa8c3e2b3c9067",
+      "failures": [],
+      "status": "PASS"
+    }
+  ]
+}
