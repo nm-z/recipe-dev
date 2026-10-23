@@ -1,0 +1,1 @@
+format=bf16 values=3 mismatches=0 bit_mismatches=1 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=1.436719682e-7

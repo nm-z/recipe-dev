@@ -1,0 +1,4 @@
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/bf16-subnormal/weights.bin: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/bf16-subnormal/weights.gguf: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/bf16-subnormal/input.bin: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/bf16-subnormal/shape.txt: OK

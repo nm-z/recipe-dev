@@ -1,0 +1,5 @@
+lane_tuning=1
+lane_window=16
+lane_temperature=0.03
+lane_candidates=0,1,2,4,8,16
+chosen_lane_team=not_exposed_by_archive_trace

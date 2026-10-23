@@ -1,0 +1,6 @@
+as --64 -o build/ptx.o src/ptx.s
+as --64 -o build/ptx_q5.o src/ptx_q5.s
+as --64 -o build/ptx_q3.o src/ptx_q3.s
+as --64 -o build/ptx_f16.o src/ptx_f16.s
+as --64 -o build/cuda.o src/cuda.s
+as --64 -o build/cuda_runtime.o src/cuda_runtime.s

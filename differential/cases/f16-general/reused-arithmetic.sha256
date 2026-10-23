@@ -1,0 +1,3 @@
+b8ed9040baf28886a82c79aaf1cbc29e90c4e1f9abf348bdfbdfe6cf6c57f57a  cases/f16-dyadic/reference.cubin
+b8ed9040baf28886a82c79aaf1cbc29e90c4e1f9abf348bdfbdfe6cf6c57f57a  cases/f16-general/reference.cubin
+e0604799fcb3d887b5a6eb4db9a5bf205e90e92226e4ca7c1940f987215b4394  cases/f16-dyadic/reference.ll

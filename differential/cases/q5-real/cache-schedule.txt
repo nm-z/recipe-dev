@@ -1,0 +1,5 @@
+native schedule block=512 waves=16 registers=4 shared=7881 contractions=[Some(NativeContractionTiles { forward: Tile { m: 2, n: 4, k: 1024 }, gradient: Tile { m: 512, n: 4, k: 1 }, previous: Tile { m: 2, n: 44, k: 3 }, gradient_shape: Tile { m: 6144, n: 3, k: 1 }, parameters: 18432 })] attention=[None]
+precision node 0 block 0 layer, node 0 Contraction, input 6144x1, output 3x1, offset=0 count=18432, source=-1 fp32 kv fp32 device=nv4 stored_formats=q5k:18432 stored_bytes=12672 packed=true shard_rows=0:0:0 shard_terms=0:0:0 run_key=q5k
+native artifact key=recipe-native-f2e44ae6bcbe9e65 target=sm_52 arithmetic=fp32 loss=none rows=1 cache=miss path=/home/nate/.cache/recipe/native/recipe-native-f2e44ae6bcbe9e65/artifact.cubin
+native source key=recipe-native-f2e44ae6bcbe9e65 path=/home/nate/.cache/recipe/native/recipe-native-f2e44ae6bcbe9e65/.recipe-native-3449528-0.ll
+clocks window 0..1 ticks device=archy:nv4

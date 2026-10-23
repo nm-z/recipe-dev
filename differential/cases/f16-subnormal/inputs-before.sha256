@@ -1,0 +1,4 @@
+c9d196a63c9934ab7cbe3ec201142d23b9bf24ebfba5b7d6bee787b7afe82dfd  /home/nate/codex/asm-port/recipe-fuse/differential/cases/f16-subnormal/weights.bin
+eaede9030613aa862f5f17fe0a435e309a9714fa9cf373f97a31c2074514602e  /home/nate/codex/asm-port/recipe-fuse/differential/cases/f16-subnormal/weights.gguf
+87c1d63b9470cfc7217e4c58deec8d1fc299a26d49aa06962514e671889be7ae  /home/nate/codex/asm-port/recipe-fuse/differential/cases/f16-subnormal/input.bin
+21946c70672e9b911dd5b7fa22068a411873ccc4edfbb366372bd40f22ca21f6  /home/nate/codex/asm-port/recipe-fuse/differential/cases/f16-subnormal/shape.txt

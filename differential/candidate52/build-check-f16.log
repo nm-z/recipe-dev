@@ -1,0 +1,2 @@
+as --64 -o build/ptx_f16.o src/ptx_f16.s
+rustc --edition 2024 -O tests/check_f16.rs -C link-arg=build/ptx_f16.o -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-f16

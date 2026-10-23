@@ -1,0 +1,9 @@
+format=bf16
+source=/home/nate/codex/asm-port/recipe-predict/matvec34-b5994e74ed6f-nv4/fixtures/bf16-normal-33x257.weights.bin
+input_mode=general
+rows=33
+cols=257
+GGUF_type=30
+GGUF_payload_offset=96
+used_weight_bytes=16962
+original_weight_bytes=49858

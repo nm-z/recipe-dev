@@ -1,0 +1,4185 @@
+target triple = "nvptx64-nvidia-cuda"
+declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+declare i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+define internal i32 @global_id() #1 { entry:
+%lane = call i32 @llvm.nvvm.read.ptx.sreg.tid.x() %group = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+%width = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x() %base = mul i32 %group, %width %id = add i32 %base, %lane ret i32 %id }
+@grid.count = internal addrspace(1) global i32 0, align 4
+@grid.phase = internal addrspace(1) global i32 0, align 4
+declare void @llvm.nvvm.bar.warp.sync(i32)
+define internal void @grid_barrier(i32 %threads) #1 { entry:
+%phase = load atomic i32, ptr addrspace(1) @grid.phase monotonic, align 4
+call void @llvm.nvvm.barrier0() %tid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+%leader = icmp eq i32 %tid, 0 br i1 %leader, label %arrive, label %check arrive:
+%width = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x() %groups = udiv i32 %threads, %width
+fence syncscope("device") release
+%prior = atomicrmw add ptr addrspace(1) @grid.count, i32 1 monotonic %limit = sub i32 %groups, 1
+%last = icmp eq i32 %prior, %limit br i1 %last, label %release, label %wait release:
+fence syncscope("device") acquire
+store atomic i32 0, ptr addrspace(1) @grid.count monotonic, align 4 %next = xor i32 %phase, 1
+fence syncscope("device") release
+store atomic i32 %next, ptr addrspace(1) @grid.phase monotonic, align 4 br label %wait check:
+br label %waited wait:
+%seen = load atomic i32, ptr addrspace(1) @grid.phase monotonic, align 4 %ready = icmp ne i32 %seen, %phase
+br i1 %ready, label %acquired, label %wait acquired:
+fence syncscope("device") acquire br label %waited waited:
+call void @llvm.nvvm.barrier0()
+ret void }
+; NUMERIC BEGIN
+declare float @llvm.sqrt.f32(float) declare float @llvm.fabs.f32(float) declare float @llvm.floor.f32(float) declare float @llvm.roundeven.f32(float)
+define internal float @recipe.decode(float %value) #1 { entry: ret float %value  }
+define internal float @recipe.encode(float %value) #1 { entry: ret float %value  }
+
+
+declare float @llvm.fma.f32(float, float, float)
+declare double @llvm.floor.f64(double) declare double @llvm.fabs.f64(double) declare double @llvm.fma.f64(double, double, double)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+define internal float @recipe.add(float %left, float %right) #1 { entry: %left.wide = call float @recipe.decode(float %left) %right.wide = call float @recipe.decode(float %right) %wide = fadd float %left.wide, %right.wide %result = call float @recipe.encode(float %wide) ret float %result }
+
+
+
+
+declare <2 x float> @llvm.fma.v2f32(<2 x float>, <2 x float>, <2 x float>)
+
+
+
+
+define internal i1 @recipe.ogt(float %left, float %right) #1 { entry: %left.wide = call float @recipe.decode(float %left) %right.wide = call float @recipe.decode(float %right) %result = fcmp ogt float %left.wide, %right.wide ret i1 %result }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+define internal float @recipe.state.add(float %left, float %right) #1 { entry: %result = fadd float %left, %right ret float %result }
+define internal float @recipe.state.sub(float %left, float %right) #1 { entry: %result = fsub float %left, %right ret float %result }
+define internal float @recipe.state.mul(float %left, float %right) #1 { entry: %result = fmul float %left, %right ret float %result }
+define internal float @recipe.state.div(float %left, float %right) #1 { entry: %result = fdiv float %left, %right ret float %result }
+define internal float @recipe.state.madd(float %sum, float %left, float %right) #1 { entry: %result = call float @llvm.fma.f32(float %left, float %right, float %sum) ret float %result }
+define internal <2 x float> @recipe.state.madd.vector(<2 x float> %sum, <2 x float> %left, <2 x float> %right) #1 {
+entry:
+%result = call <2 x float> @llvm.fma.v2f32(<2 x float> %left, <2 x float> %right, <2 x float> %sum)
+ret <2 x float> %result
+}
+define internal float @recipe.state.neg(float %value) #1 { entry: %result = fneg float %value ret float %result }
+
+
+define internal i1 @recipe.state.ogt(float %left, float %right) #1 { entry: %result = fcmp ogt float %left, %right ret i1 %result }
+
+
+
+
+define internal float @recipe.state.from.u1(i1 %value) #1 { entry: %result = uitofp i1 %value to float ret float %result }
+define internal float @recipe.state.from.u32(i32 %value) #1 { entry: %result = uitofp i32 %value to float ret float %result }
+define internal float @recipe.state.from.s32(i32 %value) #1 { entry: %result = sitofp i32 %value to float ret float %result }
+
+define internal i32 @recipe.state.to.s32(float %value) #1 { entry: %result = fptosi float %value to i32 ret i32 %result }
+
+define internal float @recipe.state.from.f16(half %value) #1 { entry: %wide = fpext half %value to float ret float %wide }
+
+
+define internal float @recipe.state.abs(float %value) #1 { entry: %result = call float @llvm.fabs.f32(float %value) ret float %result }
+
+define internal float @recipe.state.roundeven(float %value) #1 { entry: %result = call float @llvm.roundeven.f32(float %value) ret float %result }
+
+
+
+
+
+
+
+
+
+; NUMERIC END
+declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+declare void @llvm.nvvm.barrier0() declare i64 @__ockl_steadyctr_u64()
+declare i32 @llvm.nvvm.shfl.sync.idx.i32(i32, i32, i32, i32)
+declare i64 @llvm.nvvm.read.ptx.sreg.globaltimer()
+define internal i32 @recipe.wavefront.width() #1 { entry: ret i32 32 }
+define internal i1 @recipe.int8.dots() #1 { entry: ret i1 true }
+define internal i64 @recipe.clock() #1 { entry: %now = call i64 @llvm.nvvm.read.ptx.sreg.globaltimer() ret i64 %now }
+define internal float @recipe.wave.partner(float %value, i32 %index) #1 { entry: %lane = lshr i32 %index, 2 %bits = bitcast float %value to i32 %partner.bits = call i32 @llvm.nvvm.shfl.sync.idx.i32(i32 -1, i32 %bits, i32 %lane, i32 31) %partner = bitcast i32 %partner.bits to float ret float %partner }
+define internal float @recipe.wave.partner.f32(float %value, i32 %index) #1 { entry: %lane = lshr i32 %index, 2 %bits = bitcast float %value to i32 %partner.bits = call i32 @llvm.nvvm.shfl.sync.idx.i32(i32 -1, i32 %bits, i32 %lane, i32 31) %partner = bitcast i32 %partner.bits to float ret float %partner }
+
+
+define internal i32 @recipe.perm(i32 %hi, i32 %lo, i32 %sel) #1 { entry:
+%s0.raw = lshr i32 %sel, 0
+%s0 = and i32 %s0.raw, 7
+%s0.high = icmp uge i32 %s0, 4
+%s0.low.shift = mul i32 %s0, 8
+%s0.high.index = sub i32 %s0, 4
+%s0.high.shift = mul i32 %s0.high.index, 8
+%s0.from.lo = lshr i32 %lo, %s0.low.shift
+%s0.from.hi = lshr i32 %hi, %s0.high.shift
+%s0.picked = select i1 %s0.high, i32 %s0.from.hi, i32 %s0.from.lo
+%s0.byte = and i32 %s0.picked, 255
+%s0.placed = shl i32 %s0.byte, 0
+%o0 = or i32 0, %s0.placed
+%s1.raw = lshr i32 %sel, 8
+%s1 = and i32 %s1.raw, 7
+%s1.high = icmp uge i32 %s1, 4
+%s1.low.shift = mul i32 %s1, 8
+%s1.high.index = sub i32 %s1, 4
+%s1.high.shift = mul i32 %s1.high.index, 8
+%s1.from.lo = lshr i32 %lo, %s1.low.shift
+%s1.from.hi = lshr i32 %hi, %s1.high.shift
+%s1.picked = select i1 %s1.high, i32 %s1.from.hi, i32 %s1.from.lo
+%s1.byte = and i32 %s1.picked, 255
+%s1.placed = shl i32 %s1.byte, 8
+%o1 = or i32 %o0, %s1.placed
+%s2.raw = lshr i32 %sel, 16
+%s2 = and i32 %s2.raw, 7
+%s2.high = icmp uge i32 %s2, 4
+%s2.low.shift = mul i32 %s2, 8
+%s2.high.index = sub i32 %s2, 4
+%s2.high.shift = mul i32 %s2.high.index, 8
+%s2.from.lo = lshr i32 %lo, %s2.low.shift
+%s2.from.hi = lshr i32 %hi, %s2.high.shift
+%s2.picked = select i1 %s2.high, i32 %s2.from.hi, i32 %s2.from.lo
+%s2.byte = and i32 %s2.picked, 255
+%s2.placed = shl i32 %s2.byte, 16
+%o2 = or i32 %o1, %s2.placed
+%s3.raw = lshr i32 %sel, 24
+%s3 = and i32 %s3.raw, 7
+%s3.high = icmp uge i32 %s3, 4
+%s3.low.shift = mul i32 %s3, 8
+%s3.high.index = sub i32 %s3, 4
+%s3.high.shift = mul i32 %s3.high.index, 8
+%s3.from.lo = lshr i32 %lo, %s3.low.shift
+%s3.from.hi = lshr i32 %hi, %s3.high.shift
+%s3.picked = select i1 %s3.high, i32 %s3.from.hi, i32 %s3.from.lo
+%s3.byte = and i32 %s3.picked, 255
+%s3.placed = shl i32 %s3.byte, 24
+%o3 = or i32 %o2, %s3.placed
+ret i32 %o3
+}
+define internal float @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice) #1 { entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.ptr = getelementptr i8, ptr addrspace(1) %block, i64 0
+%d.bits = load half, ptr addrspace(1) %d.ptr, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%dmin.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2
+%dmin.bits = load half, ptr addrspace(1) %dmin.ptr, align 2
+%dmin = call float @recipe.state.from.f16(half %dmin.bits)
+%group = udiv i32 %slice, 2
+%group.wide = zext i32 %group to i64
+%half = and i32 %slice, 1
+%group.low = icmp ult i32 %group, 4
+%group.plus = add i32 %group, 4
+%group.minus = sub i32 %group, 4
+%scale.index = select i1 %group.low, i32 %group, i32 %group.plus
+%other.index = select i1 %group.low, i32 %group.plus, i32 %group.minus
+%scale.index.wide = zext i32 %scale.index to i64
+%other.index.wide = zext i32 %other.index to i64
+%scale.offset = add i64 4, %scale.index.wide
+%other.offset = add i64 4, %other.index.wide
+%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset
+%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1
+%other.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %other.offset
+%other.byte = load i8, ptr addrspace(1) %other.ptr, align 1
+%scale.raw = zext i8 %scale.byte to i32
+%other.raw = zext i8 %other.byte to i32
+%scale.low = and i32 %scale.raw, 63
+%minimum.low = and i32 %other.raw, 63
+%scale.high.low = and i32 %scale.raw, 15
+%minimum.high.low = lshr i32 %scale.raw, 4
+%high.bits = and i32 %other.raw, 192
+%high = lshr i32 %high.bits, 2
+%scale.high = or i32 %scale.high.low, %high
+%minimum.high.offset = add i64 4, %group.wide
+%minimum.high.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %minimum.high.offset
+%minimum.high.byte = load i8, ptr addrspace(1) %minimum.high.ptr, align 1
+%minimum.high.raw = zext i8 %minimum.high.byte to i32
+%minimum.high.bits = and i32 %minimum.high.raw, 192
+%minimum.high.top = lshr i32 %minimum.high.bits, 2
+%minimum.high = or i32 %minimum.high.low, %minimum.high.top
+%minimum = select i1 %group.low, i32 %minimum.low, i32 %minimum.high
+%scale.code = select i1 %group.low, i32 %scale.low, i32 %scale.high
+%scale.value = call float @recipe.state.from.u32(i32 %scale.code)
+%minimum.value = call float @recipe.state.from.u32(i32 %minimum)
+%group.d = call float @recipe.state.mul(float %d, float %scale.value)
+%group.dmin = call float @recipe.state.mul(float %dmin, float %minimum.value)
+%pair = udiv i32 %group, 2
+%pair.wide = zext i32 %pair to i64
+%q4.base.part = mul i64 %pair.wide, 32
+%q4.base = add i64 %q4.base.part, 16
+%group.shift = and i32 %group, 1
+%q4.shift = mul i32 %group.shift, 4
+%half.wide = zext i32 %half to i64
+%q4.half.offset = mul i64 %half.wide, 16
+%q4.base.half = add i64 %q4.base, %q4.half.offset
+%q8.half.offset = mul i64 %half.wide, 16
+%q8.group = zext i32 %group to i64
+%q8.offset = mul i64 %q8.group, 36
+%q8.block = getelementptr i8, ptr addrspace(3) %q8, i64 %q8.offset
+%q8.d.state = load float, ptr addrspace(3) %q8.block, align 4
+%dot.zero = add i32 0, 0
+%q8.zero = add i32 0, 0
+%w0.q4.offset = add i64 %q4.base.half, 0
+%w0.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w0.q4.offset
+%w0.q4.word = load i32, ptr addrspace(1) %w0.q4.ptr, align 2
+%w0.q4.shifted = lshr i32 %w0.q4.word, %q4.shift
+%w0.q4.codes = and i32 %w0.q4.shifted, 252645135
+%w0.q8.offset = add i64 %q8.half.offset, 4
+%w0.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w0.q8.offset
+%w0.q8.word = load i32, ptr addrspace(3) %w0.q8.ptr, align 4
+%w0.dot = call i32 @recipe.dot4.su(i32 %w0.q4.codes, i32 %w0.q8.word)
+%w0.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w0.q8.word)
+%w0.dot.sum = add i32 %dot.zero, %w0.dot
+%w0.q8.sum = add i32 %q8.zero, %w0.sum
+%w1.q4.offset = add i64 %q4.base.half, 4
+%w1.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w1.q4.offset
+%w1.q4.word = load i32, ptr addrspace(1) %w1.q4.ptr, align 2
+%w1.q4.shifted = lshr i32 %w1.q4.word, %q4.shift
+%w1.q4.codes = and i32 %w1.q4.shifted, 252645135
+%w1.q8.offset = add i64 %q8.half.offset, 8
+%w1.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w1.q8.offset
+%w1.q8.word = load i32, ptr addrspace(3) %w1.q8.ptr, align 4
+%w1.dot = call i32 @recipe.dot4.su(i32 %w1.q4.codes, i32 %w1.q8.word)
+%w1.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w1.q8.word)
+%w1.dot.sum = add i32 %w0.dot.sum, %w1.dot
+%w1.q8.sum = add i32 %w0.q8.sum, %w1.sum
+%w2.q4.offset = add i64 %q4.base.half, 8
+%w2.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w2.q4.offset
+%w2.q4.word = load i32, ptr addrspace(1) %w2.q4.ptr, align 2
+%w2.q4.shifted = lshr i32 %w2.q4.word, %q4.shift
+%w2.q4.codes = and i32 %w2.q4.shifted, 252645135
+%w2.q8.offset = add i64 %q8.half.offset, 12
+%w2.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w2.q8.offset
+%w2.q8.word = load i32, ptr addrspace(3) %w2.q8.ptr, align 4
+%w2.dot = call i32 @recipe.dot4.su(i32 %w2.q4.codes, i32 %w2.q8.word)
+%w2.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w2.q8.word)
+%w2.dot.sum = add i32 %w1.dot.sum, %w2.dot
+%w2.q8.sum = add i32 %w1.q8.sum, %w2.sum
+%w3.q4.offset = add i64 %q4.base.half, 12
+%w3.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w3.q4.offset
+%w3.q4.word = load i32, ptr addrspace(1) %w3.q4.ptr, align 2
+%w3.q4.shifted = lshr i32 %w3.q4.word, %q4.shift
+%w3.q4.codes = and i32 %w3.q4.shifted, 252645135
+%w3.q8.offset = add i64 %q8.half.offset, 16
+%w3.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w3.q8.offset
+%w3.q8.word = load i32, ptr addrspace(3) %w3.q8.ptr, align 4
+%w3.dot = call i32 @recipe.dot4.su(i32 %w3.q4.codes, i32 %w3.q8.word)
+%w3.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w3.q8.word)
+%w3.dot.sum = add i32 %w2.dot.sum, %w3.dot
+%w3.q8.sum = add i32 %w2.q8.sum, %w3.sum
+%dot.value = call float @recipe.state.from.s32(i32 %w3.dot.sum)
+%q8.value = call float @recipe.state.from.s32(i32 %w3.q8.sum)
+%dot.scaled = call float @recipe.state.mul(float %group.d, float %dot.value)
+%minimum.scaled = call float @recipe.state.mul(float %group.dmin, float %q8.value)
+%value = call float @recipe.state.sub(float %dot.scaled, float %minimum.scaled)
+%result = call float @recipe.state.mul(float %q8.d.state, float %value)
+ret float %result
+}
+define internal float @recipe.q6k.slice(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice) #1 { entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.ptr = getelementptr i8, ptr addrspace(1) %block, i64 208
+%d.bits = load half, ptr addrspace(1) %d.ptr, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%chunk = udiv i32 %slice, 8
+%group = udiv i32 %slice, 2
+%local = urem i32 %group, 4
+%half = and i32 %slice, 1
+%chunk.wide = zext i32 %chunk to i64
+%local.wide = zext i32 %local to i64
+%half.wide = zext i32 %half to i64
+%low.group = and i32 %local, 1
+%low.group.wide = zext i32 %low.group to i64
+%ql.extra = mul i64 %low.group.wide, 32
+%ql.base.part = mul i64 %chunk.wide, 64
+%ql.base = add i64 %ql.base.part, %ql.extra
+%qh.base.part = mul i64 %chunk.wide, 32
+%qh.base = add i64 %qh.base.part, 128
+%ql.shift.group = udiv i32 %local, 2
+%ql.shift = mul i32 %ql.shift.group, 4
+%qh.shift = mul i32 %local, 2
+%q8.group = zext i32 %group to i64
+%q8.offset = mul i64 %q8.group, 36
+%q8.block = getelementptr i8, ptr addrspace(3) %q8, i64 %q8.offset
+%q8.d.state = load float, ptr addrspace(3) %q8.block, align 4
+%scale.offset = add i32 %slice, 192
+%scale.offset.wide = zext i32 %scale.offset to i64
+%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset.wide
+%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1
+%scale = sext i8 %scale.byte to i32
+%scale.state = call float @recipe.state.from.s32(i32 %scale)
+%half.offset = mul i64 %half.wide, 16
+%half.ql.base = add i64 %ql.base, %half.offset
+%half.qh.base = add i64 %qh.base, %half.offset
+%q8.half.offset = mul i64 %half.wide, 16
+%dot.zero = add i32 0, 0
+%q8.zero = add i32 0, 0
+%w0.ql.offset = add i64 %half.ql.base, 0
+%w0.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w0.ql.offset
+%w0.ql = load i32, ptr addrspace(1) %w0.ql.ptr, align 2
+%w0.ql.shifted = lshr i32 %w0.ql, %ql.shift
+%w0.ql.codes = and i32 %w0.ql.shifted, 252645135
+%w0.qh.offset = add i64 %half.qh.base, 0
+%w0.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w0.qh.offset
+%w0.qh = load i32, ptr addrspace(1) %w0.qh.ptr, align 2
+%w0.qh.shifted = lshr i32 %w0.qh, %qh.shift
+%w0.qh.codes = and i32 %w0.qh.shifted, 50529027
+%w0.qh.bits = shl i32 %w0.qh.codes, 4
+%w0.codes = or i32 %w0.ql.codes, %w0.qh.bits
+%w0.q8.offset = add i64 %q8.half.offset, 4
+%w0.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w0.q8.offset
+%w0.q8 = load i32, ptr addrspace(3) %w0.q8.ptr, align 4
+%w0.dot.raw = call i32 @recipe.dot4.su(i32 %w0.codes, i32 %w0.q8)
+%w0.sum.raw = call i32 @recipe.dot4.su(i32 16843009, i32 %w0.q8)
+%w0.dot.sum = add i32 %dot.zero, %w0.dot.raw
+%w0.q8.sum = add i32 %q8.zero, %w0.sum.raw
+%w1.ql.offset = add i64 %half.ql.base, 4
+%w1.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w1.ql.offset
+%w1.ql = load i32, ptr addrspace(1) %w1.ql.ptr, align 2
+%w1.ql.shifted = lshr i32 %w1.ql, %ql.shift
+%w1.ql.codes = and i32 %w1.ql.shifted, 252645135
+%w1.qh.offset = add i64 %half.qh.base, 4
+%w1.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w1.qh.offset
+%w1.qh = load i32, ptr addrspace(1) %w1.qh.ptr, align 2
+%w1.qh.shifted = lshr i32 %w1.qh, %qh.shift
+%w1.qh.codes = and i32 %w1.qh.shifted, 50529027
+%w1.qh.bits = shl i32 %w1.qh.codes, 4
+%w1.codes = or i32 %w1.ql.codes, %w1.qh.bits
+%w1.q8.offset = add i64 %q8.half.offset, 8
+%w1.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w1.q8.offset
+%w1.q8 = load i32, ptr addrspace(3) %w1.q8.ptr, align 4
+%w1.dot.raw = call i32 @recipe.dot4.su(i32 %w1.codes, i32 %w1.q8)
+%w1.sum.raw = call i32 @recipe.dot4.su(i32 16843009, i32 %w1.q8)
+%w1.dot.sum = add i32 %w0.dot.sum, %w1.dot.raw
+%w1.q8.sum = add i32 %w0.q8.sum, %w1.sum.raw
+%w2.ql.offset = add i64 %half.ql.base, 8
+%w2.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w2.ql.offset
+%w2.ql = load i32, ptr addrspace(1) %w2.ql.ptr, align 2
+%w2.ql.shifted = lshr i32 %w2.ql, %ql.shift
+%w2.ql.codes = and i32 %w2.ql.shifted, 252645135
+%w2.qh.offset = add i64 %half.qh.base, 8
+%w2.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w2.qh.offset
+%w2.qh = load i32, ptr addrspace(1) %w2.qh.ptr, align 2
+%w2.qh.shifted = lshr i32 %w2.qh, %qh.shift
+%w2.qh.codes = and i32 %w2.qh.shifted, 50529027
+%w2.qh.bits = shl i32 %w2.qh.codes, 4
+%w2.codes = or i32 %w2.ql.codes, %w2.qh.bits
+%w2.q8.offset = add i64 %q8.half.offset, 12
+%w2.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w2.q8.offset
+%w2.q8 = load i32, ptr addrspace(3) %w2.q8.ptr, align 4
+%w2.dot.raw = call i32 @recipe.dot4.su(i32 %w2.codes, i32 %w2.q8)
+%w2.sum.raw = call i32 @recipe.dot4.su(i32 16843009, i32 %w2.q8)
+%w2.dot.sum = add i32 %w1.dot.sum, %w2.dot.raw
+%w2.q8.sum = add i32 %w1.q8.sum, %w2.sum.raw
+%w3.ql.offset = add i64 %half.ql.base, 12
+%w3.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w3.ql.offset
+%w3.ql = load i32, ptr addrspace(1) %w3.ql.ptr, align 2
+%w3.ql.shifted = lshr i32 %w3.ql, %ql.shift
+%w3.ql.codes = and i32 %w3.ql.shifted, 252645135
+%w3.qh.offset = add i64 %half.qh.base, 12
+%w3.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w3.qh.offset
+%w3.qh = load i32, ptr addrspace(1) %w3.qh.ptr, align 2
+%w3.qh.shifted = lshr i32 %w3.qh, %qh.shift
+%w3.qh.codes = and i32 %w3.qh.shifted, 50529027
+%w3.qh.bits = shl i32 %w3.qh.codes, 4
+%w3.codes = or i32 %w3.ql.codes, %w3.qh.bits
+%w3.q8.offset = add i64 %q8.half.offset, 16
+%w3.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w3.q8.offset
+%w3.q8 = load i32, ptr addrspace(3) %w3.q8.ptr, align 4
+%w3.dot.raw = call i32 @recipe.dot4.su(i32 %w3.codes, i32 %w3.q8)
+%w3.sum.raw = call i32 @recipe.dot4.su(i32 16843009, i32 %w3.q8)
+%w3.dot.sum = add i32 %w2.dot.sum, %w3.dot.raw
+%w3.q8.sum = add i32 %w2.q8.sum, %w3.sum.raw
+%dot.offset = mul i32 %w3.q8.sum, 32
+%dot.signed = sub i32 %w3.dot.sum, %dot.offset
+%dot.value = call float @recipe.state.from.s32(i32 %dot.signed)
+%scaled = call float @recipe.state.mul(float %scale.state, float %dot.value)
+%value = call float @recipe.state.mul(float %q8.d.state, float %scaled)
+%result = call float @recipe.state.mul(float %d, float %value)
+ret float %result
+}
+define internal float @recipe.block32.slice(i32 %kind, ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice) #1 { entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.bits = load half, ptr addrspace(1) %block, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%half.wide = zext i32 %slice to i64
+%q8.half.offset = mul i64 %half.wide, 16
+%q8.d.state = load float, ptr addrspace(3) %q8, align 4
+%nibble.shift = mul i32 %slice, 4
+%byte.half = mul i64 %half.wide, 16
+%is.iq4 = icmp eq i32 %kind, 1
+%is.q41 = icmp eq i32 %kind, 3
+%is.q80 = icmp eq i32 %kind, 4
+%data.q41 = select i1 %is.q41, i64 4, i64 2
+%data.base = select i1 %is.q80, i64 %byte.half, i64 0
+%data = add i64 %data.q41, %data.base
+%m.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2
+%m.bits = load half, ptr addrspace(1) %m.ptr, align 2
+%m.loaded = call float @recipe.state.from.f16(half %m.bits)
+%zero = call float @recipe.state.from.u1(i1 false)
+%m = select i1 %is.q41, float %m.loaded, float %zero
+%dot.zero = add i32 0, 0
+%q8.zero = add i32 0, 0
+%w0.offset = add i64 %data, 0
+%w0.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w0.offset
+%w0.word = load i32, ptr addrspace(1) %w0.ptr, align 2
+%w0.shifted = lshr i32 %w0.word, %nibble.shift
+%w0.codes = and i32 %w0.shifted, 252645135
+%w0.sel = and i32 %w0.codes, 117901063
+%w0.lo = call i32 @recipe.perm(i32 4142587343, i32 3215825025, i32 %w0.sel)
+%w0.hi = call i32 @recipe.perm(i32 1901675829, i32 639175937, i32 %w0.sel)
+%w0.top = lshr i32 %w0.codes, 3
+%w0.top.bits = and i32 %w0.top, 16843009
+%w0.mask = mul i32 %w0.top.bits, 255
+%w0.mask.not = xor i32 %w0.mask, -1
+%w0.hi.masked = and i32 %w0.hi, %w0.mask
+%w0.lo.masked = and i32 %w0.lo, %w0.mask.not
+%w0.levels = or i32 %w0.hi.masked, %w0.lo.masked
+%w0.q8.offset = add i64 %q8.half.offset, 4
+%w0.q8.ptr = getelementptr i8, ptr addrspace(3) %q8, i64 %w0.q8.offset
+%w0.q8 = load i32, ptr addrspace(3) %w0.q8.ptr, align 4
+%w0.dot.iq4 = call i32 @recipe.dot4.ss(i32 %w0.levels, i32 %w0.q8)
+%w0.dot.q80 = call i32 @recipe.dot4.ss(i32 %w0.word, i32 %w0.q8)
+%w0.dot.q4 = call i32 @recipe.dot4.su(i32 %w0.codes, i32 %w0.q8)
+%w0.dot.signed = select i1 %is.q80, i32 %w0.dot.q80, i32 %w0.dot.q4
+%w0.dot = select i1 %is.iq4, i32 %w0.dot.iq4, i32 %w0.dot.signed
+%w0.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w0.q8)
+%w0.dot.acc = add i32 %dot.zero, %w0.dot
+%w0.q8.acc = add i32 %q8.zero, %w0.sum
+%w1.offset = add i64 %data, 4
+%w1.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w1.offset
+%w1.word = load i32, ptr addrspace(1) %w1.ptr, align 2
+%w1.shifted = lshr i32 %w1.word, %nibble.shift
+%w1.codes = and i32 %w1.shifted, 252645135
+%w1.sel = and i32 %w1.codes, 117901063
+%w1.lo = call i32 @recipe.perm(i32 4142587343, i32 3215825025, i32 %w1.sel)
+%w1.hi = call i32 @recipe.perm(i32 1901675829, i32 639175937, i32 %w1.sel)
+%w1.top = lshr i32 %w1.codes, 3
+%w1.top.bits = and i32 %w1.top, 16843009
+%w1.mask = mul i32 %w1.top.bits, 255
+%w1.mask.not = xor i32 %w1.mask, -1
+%w1.hi.masked = and i32 %w1.hi, %w1.mask
+%w1.lo.masked = and i32 %w1.lo, %w1.mask.not
+%w1.levels = or i32 %w1.hi.masked, %w1.lo.masked
+%w1.q8.offset = add i64 %q8.half.offset, 8
+%w1.q8.ptr = getelementptr i8, ptr addrspace(3) %q8, i64 %w1.q8.offset
+%w1.q8 = load i32, ptr addrspace(3) %w1.q8.ptr, align 4
+%w1.dot.iq4 = call i32 @recipe.dot4.ss(i32 %w1.levels, i32 %w1.q8)
+%w1.dot.q80 = call i32 @recipe.dot4.ss(i32 %w1.word, i32 %w1.q8)
+%w1.dot.q4 = call i32 @recipe.dot4.su(i32 %w1.codes, i32 %w1.q8)
+%w1.dot.signed = select i1 %is.q80, i32 %w1.dot.q80, i32 %w1.dot.q4
+%w1.dot = select i1 %is.iq4, i32 %w1.dot.iq4, i32 %w1.dot.signed
+%w1.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w1.q8)
+%w1.dot.acc = add i32 %w0.dot.acc, %w1.dot
+%w1.q8.acc = add i32 %w0.q8.acc, %w1.sum
+%w2.offset = add i64 %data, 8
+%w2.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w2.offset
+%w2.word = load i32, ptr addrspace(1) %w2.ptr, align 2
+%w2.shifted = lshr i32 %w2.word, %nibble.shift
+%w2.codes = and i32 %w2.shifted, 252645135
+%w2.sel = and i32 %w2.codes, 117901063
+%w2.lo = call i32 @recipe.perm(i32 4142587343, i32 3215825025, i32 %w2.sel)
+%w2.hi = call i32 @recipe.perm(i32 1901675829, i32 639175937, i32 %w2.sel)
+%w2.top = lshr i32 %w2.codes, 3
+%w2.top.bits = and i32 %w2.top, 16843009
+%w2.mask = mul i32 %w2.top.bits, 255
+%w2.mask.not = xor i32 %w2.mask, -1
+%w2.hi.masked = and i32 %w2.hi, %w2.mask
+%w2.lo.masked = and i32 %w2.lo, %w2.mask.not
+%w2.levels = or i32 %w2.hi.masked, %w2.lo.masked
+%w2.q8.offset = add i64 %q8.half.offset, 12
+%w2.q8.ptr = getelementptr i8, ptr addrspace(3) %q8, i64 %w2.q8.offset
+%w2.q8 = load i32, ptr addrspace(3) %w2.q8.ptr, align 4
+%w2.dot.iq4 = call i32 @recipe.dot4.ss(i32 %w2.levels, i32 %w2.q8)
+%w2.dot.q80 = call i32 @recipe.dot4.ss(i32 %w2.word, i32 %w2.q8)
+%w2.dot.q4 = call i32 @recipe.dot4.su(i32 %w2.codes, i32 %w2.q8)
+%w2.dot.signed = select i1 %is.q80, i32 %w2.dot.q80, i32 %w2.dot.q4
+%w2.dot = select i1 %is.iq4, i32 %w2.dot.iq4, i32 %w2.dot.signed
+%w2.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w2.q8)
+%w2.dot.acc = add i32 %w1.dot.acc, %w2.dot
+%w2.q8.acc = add i32 %w1.q8.acc, %w2.sum
+%w3.offset = add i64 %data, 12
+%w3.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w3.offset
+%w3.word = load i32, ptr addrspace(1) %w3.ptr, align 2
+%w3.shifted = lshr i32 %w3.word, %nibble.shift
+%w3.codes = and i32 %w3.shifted, 252645135
+%w3.sel = and i32 %w3.codes, 117901063
+%w3.lo = call i32 @recipe.perm(i32 4142587343, i32 3215825025, i32 %w3.sel)
+%w3.hi = call i32 @recipe.perm(i32 1901675829, i32 639175937, i32 %w3.sel)
+%w3.top = lshr i32 %w3.codes, 3
+%w3.top.bits = and i32 %w3.top, 16843009
+%w3.mask = mul i32 %w3.top.bits, 255
+%w3.mask.not = xor i32 %w3.mask, -1
+%w3.hi.masked = and i32 %w3.hi, %w3.mask
+%w3.lo.masked = and i32 %w3.lo, %w3.mask.not
+%w3.levels = or i32 %w3.hi.masked, %w3.lo.masked
+%w3.q8.offset = add i64 %q8.half.offset, 16
+%w3.q8.ptr = getelementptr i8, ptr addrspace(3) %q8, i64 %w3.q8.offset
+%w3.q8 = load i32, ptr addrspace(3) %w3.q8.ptr, align 4
+%w3.dot.iq4 = call i32 @recipe.dot4.ss(i32 %w3.levels, i32 %w3.q8)
+%w3.dot.q80 = call i32 @recipe.dot4.ss(i32 %w3.word, i32 %w3.q8)
+%w3.dot.q4 = call i32 @recipe.dot4.su(i32 %w3.codes, i32 %w3.q8)
+%w3.dot.signed = select i1 %is.q80, i32 %w3.dot.q80, i32 %w3.dot.q4
+%w3.dot = select i1 %is.iq4, i32 %w3.dot.iq4, i32 %w3.dot.signed
+%w3.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w3.q8)
+%w3.dot.acc = add i32 %w2.dot.acc, %w3.dot
+%w3.q8.acc = add i32 %w2.q8.acc, %w3.sum
+%is.q40 = icmp eq i32 %kind, 2
+%q8.eight = mul i32 %w3.q8.acc, 8
+%dot.q40 = sub i32 %w3.dot.acc, %q8.eight
+%dot.final = select i1 %is.q40, i32 %dot.q40, i32 %w3.dot.acc
+%dot.value = call float @recipe.state.from.s32(i32 %dot.final)
+%q8.value = call float @recipe.state.from.s32(i32 %w3.q8.acc)
+%dot.scaled = call float @recipe.state.mul(float %d, float %dot.value)
+%minimum.scaled = call float @recipe.state.mul(float %m, float %q8.value)
+%value = call float @recipe.state.add(float %dot.scaled, float %minimum.scaled)
+%result = call float @recipe.state.mul(float %q8.d.state, float %value)
+ret float %result
+}
+define internal i64 @recipe.q4k.ints(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice) #1 { entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.ptr = getelementptr i8, ptr addrspace(1) %block, i64 0
+%d.bits = load half, ptr addrspace(1) %d.ptr, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%dmin.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2
+%dmin.bits = load half, ptr addrspace(1) %dmin.ptr, align 2
+%dmin = call float @recipe.state.from.f16(half %dmin.bits)
+%group = udiv i32 %slice, 2
+%group.wide = zext i32 %group to i64
+%half = and i32 %slice, 1
+%group.low = icmp ult i32 %group, 4
+%group.plus = add i32 %group, 4
+%group.minus = sub i32 %group, 4
+%scale.index = select i1 %group.low, i32 %group, i32 %group.plus
+%other.index = select i1 %group.low, i32 %group.plus, i32 %group.minus
+%scale.index.wide = zext i32 %scale.index to i64
+%other.index.wide = zext i32 %other.index to i64
+%scale.offset = add i64 4, %scale.index.wide
+%other.offset = add i64 4, %other.index.wide
+%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset
+%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1
+%other.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %other.offset
+%other.byte = load i8, ptr addrspace(1) %other.ptr, align 1
+%scale.raw = zext i8 %scale.byte to i32
+%other.raw = zext i8 %other.byte to i32
+%scale.low = and i32 %scale.raw, 63
+%minimum.low = and i32 %other.raw, 63
+%scale.high.low = and i32 %scale.raw, 15
+%minimum.high.low = lshr i32 %scale.raw, 4
+%high.bits = and i32 %other.raw, 192
+%high = lshr i32 %high.bits, 2
+%scale.high = or i32 %scale.high.low, %high
+%minimum.high.offset = add i64 4, %group.wide
+%minimum.high.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %minimum.high.offset
+%minimum.high.byte = load i8, ptr addrspace(1) %minimum.high.ptr, align 1
+%minimum.high.raw = zext i8 %minimum.high.byte to i32
+%minimum.high.bits = and i32 %minimum.high.raw, 192
+%minimum.high.top = lshr i32 %minimum.high.bits, 2
+%minimum.high = or i32 %minimum.high.low, %minimum.high.top
+%minimum = select i1 %group.low, i32 %minimum.low, i32 %minimum.high
+%scale.code = select i1 %group.low, i32 %scale.low, i32 %scale.high
+%scale.value = call float @recipe.state.from.u32(i32 %scale.code)
+%minimum.value = call float @recipe.state.from.u32(i32 %minimum)
+%group.d = call float @recipe.state.mul(float %d, float %scale.value)
+%group.dmin = call float @recipe.state.mul(float %dmin, float %minimum.value)
+%pair = udiv i32 %group, 2
+%pair.wide = zext i32 %pair to i64
+%q4.base.part = mul i64 %pair.wide, 32
+%q4.base = add i64 %q4.base.part, 16
+%group.shift = and i32 %group, 1
+%q4.shift = mul i32 %group.shift, 4
+%half.wide = zext i32 %half to i64
+%q4.half.offset = mul i64 %half.wide, 16
+%q4.base.half = add i64 %q4.base, %q4.half.offset
+%q8.half.offset = mul i64 %half.wide, 16
+%q8.group = zext i32 %group to i64
+%q8.offset = mul i64 %q8.group, 36
+%q8.block = getelementptr i8, ptr addrspace(3) %q8, i64 %q8.offset
+%q8.d.state = load float, ptr addrspace(3) %q8.block, align 4
+%dot.zero = add i32 0, 0
+%q8.zero = add i32 0, 0
+%w0.q4.offset = add i64 %q4.base.half, 0
+%w0.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w0.q4.offset
+%w0.q4.word = load i32, ptr addrspace(1) %w0.q4.ptr, align 2
+%w0.q4.shifted = lshr i32 %w0.q4.word, %q4.shift
+%w0.q4.codes = and i32 %w0.q4.shifted, 252645135
+%w0.q8.offset = add i64 %q8.half.offset, 4
+%w0.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w0.q8.offset
+%w0.q8.word = load i32, ptr addrspace(3) %w0.q8.ptr, align 4
+%w0.dot = call i32 @recipe.dot4.su(i32 %w0.q4.codes, i32 %w0.q8.word)
+%w0.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w0.q8.word)
+%w0.dot.sum = add i32 %dot.zero, %w0.dot
+%w0.q8.sum = add i32 %q8.zero, %w0.sum
+%w1.q4.offset = add i64 %q4.base.half, 4
+%w1.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w1.q4.offset
+%w1.q4.word = load i32, ptr addrspace(1) %w1.q4.ptr, align 2
+%w1.q4.shifted = lshr i32 %w1.q4.word, %q4.shift
+%w1.q4.codes = and i32 %w1.q4.shifted, 252645135
+%w1.q8.offset = add i64 %q8.half.offset, 8
+%w1.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w1.q8.offset
+%w1.q8.word = load i32, ptr addrspace(3) %w1.q8.ptr, align 4
+%w1.dot = call i32 @recipe.dot4.su(i32 %w1.q4.codes, i32 %w1.q8.word)
+%w1.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w1.q8.word)
+%w1.dot.sum = add i32 %w0.dot.sum, %w1.dot
+%w1.q8.sum = add i32 %w0.q8.sum, %w1.sum
+%w2.q4.offset = add i64 %q4.base.half, 8
+%w2.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w2.q4.offset
+%w2.q4.word = load i32, ptr addrspace(1) %w2.q4.ptr, align 2
+%w2.q4.shifted = lshr i32 %w2.q4.word, %q4.shift
+%w2.q4.codes = and i32 %w2.q4.shifted, 252645135
+%w2.q8.offset = add i64 %q8.half.offset, 12
+%w2.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w2.q8.offset
+%w2.q8.word = load i32, ptr addrspace(3) %w2.q8.ptr, align 4
+%w2.dot = call i32 @recipe.dot4.su(i32 %w2.q4.codes, i32 %w2.q8.word)
+%w2.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w2.q8.word)
+%w2.dot.sum = add i32 %w1.dot.sum, %w2.dot
+%w2.q8.sum = add i32 %w1.q8.sum, %w2.sum
+%w3.q4.offset = add i64 %q4.base.half, 12
+%w3.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w3.q4.offset
+%w3.q4.word = load i32, ptr addrspace(1) %w3.q4.ptr, align 2
+%w3.q4.shifted = lshr i32 %w3.q4.word, %q4.shift
+%w3.q4.codes = and i32 %w3.q4.shifted, 252645135
+%w3.q8.offset = add i64 %q8.half.offset, 16
+%w3.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w3.q8.offset
+%w3.q8.word = load i32, ptr addrspace(3) %w3.q8.ptr, align 4
+%w3.dot = call i32 @recipe.dot4.su(i32 %w3.q4.codes, i32 %w3.q8.word)
+%w3.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w3.q8.word)
+%w3.dot.sum = add i32 %w2.dot.sum, %w3.dot
+%w3.q8.sum = add i32 %w2.q8.sum, %w3.sum
+%ints.dot = mul i32 %scale.code, %w3.dot.sum
+%ints.min = mul i32 %minimum, %w3.q8.sum
+%ints.dot.wide = sext i32 %ints.dot to i64
+%ints.dot.high = shl i64 %ints.dot.wide, 32
+%ints.min.wide = zext i32 %ints.min to i64
+%ints = or i64 %ints.dot.high, %ints.min.wide
+ret i64 %ints
+}
+define internal i64 @recipe.q6k.part(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice, i32 %word) #1 { entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.ptr = getelementptr i8, ptr addrspace(1) %block, i64 208
+%d.bits = load half, ptr addrspace(1) %d.ptr, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%chunk = udiv i32 %slice, 8
+%group = udiv i32 %slice, 2
+%local = urem i32 %group, 4
+%half = and i32 %slice, 1
+%chunk.wide = zext i32 %chunk to i64
+%local.wide = zext i32 %local to i64
+%half.wide = zext i32 %half to i64
+%low.group = and i32 %local, 1
+%low.group.wide = zext i32 %low.group to i64
+%ql.extra = mul i64 %low.group.wide, 32
+%ql.base.part = mul i64 %chunk.wide, 64
+%ql.base = add i64 %ql.base.part, %ql.extra
+%qh.base.part = mul i64 %chunk.wide, 32
+%qh.base = add i64 %qh.base.part, 128
+%ql.shift.group = udiv i32 %local, 2
+%ql.shift = mul i32 %ql.shift.group, 4
+%qh.shift = mul i32 %local, 2
+%q8.group = zext i32 %group to i64
+%q8.offset = mul i64 %q8.group, 36
+%q8.block = getelementptr i8, ptr addrspace(3) %q8, i64 %q8.offset
+%q8.d.state = load float, ptr addrspace(3) %q8.block, align 4
+%scale.offset = add i32 %slice, 192
+%scale.offset.wide = zext i32 %scale.offset to i64
+%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset.wide
+%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1
+%scale = sext i8 %scale.byte to i32
+%scale.state = call float @recipe.state.from.s32(i32 %scale)
+%half.offset = mul i64 %half.wide, 16
+%half.ql.base = add i64 %ql.base, %half.offset
+%half.qh.base = add i64 %qh.base, %half.offset
+%q8.half.offset = mul i64 %half.wide, 16
+%word.wide = zext i32 %word to i64
+%word.offset = mul i64 %word.wide, 4
+%p.ql.offset = add i64 %half.ql.base, %word.offset
+%p.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %p.ql.offset
+%p.ql = load i32, ptr addrspace(1) %p.ql.ptr, align 2
+%p.ql.shifted = lshr i32 %p.ql, %ql.shift
+%p.ql.codes = and i32 %p.ql.shifted, 252645135
+%p.qh.offset = add i64 %half.qh.base, %word.offset
+%p.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %p.qh.offset
+%p.qh = load i32, ptr addrspace(1) %p.qh.ptr, align 2
+%p.qh.shifted = lshr i32 %p.qh, %qh.shift
+%p.qh.codes = and i32 %p.qh.shifted, 50529027
+%p.qh.bits = shl i32 %p.qh.codes, 4
+%p.codes = or i32 %p.ql.codes, %p.qh.bits
+%p.q8.offset.base = add i64 %q8.half.offset, 4
+%p.q8.offset = add i64 %p.q8.offset.base, %word.offset
+%p.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %p.q8.offset
+%p.q8 = load i32, ptr addrspace(3) %p.q8.ptr, align 4
+%p.dot = call i32 @recipe.dot4.su(i32 %p.codes, i32 %p.q8)
+%p.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %p.q8)
+%p.dot.scaled = mul i32 %scale, %p.dot
+%p.sum.scaled = mul i32 %scale, %p.sum
+%p.dot.wide = sext i32 %p.dot.scaled to i64
+%p.dot.high = shl i64 %p.dot.wide, 32
+%p.sum.wide = zext i32 %p.sum.scaled to i64
+%p.ints = or i64 %p.dot.high, %p.sum.wide
+ret i64 %p.ints
+}
+; GLIBC BEGIN
+@recipe_glibc_exp2f_tab = private unnamed_addr constant [32 x i64] [i64 4607182418800017408, i64 4607140297302181236, i64 4607100335213349135, i64 4607062579818421073, i64 4607027079437701499, i64 4606993883449571754, i64 4606963042313658936, i64 4606934607594512097, i64 4606908631985796885, i64 4606885169335019979, i64 4606864274668794914, i64 4606846004218661165, i64 4606830415447468583, i64 4606817567076339586, i64 4606807519112221737, i64 4606800332876043653, i64 4606796071031487437, i64 4606794797614391156, i64 4606796578062795143, i64 4606801479247646227, i64 4606809569504174299, i64 4606820918663955941, i64 4606835598087680144, i64 4606853680698631517, i64 4606875241016906669, i64 4606900355194379847, i64 4606929101050434204, i64 4606961558108475497, i64 4606997807633245319, i64 4607037932668951391, i64 4607082018078232794, i64 4607130150581978432]
+@recipe_glibc_inv_pio4 = private unnamed_addr constant [24 x i32] [i32 162, i32 41721, i32 10680707, i32 -1560706194, i32 -108827058, i32 -2089923004, i32 1850622997, i32 1313084713, i32 1142237692, i32 355073063, i32 704390999, i32 -64530479, i32 660066805, i32 1473377588, i32 -772459299, i32 -181084736, i32 886948059, i32 -574563486, i32 -1059364203, i32 -614296167, i32 1653971260, i32 -1785119677, i32 -1724103792, i32 1011060801]
+@recipe_glibc_sign = private unnamed_addr constant [4 x double] [double 1.0, double -1.0, double -1.0, double 1.0]
+
+
+
+
+
+; GLIBC END
+
+
+
+
+
+
+
+define internal float @recipe.block32.fp32(i32 %kind, ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %tile, i32 %column, i32 %pitch) #1 {
+check:
+%valid = icmp eq i32 %kind, 4
+br i1 %valid, label %entry, label %invalid
+invalid:
+call void @llvm.trap()
+unreachable
+entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.bits = load half, ptr addrspace(1) %block, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%weight.codes = getelementptr i8, ptr addrspace(1) %block, i64 2
+%base = mul i32 %column, 32
+%zero = call float @recipe.state.from.u1(i1 false)
+br label %loop
+loop:
+%i = phi i32 [ 0, %entry ], [ %next, %step ]
+%sum = phi float [ %zero, %entry ], [ %added, %step ]
+%more = icmp ult i32 %i, 32
+br i1 %more, label %step, label %done
+step:
+%c = add i32 %base, %i
+%within = and i32 %c, 15
+%quad = lshr i32 %within, 2
+%lane = and i32 %c, 3
+%group = lshr i32 %c, 4
+%row = mul i32 %quad, %pitch
+%group.offset = mul i32 %group, 4
+%row.group = add i32 %row, %group.offset
+%slot = add i32 %row.group, %lane
+%ap = getelementptr float, ptr addrspace(3) %tile, i32 %slot
+%a = load float, ptr addrspace(3) %ap, align 4
+%value = call float @recipe.decode(float %a)
+%wp = getelementptr i8, ptr addrspace(1) %weight.codes, i32 %i
+%w = load i8, ptr addrspace(1) %wp, align 1
+%wi = sext i8 %w to i32
+%weight = call float @recipe.state.from.s32(i32 %wi)
+%product = call float @recipe.state.mul(float %weight, float %value)
+%added = call float @recipe.state.add(float %sum, float %product)
+%next = add i32 %i, 1
+br label %loop
+done:
+%result = call float @recipe.state.mul(float %d, float %sum)
+ret float %result
+}
+define internal float @recipe.block32.i16(i32 %kind, ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %activation, i32 %slice) #1 {
+check:
+%valid = icmp eq i32 %kind, 4
+br i1 %valid, label %entry, label %invalid
+invalid:
+call void @llvm.trap()
+unreachable
+entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.bits = load half, ptr addrspace(1) %block, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%s = load float, ptr addrspace(3) %activation, align 4
+%codes = getelementptr i8, ptr addrspace(3) %activation, i64 4
+%weight.codes = getelementptr i8, ptr addrspace(1) %block, i64 2
+br label %loop
+loop:
+%i = phi i32 [ 0, %entry ], [ %next, %step ]
+%sum = phi i32 [ 0, %entry ], [ %added, %step ]
+%more = icmp ult i32 %i, 32
+br i1 %more, label %step, label %done
+step:
+%wp = getelementptr i8, ptr addrspace(1) %weight.codes, i32 %i
+%w = load i8, ptr addrspace(1) %wp, align 1
+%ap = getelementptr i16, ptr addrspace(3) %codes, i32 %i
+%a = load i16, ptr addrspace(3) %ap, align 2
+%wi = sext i8 %w to i32
+%ai = sext i16 %a to i32
+%product = mul i32 %wi, %ai
+%added = add i32 %sum, %product
+%next = add i32 %i, 1
+br label %loop
+done:
+%integer = call float @recipe.state.from.s32(i32 %sum)
+%scaled = call float @recipe.state.mul(float %d, float %integer)
+%result = call float @recipe.state.mul(float %scaled, float %s)
+ret float %result
+}
+@recipe_block32_iq4_levels = private unnamed_addr constant [16 x i8] [i8 -127, i8 -104, i8 -83, i8 -65, i8 -49, i8 -35, i8 -22, i8 -10, i8 1, i8 13, i8 25, i8 38, i8 53, i8 69, i8 89, i8 113]
+declare i32 @llvm.fshr.i32(i32, i32, i32)
+define internal float @recipe.q4k.exact(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %tile, i32 %column, i32 %pitch, i32 %slice) #1 {
+entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.bits = load half, ptr addrspace(1) %block, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%dmin.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2
+%dmin.bits = load half, ptr addrspace(1) %dmin.ptr, align 2
+%dmin = call float @recipe.state.from.f16(half %dmin.bits)
+%group = udiv i32 %slice, 2
+%group.wide = zext i32 %group to i64
+%half = and i32 %slice, 1
+%group.low = icmp ult i32 %group, 4
+%group.plus = add i32 %group, 4
+%group.minus = sub i32 %group, 4
+%scale.index = select i1 %group.low, i32 %group, i32 %group.plus
+%other.index = select i1 %group.low, i32 %group.plus, i32 %group.minus
+%scale.index.wide = zext i32 %scale.index to i64
+%other.index.wide = zext i32 %other.index to i64
+%scale.offset = add i64 4, %scale.index.wide
+%other.offset = add i64 4, %other.index.wide
+%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset
+%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1
+%other.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %other.offset
+%other.byte = load i8, ptr addrspace(1) %other.ptr, align 1
+%scale.raw = zext i8 %scale.byte to i32
+%other.raw = zext i8 %other.byte to i32
+%scale.low = and i32 %scale.raw, 63
+%minimum.low = and i32 %other.raw, 63
+%scale.high.low = and i32 %scale.raw, 15
+%minimum.high.low = lshr i32 %scale.raw, 4
+%high.bits = and i32 %other.raw, 192
+%high = lshr i32 %high.bits, 2
+%scale.high = or i32 %scale.high.low, %high
+%minimum.high.offset = add i64 4, %group.wide
+%minimum.high.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %minimum.high.offset
+%minimum.high.byte = load i8, ptr addrspace(1) %minimum.high.ptr, align 1
+%minimum.high.raw = zext i8 %minimum.high.byte to i32
+%minimum.high.bits = and i32 %minimum.high.raw, 192
+%minimum.high.top = lshr i32 %minimum.high.bits, 2
+%minimum.high = or i32 %minimum.high.low, %minimum.high.top
+%minimum = select i1 %group.low, i32 %minimum.low, i32 %minimum.high
+%scale.code = select i1 %group.low, i32 %scale.low, i32 %scale.high
+%scale.value = call float @recipe.state.from.u32(i32 %scale.code)
+%minimum.value = call float @recipe.state.from.u32(i32 %minimum)
+%group.d = call float @recipe.state.mul(float %d, float %scale.value)
+%group.dmin = call float @recipe.state.mul(float %dmin, float %minimum.value)
+%pair = udiv i32 %group, 2
+%pair.wide = zext i32 %pair to i64
+%q4.base.part = mul i64 %pair.wide, 32
+%q4.base = add i64 %q4.base.part, 16
+%group.shift = and i32 %group, 1
+%q4.shift = mul i32 %group.shift, 4
+%half.wide = zext i32 %half to i64
+%q4.half.offset = mul i64 %half.wide, 16
+%q4.base.half = add i64 %q4.base, %q4.half.offset
+%column.quad = mul i32 %column, 4
+%xq0.row = mul i32 %pitch, 0
+%xq0.slot = add i32 %xq0.row, %column.quad
+%xq0.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq0.slot
+%xq0 = load <4 x float>, ptr addrspace(3) %xq0.ptr, align 4
+%x0.model = extractelement <4 x float> %xq0, i32 0
+%x0 = call float @recipe.decode(float %x0.model)
+%x1.model = extractelement <4 x float> %xq0, i32 1
+%x1 = call float @recipe.decode(float %x1.model)
+%x2.model = extractelement <4 x float> %xq0, i32 2
+%x2 = call float @recipe.decode(float %x2.model)
+%x3.model = extractelement <4 x float> %xq0, i32 3
+%x3 = call float @recipe.decode(float %x3.model)
+%xq1.row = mul i32 %pitch, 1
+%xq1.slot = add i32 %xq1.row, %column.quad
+%xq1.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq1.slot
+%xq1 = load <4 x float>, ptr addrspace(3) %xq1.ptr, align 4
+%x4.model = extractelement <4 x float> %xq1, i32 0
+%x4 = call float @recipe.decode(float %x4.model)
+%x5.model = extractelement <4 x float> %xq1, i32 1
+%x5 = call float @recipe.decode(float %x5.model)
+%x6.model = extractelement <4 x float> %xq1, i32 2
+%x6 = call float @recipe.decode(float %x6.model)
+%x7.model = extractelement <4 x float> %xq1, i32 3
+%x7 = call float @recipe.decode(float %x7.model)
+%xq2.row = mul i32 %pitch, 2
+%xq2.slot = add i32 %xq2.row, %column.quad
+%xq2.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq2.slot
+%xq2 = load <4 x float>, ptr addrspace(3) %xq2.ptr, align 4
+%x8.model = extractelement <4 x float> %xq2, i32 0
+%x8 = call float @recipe.decode(float %x8.model)
+%x9.model = extractelement <4 x float> %xq2, i32 1
+%x9 = call float @recipe.decode(float %x9.model)
+%x10.model = extractelement <4 x float> %xq2, i32 2
+%x10 = call float @recipe.decode(float %x10.model)
+%x11.model = extractelement <4 x float> %xq2, i32 3
+%x11 = call float @recipe.decode(float %x11.model)
+%xq3.row = mul i32 %pitch, 3
+%xq3.slot = add i32 %xq3.row, %column.quad
+%xq3.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq3.slot
+%xq3 = load <4 x float>, ptr addrspace(3) %xq3.ptr, align 4
+%x12.model = extractelement <4 x float> %xq3, i32 0
+%x12 = call float @recipe.decode(float %x12.model)
+%x13.model = extractelement <4 x float> %xq3, i32 1
+%x13 = call float @recipe.decode(float %x13.model)
+%x14.model = extractelement <4 x float> %xq3, i32 2
+%x14 = call float @recipe.decode(float %x14.model)
+%x15.model = extractelement <4 x float> %xq3, i32 3
+%x15 = call float @recipe.decode(float %x15.model)
+%qw.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %q4.base.half
+%qw = load <4 x i32>, ptr addrspace(1) %qw.ptr, align 16
+%qw0 = extractelement <4 x i32> %qw, i32 0
+%q0.byte.shift = lshr i32 %qw0, 0
+%q0.raw = and i32 %q0.byte.shift, 255
+%q1.byte.shift = lshr i32 %qw0, 8
+%q1.raw = and i32 %q1.byte.shift, 255
+%q2.byte.shift = lshr i32 %qw0, 16
+%q2.raw = and i32 %q2.byte.shift, 255
+%q3.byte.shift = lshr i32 %qw0, 24
+%q3.raw = and i32 %q3.byte.shift, 255
+%qw1 = extractelement <4 x i32> %qw, i32 1
+%q4.byte.shift = lshr i32 %qw1, 0
+%q4.raw = and i32 %q4.byte.shift, 255
+%q5.byte.shift = lshr i32 %qw1, 8
+%q5.raw = and i32 %q5.byte.shift, 255
+%q6.byte.shift = lshr i32 %qw1, 16
+%q6.raw = and i32 %q6.byte.shift, 255
+%q7.byte.shift = lshr i32 %qw1, 24
+%q7.raw = and i32 %q7.byte.shift, 255
+%qw2 = extractelement <4 x i32> %qw, i32 2
+%q8.byte.shift = lshr i32 %qw2, 0
+%q8.raw = and i32 %q8.byte.shift, 255
+%q9.byte.shift = lshr i32 %qw2, 8
+%q9.raw = and i32 %q9.byte.shift, 255
+%q10.byte.shift = lshr i32 %qw2, 16
+%q10.raw = and i32 %q10.byte.shift, 255
+%q11.byte.shift = lshr i32 %qw2, 24
+%q11.raw = and i32 %q11.byte.shift, 255
+%qw3 = extractelement <4 x i32> %qw, i32 3
+%q12.byte.shift = lshr i32 %qw3, 0
+%q12.raw = and i32 %q12.byte.shift, 255
+%q13.byte.shift = lshr i32 %qw3, 8
+%q13.raw = and i32 %q13.byte.shift, 255
+%q14.byte.shift = lshr i32 %qw3, 16
+%q14.raw = and i32 %q14.byte.shift, 255
+%q15.byte.shift = lshr i32 %qw3, 24
+%q15.raw = and i32 %q15.byte.shift, 255
+%acc0.0 = call float @recipe.state.from.u1(i1 false)
+%xsum0.0 = call float @recipe.state.from.u1(i1 false)
+%acc1.0 = call float @recipe.state.from.u1(i1 false)
+%xsum1.0 = call float @recipe.state.from.u1(i1 false)
+%acc2.0 = call float @recipe.state.from.u1(i1 false)
+%xsum2.0 = call float @recipe.state.from.u1(i1 false)
+%acc3.0 = call float @recipe.state.from.u1(i1 false)
+%xsum3.0 = call float @recipe.state.from.u1(i1 false)
+%q0.shifted = lshr i32 %q0.raw, %q4.shift
+%code0 = and i32 %q0.shifted, 15
+%code0.state = call float @recipe.state.from.s32(i32 %code0)
+%acc0.1 = call float @recipe.state.madd(float %acc0.0, float %code0.state, float %x0)
+%xsum0.1 = call float @recipe.state.add(float %xsum0.0, float %x0)
+%q1.shifted = lshr i32 %q1.raw, %q4.shift
+%code1 = and i32 %q1.shifted, 15
+%code1.state = call float @recipe.state.from.s32(i32 %code1)
+%acc1.1 = call float @recipe.state.madd(float %acc1.0, float %code1.state, float %x1)
+%xsum1.1 = call float @recipe.state.add(float %xsum1.0, float %x1)
+%q2.shifted = lshr i32 %q2.raw, %q4.shift
+%code2 = and i32 %q2.shifted, 15
+%code2.state = call float @recipe.state.from.s32(i32 %code2)
+%acc2.1 = call float @recipe.state.madd(float %acc2.0, float %code2.state, float %x2)
+%xsum2.1 = call float @recipe.state.add(float %xsum2.0, float %x2)
+%q3.shifted = lshr i32 %q3.raw, %q4.shift
+%code3 = and i32 %q3.shifted, 15
+%code3.state = call float @recipe.state.from.s32(i32 %code3)
+%acc3.1 = call float @recipe.state.madd(float %acc3.0, float %code3.state, float %x3)
+%xsum3.1 = call float @recipe.state.add(float %xsum3.0, float %x3)
+%q4.shifted = lshr i32 %q4.raw, %q4.shift
+%code4 = and i32 %q4.shifted, 15
+%code4.state = call float @recipe.state.from.s32(i32 %code4)
+%acc0.2 = call float @recipe.state.madd(float %acc0.1, float %code4.state, float %x4)
+%xsum0.2 = call float @recipe.state.add(float %xsum0.1, float %x4)
+%q5.shifted = lshr i32 %q5.raw, %q4.shift
+%code5 = and i32 %q5.shifted, 15
+%code5.state = call float @recipe.state.from.s32(i32 %code5)
+%acc1.2 = call float @recipe.state.madd(float %acc1.1, float %code5.state, float %x5)
+%xsum1.2 = call float @recipe.state.add(float %xsum1.1, float %x5)
+%q6.shifted = lshr i32 %q6.raw, %q4.shift
+%code6 = and i32 %q6.shifted, 15
+%code6.state = call float @recipe.state.from.s32(i32 %code6)
+%acc2.2 = call float @recipe.state.madd(float %acc2.1, float %code6.state, float %x6)
+%xsum2.2 = call float @recipe.state.add(float %xsum2.1, float %x6)
+%q7.shifted = lshr i32 %q7.raw, %q4.shift
+%code7 = and i32 %q7.shifted, 15
+%code7.state = call float @recipe.state.from.s32(i32 %code7)
+%acc3.2 = call float @recipe.state.madd(float %acc3.1, float %code7.state, float %x7)
+%xsum3.2 = call float @recipe.state.add(float %xsum3.1, float %x7)
+%q8.shifted = lshr i32 %q8.raw, %q4.shift
+%code8 = and i32 %q8.shifted, 15
+%code8.state = call float @recipe.state.from.s32(i32 %code8)
+%acc0.3 = call float @recipe.state.madd(float %acc0.2, float %code8.state, float %x8)
+%xsum0.3 = call float @recipe.state.add(float %xsum0.2, float %x8)
+%q9.shifted = lshr i32 %q9.raw, %q4.shift
+%code9 = and i32 %q9.shifted, 15
+%code9.state = call float @recipe.state.from.s32(i32 %code9)
+%acc1.3 = call float @recipe.state.madd(float %acc1.2, float %code9.state, float %x9)
+%xsum1.3 = call float @recipe.state.add(float %xsum1.2, float %x9)
+%q10.shifted = lshr i32 %q10.raw, %q4.shift
+%code10 = and i32 %q10.shifted, 15
+%code10.state = call float @recipe.state.from.s32(i32 %code10)
+%acc2.3 = call float @recipe.state.madd(float %acc2.2, float %code10.state, float %x10)
+%xsum2.3 = call float @recipe.state.add(float %xsum2.2, float %x10)
+%q11.shifted = lshr i32 %q11.raw, %q4.shift
+%code11 = and i32 %q11.shifted, 15
+%code11.state = call float @recipe.state.from.s32(i32 %code11)
+%acc3.3 = call float @recipe.state.madd(float %acc3.2, float %code11.state, float %x11)
+%xsum3.3 = call float @recipe.state.add(float %xsum3.2, float %x11)
+%q12.shifted = lshr i32 %q12.raw, %q4.shift
+%code12 = and i32 %q12.shifted, 15
+%code12.state = call float @recipe.state.from.s32(i32 %code12)
+%acc0.4 = call float @recipe.state.madd(float %acc0.3, float %code12.state, float %x12)
+%xsum0.4 = call float @recipe.state.add(float %xsum0.3, float %x12)
+%q13.shifted = lshr i32 %q13.raw, %q4.shift
+%code13 = and i32 %q13.shifted, 15
+%code13.state = call float @recipe.state.from.s32(i32 %code13)
+%acc1.4 = call float @recipe.state.madd(float %acc1.3, float %code13.state, float %x13)
+%xsum1.4 = call float @recipe.state.add(float %xsum1.3, float %x13)
+%q14.shifted = lshr i32 %q14.raw, %q4.shift
+%code14 = and i32 %q14.shifted, 15
+%code14.state = call float @recipe.state.from.s32(i32 %code14)
+%acc2.4 = call float @recipe.state.madd(float %acc2.3, float %code14.state, float %x14)
+%xsum2.4 = call float @recipe.state.add(float %xsum2.3, float %x14)
+%q15.shifted = lshr i32 %q15.raw, %q4.shift
+%code15 = and i32 %q15.shifted, 15
+%code15.state = call float @recipe.state.from.s32(i32 %code15)
+%acc3.4 = call float @recipe.state.madd(float %acc3.3, float %code15.state, float %x15)
+%xsum3.4 = call float @recipe.state.add(float %xsum3.3, float %x15)
+%acc01 = call float @recipe.state.add(float %acc0.4, float %acc1.4)
+%acc23 = call float @recipe.state.add(float %acc2.4, float %acc3.4)
+%acc16 = call float @recipe.state.add(float %acc01, float %acc23)
+%xsum01 = call float @recipe.state.add(float %xsum0.4, float %xsum1.4)
+%xsum23 = call float @recipe.state.add(float %xsum2.4, float %xsum3.4)
+%xsum16 = call float @recipe.state.add(float %xsum01, float %xsum23)
+%dot.scaled = call float @recipe.state.mul(float %group.d, float %acc16)
+%minimum.scaled = call float @recipe.state.mul(float %group.dmin, float %xsum16)
+%result = call float @recipe.state.sub(float %dot.scaled, float %minimum.scaled)
+ret float %result
+}
+define internal float @recipe.q6k.exact(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %tile, i32 %column, i32 %pitch, i32 %slice) #1 {
+entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.ptr = getelementptr i8, ptr addrspace(1) %block, i64 208
+%d.bits = load half, ptr addrspace(1) %d.ptr, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%chunk = udiv i32 %slice, 8
+%group = udiv i32 %slice, 2
+%local = urem i32 %group, 4
+%half = and i32 %slice, 1
+%chunk.wide = zext i32 %chunk to i64
+%half.wide = zext i32 %half to i64
+%low.group = and i32 %local, 1
+%low.group.wide = zext i32 %low.group to i64
+%ql.extra = mul i64 %low.group.wide, 32
+%ql.base.part = mul i64 %chunk.wide, 64
+%ql.base = add i64 %ql.base.part, %ql.extra
+%qh.base.part = mul i64 %chunk.wide, 32
+%qh.base = add i64 %qh.base.part, 128
+%ql.shift.group = udiv i32 %local, 2
+%ql.shift = mul i32 %ql.shift.group, 4
+%qh.shift = mul i32 %local, 2
+%scale.offset = add i32 %slice, 192
+%scale.offset.wide = zext i32 %scale.offset to i64
+%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset.wide
+%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1
+%scale = sext i8 %scale.byte to i32
+%scale.state = call float @recipe.state.from.s32(i32 %scale)
+%half.offset = mul i64 %half.wide, 16
+%half.ql.base = add i64 %ql.base, %half.offset
+%half.qh.base = add i64 %qh.base, %half.offset
+%column.quad = mul i32 %column, 4
+%xq0.row = mul i32 %pitch, 0
+%xq0.slot = add i32 %xq0.row, %column.quad
+%xq0.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq0.slot
+%xq0 = load <4 x float>, ptr addrspace(3) %xq0.ptr, align 4
+%x0.model = extractelement <4 x float> %xq0, i32 0
+%x0 = call float @recipe.decode(float %x0.model)
+%x1.model = extractelement <4 x float> %xq0, i32 1
+%x1 = call float @recipe.decode(float %x1.model)
+%x2.model = extractelement <4 x float> %xq0, i32 2
+%x2 = call float @recipe.decode(float %x2.model)
+%x3.model = extractelement <4 x float> %xq0, i32 3
+%x3 = call float @recipe.decode(float %x3.model)
+%xq1.row = mul i32 %pitch, 1
+%xq1.slot = add i32 %xq1.row, %column.quad
+%xq1.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq1.slot
+%xq1 = load <4 x float>, ptr addrspace(3) %xq1.ptr, align 4
+%x4.model = extractelement <4 x float> %xq1, i32 0
+%x4 = call float @recipe.decode(float %x4.model)
+%x5.model = extractelement <4 x float> %xq1, i32 1
+%x5 = call float @recipe.decode(float %x5.model)
+%x6.model = extractelement <4 x float> %xq1, i32 2
+%x6 = call float @recipe.decode(float %x6.model)
+%x7.model = extractelement <4 x float> %xq1, i32 3
+%x7 = call float @recipe.decode(float %x7.model)
+%xq2.row = mul i32 %pitch, 2
+%xq2.slot = add i32 %xq2.row, %column.quad
+%xq2.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq2.slot
+%xq2 = load <4 x float>, ptr addrspace(3) %xq2.ptr, align 4
+%x8.model = extractelement <4 x float> %xq2, i32 0
+%x8 = call float @recipe.decode(float %x8.model)
+%x9.model = extractelement <4 x float> %xq2, i32 1
+%x9 = call float @recipe.decode(float %x9.model)
+%x10.model = extractelement <4 x float> %xq2, i32 2
+%x10 = call float @recipe.decode(float %x10.model)
+%x11.model = extractelement <4 x float> %xq2, i32 3
+%x11 = call float @recipe.decode(float %x11.model)
+%xq3.row = mul i32 %pitch, 3
+%xq3.slot = add i32 %xq3.row, %column.quad
+%xq3.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq3.slot
+%xq3 = load <4 x float>, ptr addrspace(3) %xq3.ptr, align 4
+%x12.model = extractelement <4 x float> %xq3, i32 0
+%x12 = call float @recipe.decode(float %x12.model)
+%x13.model = extractelement <4 x float> %xq3, i32 1
+%x13 = call float @recipe.decode(float %x13.model)
+%x14.model = extractelement <4 x float> %xq3, i32 2
+%x14 = call float @recipe.decode(float %x14.model)
+%x15.model = extractelement <4 x float> %xq3, i32 3
+%x15 = call float @recipe.decode(float %x15.model)
+%qlw.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %half.ql.base
+%qlw.addr = ptrtoint ptr addrspace(1) %qlw.ptr to i64
+%qlw.low = and i64 %qlw.addr, 15
+%qlw.line.addr = sub i64 %qlw.addr, %qlw.low
+%qlw.line = inttoptr i64 %qlw.line.addr to ptr addrspace(1)
+%qlw.lo = load <4 x i32>, ptr addrspace(1) %qlw.line, align 16
+%qlw.next = getelementptr i8, ptr addrspace(1) %qlw.line, i64 16
+%qlw.hi = load <4 x i32>, ptr addrspace(1) %qlw.next, align 16
+%qlw.q = lshr i64 %qlw.low, 2
+%qlw.q32 = trunc i64 %qlw.q to i32
+%qlw.r64 = and i64 %qlw.low, 3
+%qlw.r32 = trunc i64 %qlw.r64 to i32
+%qlw.r = shl i32 %qlw.r32, 3
+%qlin0 = extractelement <4 x i32> %qlw.lo, i32 0
+%qlin1 = extractelement <4 x i32> %qlw.lo, i32 1
+%qlin2 = extractelement <4 x i32> %qlw.lo, i32 2
+%qlin3 = extractelement <4 x i32> %qlw.lo, i32 3
+%qlin4 = extractelement <4 x i32> %qlw.hi, i32 0
+%qlin5 = extractelement <4 x i32> %qlw.hi, i32 1
+%qlin6 = extractelement <4 x i32> %qlw.hi, i32 2
+%qlin7 = extractelement <4 x i32> %qlw.hi, i32 3
+%qlw.is0 = icmp eq i32 %qlw.q32, 0
+%qlw.is1 = icmp eq i32 %qlw.q32, 1
+%qlw.is2 = icmp eq i32 %qlw.q32, 2
+%qlw.is3 = icmp eq i32 %qlw.q32, 3
+%qlw0.a.23 = select i1 %qlw.is2, i32 %qlin2, i32 %qlin3
+%qlw0.a.123 = select i1 %qlw.is1, i32 %qlin1, i32 %qlw0.a.23
+%qlw0.a = select i1 %qlw.is0, i32 %qlin0, i32 %qlw0.a.123
+%qlw0.b.23 = select i1 %qlw.is2, i32 %qlin3, i32 %qlin4
+%qlw0.b.123 = select i1 %qlw.is1, i32 %qlin2, i32 %qlw0.b.23
+%qlw0.b = select i1 %qlw.is0, i32 %qlin1, i32 %qlw0.b.123
+%qlw0 = call i32 @llvm.fshr.i32(i32 %qlw0.b, i32 %qlw0.a, i32 %qlw.r)
+%qlw1.a.23 = select i1 %qlw.is2, i32 %qlin3, i32 %qlin4
+%qlw1.a.123 = select i1 %qlw.is1, i32 %qlin2, i32 %qlw1.a.23
+%qlw1.a = select i1 %qlw.is0, i32 %qlin1, i32 %qlw1.a.123
+%qlw1.b.23 = select i1 %qlw.is2, i32 %qlin4, i32 %qlin5
+%qlw1.b.123 = select i1 %qlw.is1, i32 %qlin3, i32 %qlw1.b.23
+%qlw1.b = select i1 %qlw.is0, i32 %qlin2, i32 %qlw1.b.123
+%qlw1 = call i32 @llvm.fshr.i32(i32 %qlw1.b, i32 %qlw1.a, i32 %qlw.r)
+%qlw2.a.23 = select i1 %qlw.is2, i32 %qlin4, i32 %qlin5
+%qlw2.a.123 = select i1 %qlw.is1, i32 %qlin3, i32 %qlw2.a.23
+%qlw2.a = select i1 %qlw.is0, i32 %qlin2, i32 %qlw2.a.123
+%qlw2.b.23 = select i1 %qlw.is2, i32 %qlin5, i32 %qlin6
+%qlw2.b.123 = select i1 %qlw.is1, i32 %qlin4, i32 %qlw2.b.23
+%qlw2.b = select i1 %qlw.is0, i32 %qlin3, i32 %qlw2.b.123
+%qlw2 = call i32 @llvm.fshr.i32(i32 %qlw2.b, i32 %qlw2.a, i32 %qlw.r)
+%qlw3.a.23 = select i1 %qlw.is2, i32 %qlin5, i32 %qlin6
+%qlw3.a.123 = select i1 %qlw.is1, i32 %qlin4, i32 %qlw3.a.23
+%qlw3.a = select i1 %qlw.is0, i32 %qlin3, i32 %qlw3.a.123
+%qlw3.b.23 = select i1 %qlw.is2, i32 %qlin6, i32 %qlin7
+%qlw3.b.123 = select i1 %qlw.is1, i32 %qlin5, i32 %qlw3.b.23
+%qlw3.b = select i1 %qlw.is0, i32 %qlin4, i32 %qlw3.b.123
+%qlw3 = call i32 @llvm.fshr.i32(i32 %qlw3.b, i32 %qlw3.a, i32 %qlw.r)
+%ql0.byte.shift = lshr i32 %qlw0, 0
+%ql0.raw = and i32 %ql0.byte.shift, 255
+%ql1.byte.shift = lshr i32 %qlw0, 8
+%ql1.raw = and i32 %ql1.byte.shift, 255
+%ql2.byte.shift = lshr i32 %qlw0, 16
+%ql2.raw = and i32 %ql2.byte.shift, 255
+%ql3.byte.shift = lshr i32 %qlw0, 24
+%ql3.raw = and i32 %ql3.byte.shift, 255
+%ql4.byte.shift = lshr i32 %qlw1, 0
+%ql4.raw = and i32 %ql4.byte.shift, 255
+%ql5.byte.shift = lshr i32 %qlw1, 8
+%ql5.raw = and i32 %ql5.byte.shift, 255
+%ql6.byte.shift = lshr i32 %qlw1, 16
+%ql6.raw = and i32 %ql6.byte.shift, 255
+%ql7.byte.shift = lshr i32 %qlw1, 24
+%ql7.raw = and i32 %ql7.byte.shift, 255
+%ql8.byte.shift = lshr i32 %qlw2, 0
+%ql8.raw = and i32 %ql8.byte.shift, 255
+%ql9.byte.shift = lshr i32 %qlw2, 8
+%ql9.raw = and i32 %ql9.byte.shift, 255
+%ql10.byte.shift = lshr i32 %qlw2, 16
+%ql10.raw = and i32 %ql10.byte.shift, 255
+%ql11.byte.shift = lshr i32 %qlw2, 24
+%ql11.raw = and i32 %ql11.byte.shift, 255
+%ql12.byte.shift = lshr i32 %qlw3, 0
+%ql12.raw = and i32 %ql12.byte.shift, 255
+%ql13.byte.shift = lshr i32 %qlw3, 8
+%ql13.raw = and i32 %ql13.byte.shift, 255
+%ql14.byte.shift = lshr i32 %qlw3, 16
+%ql14.raw = and i32 %ql14.byte.shift, 255
+%ql15.byte.shift = lshr i32 %qlw3, 24
+%ql15.raw = and i32 %ql15.byte.shift, 255
+%qhw.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %half.qh.base
+%qhw.addr = ptrtoint ptr addrspace(1) %qhw.ptr to i64
+%qhw.low = and i64 %qhw.addr, 15
+%qhw.line.addr = sub i64 %qhw.addr, %qhw.low
+%qhw.line = inttoptr i64 %qhw.line.addr to ptr addrspace(1)
+%qhw.lo = load <4 x i32>, ptr addrspace(1) %qhw.line, align 16
+%qhw.next = getelementptr i8, ptr addrspace(1) %qhw.line, i64 16
+%qhw.hi = load <4 x i32>, ptr addrspace(1) %qhw.next, align 16
+%qhw.q = lshr i64 %qhw.low, 2
+%qhw.q32 = trunc i64 %qhw.q to i32
+%qhw.r64 = and i64 %qhw.low, 3
+%qhw.r32 = trunc i64 %qhw.r64 to i32
+%qhw.r = shl i32 %qhw.r32, 3
+%qhin0 = extractelement <4 x i32> %qhw.lo, i32 0
+%qhin1 = extractelement <4 x i32> %qhw.lo, i32 1
+%qhin2 = extractelement <4 x i32> %qhw.lo, i32 2
+%qhin3 = extractelement <4 x i32> %qhw.lo, i32 3
+%qhin4 = extractelement <4 x i32> %qhw.hi, i32 0
+%qhin5 = extractelement <4 x i32> %qhw.hi, i32 1
+%qhin6 = extractelement <4 x i32> %qhw.hi, i32 2
+%qhin7 = extractelement <4 x i32> %qhw.hi, i32 3
+%qhw.is0 = icmp eq i32 %qhw.q32, 0
+%qhw.is1 = icmp eq i32 %qhw.q32, 1
+%qhw.is2 = icmp eq i32 %qhw.q32, 2
+%qhw.is3 = icmp eq i32 %qhw.q32, 3
+%qhw0.a.23 = select i1 %qhw.is2, i32 %qhin2, i32 %qhin3
+%qhw0.a.123 = select i1 %qhw.is1, i32 %qhin1, i32 %qhw0.a.23
+%qhw0.a = select i1 %qhw.is0, i32 %qhin0, i32 %qhw0.a.123
+%qhw0.b.23 = select i1 %qhw.is2, i32 %qhin3, i32 %qhin4
+%qhw0.b.123 = select i1 %qhw.is1, i32 %qhin2, i32 %qhw0.b.23
+%qhw0.b = select i1 %qhw.is0, i32 %qhin1, i32 %qhw0.b.123
+%qhw0 = call i32 @llvm.fshr.i32(i32 %qhw0.b, i32 %qhw0.a, i32 %qhw.r)
+%qhw1.a.23 = select i1 %qhw.is2, i32 %qhin3, i32 %qhin4
+%qhw1.a.123 = select i1 %qhw.is1, i32 %qhin2, i32 %qhw1.a.23
+%qhw1.a = select i1 %qhw.is0, i32 %qhin1, i32 %qhw1.a.123
+%qhw1.b.23 = select i1 %qhw.is2, i32 %qhin4, i32 %qhin5
+%qhw1.b.123 = select i1 %qhw.is1, i32 %qhin3, i32 %qhw1.b.23
+%qhw1.b = select i1 %qhw.is0, i32 %qhin2, i32 %qhw1.b.123
+%qhw1 = call i32 @llvm.fshr.i32(i32 %qhw1.b, i32 %qhw1.a, i32 %qhw.r)
+%qhw2.a.23 = select i1 %qhw.is2, i32 %qhin4, i32 %qhin5
+%qhw2.a.123 = select i1 %qhw.is1, i32 %qhin3, i32 %qhw2.a.23
+%qhw2.a = select i1 %qhw.is0, i32 %qhin2, i32 %qhw2.a.123
+%qhw2.b.23 = select i1 %qhw.is2, i32 %qhin5, i32 %qhin6
+%qhw2.b.123 = select i1 %qhw.is1, i32 %qhin4, i32 %qhw2.b.23
+%qhw2.b = select i1 %qhw.is0, i32 %qhin3, i32 %qhw2.b.123
+%qhw2 = call i32 @llvm.fshr.i32(i32 %qhw2.b, i32 %qhw2.a, i32 %qhw.r)
+%qhw3.a.23 = select i1 %qhw.is2, i32 %qhin5, i32 %qhin6
+%qhw3.a.123 = select i1 %qhw.is1, i32 %qhin4, i32 %qhw3.a.23
+%qhw3.a = select i1 %qhw.is0, i32 %qhin3, i32 %qhw3.a.123
+%qhw3.b.23 = select i1 %qhw.is2, i32 %qhin6, i32 %qhin7
+%qhw3.b.123 = select i1 %qhw.is1, i32 %qhin5, i32 %qhw3.b.23
+%qhw3.b = select i1 %qhw.is0, i32 %qhin4, i32 %qhw3.b.123
+%qhw3 = call i32 @llvm.fshr.i32(i32 %qhw3.b, i32 %qhw3.a, i32 %qhw.r)
+%qh0.byte.shift = lshr i32 %qhw0, 0
+%qh0.raw = and i32 %qh0.byte.shift, 255
+%qh1.byte.shift = lshr i32 %qhw0, 8
+%qh1.raw = and i32 %qh1.byte.shift, 255
+%qh2.byte.shift = lshr i32 %qhw0, 16
+%qh2.raw = and i32 %qh2.byte.shift, 255
+%qh3.byte.shift = lshr i32 %qhw0, 24
+%qh3.raw = and i32 %qh3.byte.shift, 255
+%qh4.byte.shift = lshr i32 %qhw1, 0
+%qh4.raw = and i32 %qh4.byte.shift, 255
+%qh5.byte.shift = lshr i32 %qhw1, 8
+%qh5.raw = and i32 %qh5.byte.shift, 255
+%qh6.byte.shift = lshr i32 %qhw1, 16
+%qh6.raw = and i32 %qh6.byte.shift, 255
+%qh7.byte.shift = lshr i32 %qhw1, 24
+%qh7.raw = and i32 %qh7.byte.shift, 255
+%qh8.byte.shift = lshr i32 %qhw2, 0
+%qh8.raw = and i32 %qh8.byte.shift, 255
+%qh9.byte.shift = lshr i32 %qhw2, 8
+%qh9.raw = and i32 %qh9.byte.shift, 255
+%qh10.byte.shift = lshr i32 %qhw2, 16
+%qh10.raw = and i32 %qh10.byte.shift, 255
+%qh11.byte.shift = lshr i32 %qhw2, 24
+%qh11.raw = and i32 %qh11.byte.shift, 255
+%qh12.byte.shift = lshr i32 %qhw3, 0
+%qh12.raw = and i32 %qh12.byte.shift, 255
+%qh13.byte.shift = lshr i32 %qhw3, 8
+%qh13.raw = and i32 %qh13.byte.shift, 255
+%qh14.byte.shift = lshr i32 %qhw3, 16
+%qh14.raw = and i32 %qh14.byte.shift, 255
+%qh15.byte.shift = lshr i32 %qhw3, 24
+%qh15.raw = and i32 %qh15.byte.shift, 255
+%acc0.0 = call float @recipe.state.from.u1(i1 false)
+%xsum0.0 = call float @recipe.state.from.u1(i1 false)
+%acc1.0 = call float @recipe.state.from.u1(i1 false)
+%xsum1.0 = call float @recipe.state.from.u1(i1 false)
+%acc2.0 = call float @recipe.state.from.u1(i1 false)
+%xsum2.0 = call float @recipe.state.from.u1(i1 false)
+%acc3.0 = call float @recipe.state.from.u1(i1 false)
+%xsum3.0 = call float @recipe.state.from.u1(i1 false)
+%ql0.shifted = lshr i32 %ql0.raw, %ql.shift
+%ql0.code = and i32 %ql0.shifted, 15
+%qh0.shifted = lshr i32 %qh0.raw, %qh.shift
+%qh0.code = and i32 %qh0.shifted, 3
+%qh0.bits = shl i32 %qh0.code, 4
+%q0.joined = or i32 %ql0.code, %qh0.bits
+%code0 = sub i32 %q0.joined, 32
+%code0.state = call float @recipe.state.from.s32(i32 %code0)
+%acc0.1 = call float @recipe.state.madd(float %acc0.0, float %code0.state, float %x0)
+%xsum0.1 = call float @recipe.state.add(float %xsum0.0, float %x0)
+%ql1.shifted = lshr i32 %ql1.raw, %ql.shift
+%ql1.code = and i32 %ql1.shifted, 15
+%qh1.shifted = lshr i32 %qh1.raw, %qh.shift
+%qh1.code = and i32 %qh1.shifted, 3
+%qh1.bits = shl i32 %qh1.code, 4
+%q1.joined = or i32 %ql1.code, %qh1.bits
+%code1 = sub i32 %q1.joined, 32
+%code1.state = call float @recipe.state.from.s32(i32 %code1)
+%acc1.1 = call float @recipe.state.madd(float %acc1.0, float %code1.state, float %x1)
+%xsum1.1 = call float @recipe.state.add(float %xsum1.0, float %x1)
+%ql2.shifted = lshr i32 %ql2.raw, %ql.shift
+%ql2.code = and i32 %ql2.shifted, 15
+%qh2.shifted = lshr i32 %qh2.raw, %qh.shift
+%qh2.code = and i32 %qh2.shifted, 3
+%qh2.bits = shl i32 %qh2.code, 4
+%q2.joined = or i32 %ql2.code, %qh2.bits
+%code2 = sub i32 %q2.joined, 32
+%code2.state = call float @recipe.state.from.s32(i32 %code2)
+%acc2.1 = call float @recipe.state.madd(float %acc2.0, float %code2.state, float %x2)
+%xsum2.1 = call float @recipe.state.add(float %xsum2.0, float %x2)
+%ql3.shifted = lshr i32 %ql3.raw, %ql.shift
+%ql3.code = and i32 %ql3.shifted, 15
+%qh3.shifted = lshr i32 %qh3.raw, %qh.shift
+%qh3.code = and i32 %qh3.shifted, 3
+%qh3.bits = shl i32 %qh3.code, 4
+%q3.joined = or i32 %ql3.code, %qh3.bits
+%code3 = sub i32 %q3.joined, 32
+%code3.state = call float @recipe.state.from.s32(i32 %code3)
+%acc3.1 = call float @recipe.state.madd(float %acc3.0, float %code3.state, float %x3)
+%xsum3.1 = call float @recipe.state.add(float %xsum3.0, float %x3)
+%ql4.shifted = lshr i32 %ql4.raw, %ql.shift
+%ql4.code = and i32 %ql4.shifted, 15
+%qh4.shifted = lshr i32 %qh4.raw, %qh.shift
+%qh4.code = and i32 %qh4.shifted, 3
+%qh4.bits = shl i32 %qh4.code, 4
+%q4.joined = or i32 %ql4.code, %qh4.bits
+%code4 = sub i32 %q4.joined, 32
+%code4.state = call float @recipe.state.from.s32(i32 %code4)
+%acc0.2 = call float @recipe.state.madd(float %acc0.1, float %code4.state, float %x4)
+%xsum0.2 = call float @recipe.state.add(float %xsum0.1, float %x4)
+%ql5.shifted = lshr i32 %ql5.raw, %ql.shift
+%ql5.code = and i32 %ql5.shifted, 15
+%qh5.shifted = lshr i32 %qh5.raw, %qh.shift
+%qh5.code = and i32 %qh5.shifted, 3
+%qh5.bits = shl i32 %qh5.code, 4
+%q5.joined = or i32 %ql5.code, %qh5.bits
+%code5 = sub i32 %q5.joined, 32
+%code5.state = call float @recipe.state.from.s32(i32 %code5)
+%acc1.2 = call float @recipe.state.madd(float %acc1.1, float %code5.state, float %x5)
+%xsum1.2 = call float @recipe.state.add(float %xsum1.1, float %x5)
+%ql6.shifted = lshr i32 %ql6.raw, %ql.shift
+%ql6.code = and i32 %ql6.shifted, 15
+%qh6.shifted = lshr i32 %qh6.raw, %qh.shift
+%qh6.code = and i32 %qh6.shifted, 3
+%qh6.bits = shl i32 %qh6.code, 4
+%q6.joined = or i32 %ql6.code, %qh6.bits
+%code6 = sub i32 %q6.joined, 32
+%code6.state = call float @recipe.state.from.s32(i32 %code6)
+%acc2.2 = call float @recipe.state.madd(float %acc2.1, float %code6.state, float %x6)
+%xsum2.2 = call float @recipe.state.add(float %xsum2.1, float %x6)
+%ql7.shifted = lshr i32 %ql7.raw, %ql.shift
+%ql7.code = and i32 %ql7.shifted, 15
+%qh7.shifted = lshr i32 %qh7.raw, %qh.shift
+%qh7.code = and i32 %qh7.shifted, 3
+%qh7.bits = shl i32 %qh7.code, 4
+%q7.joined = or i32 %ql7.code, %qh7.bits
+%code7 = sub i32 %q7.joined, 32
+%code7.state = call float @recipe.state.from.s32(i32 %code7)
+%acc3.2 = call float @recipe.state.madd(float %acc3.1, float %code7.state, float %x7)
+%xsum3.2 = call float @recipe.state.add(float %xsum3.1, float %x7)
+%ql8.shifted = lshr i32 %ql8.raw, %ql.shift
+%ql8.code = and i32 %ql8.shifted, 15
+%qh8.shifted = lshr i32 %qh8.raw, %qh.shift
+%qh8.code = and i32 %qh8.shifted, 3
+%qh8.bits = shl i32 %qh8.code, 4
+%q8.joined = or i32 %ql8.code, %qh8.bits
+%code8 = sub i32 %q8.joined, 32
+%code8.state = call float @recipe.state.from.s32(i32 %code8)
+%acc0.3 = call float @recipe.state.madd(float %acc0.2, float %code8.state, float %x8)
+%xsum0.3 = call float @recipe.state.add(float %xsum0.2, float %x8)
+%ql9.shifted = lshr i32 %ql9.raw, %ql.shift
+%ql9.code = and i32 %ql9.shifted, 15
+%qh9.shifted = lshr i32 %qh9.raw, %qh.shift
+%qh9.code = and i32 %qh9.shifted, 3
+%qh9.bits = shl i32 %qh9.code, 4
+%q9.joined = or i32 %ql9.code, %qh9.bits
+%code9 = sub i32 %q9.joined, 32
+%code9.state = call float @recipe.state.from.s32(i32 %code9)
+%acc1.3 = call float @recipe.state.madd(float %acc1.2, float %code9.state, float %x9)
+%xsum1.3 = call float @recipe.state.add(float %xsum1.2, float %x9)
+%ql10.shifted = lshr i32 %ql10.raw, %ql.shift
+%ql10.code = and i32 %ql10.shifted, 15
+%qh10.shifted = lshr i32 %qh10.raw, %qh.shift
+%qh10.code = and i32 %qh10.shifted, 3
+%qh10.bits = shl i32 %qh10.code, 4
+%q10.joined = or i32 %ql10.code, %qh10.bits
+%code10 = sub i32 %q10.joined, 32
+%code10.state = call float @recipe.state.from.s32(i32 %code10)
+%acc2.3 = call float @recipe.state.madd(float %acc2.2, float %code10.state, float %x10)
+%xsum2.3 = call float @recipe.state.add(float %xsum2.2, float %x10)
+%ql11.shifted = lshr i32 %ql11.raw, %ql.shift
+%ql11.code = and i32 %ql11.shifted, 15
+%qh11.shifted = lshr i32 %qh11.raw, %qh.shift
+%qh11.code = and i32 %qh11.shifted, 3
+%qh11.bits = shl i32 %qh11.code, 4
+%q11.joined = or i32 %ql11.code, %qh11.bits
+%code11 = sub i32 %q11.joined, 32
+%code11.state = call float @recipe.state.from.s32(i32 %code11)
+%acc3.3 = call float @recipe.state.madd(float %acc3.2, float %code11.state, float %x11)
+%xsum3.3 = call float @recipe.state.add(float %xsum3.2, float %x11)
+%ql12.shifted = lshr i32 %ql12.raw, %ql.shift
+%ql12.code = and i32 %ql12.shifted, 15
+%qh12.shifted = lshr i32 %qh12.raw, %qh.shift
+%qh12.code = and i32 %qh12.shifted, 3
+%qh12.bits = shl i32 %qh12.code, 4
+%q12.joined = or i32 %ql12.code, %qh12.bits
+%code12 = sub i32 %q12.joined, 32
+%code12.state = call float @recipe.state.from.s32(i32 %code12)
+%acc0.4 = call float @recipe.state.madd(float %acc0.3, float %code12.state, float %x12)
+%xsum0.4 = call float @recipe.state.add(float %xsum0.3, float %x12)
+%ql13.shifted = lshr i32 %ql13.raw, %ql.shift
+%ql13.code = and i32 %ql13.shifted, 15
+%qh13.shifted = lshr i32 %qh13.raw, %qh.shift
+%qh13.code = and i32 %qh13.shifted, 3
+%qh13.bits = shl i32 %qh13.code, 4
+%q13.joined = or i32 %ql13.code, %qh13.bits
+%code13 = sub i32 %q13.joined, 32
+%code13.state = call float @recipe.state.from.s32(i32 %code13)
+%acc1.4 = call float @recipe.state.madd(float %acc1.3, float %code13.state, float %x13)
+%xsum1.4 = call float @recipe.state.add(float %xsum1.3, float %x13)
+%ql14.shifted = lshr i32 %ql14.raw, %ql.shift
+%ql14.code = and i32 %ql14.shifted, 15
+%qh14.shifted = lshr i32 %qh14.raw, %qh.shift
+%qh14.code = and i32 %qh14.shifted, 3
+%qh14.bits = shl i32 %qh14.code, 4
+%q14.joined = or i32 %ql14.code, %qh14.bits
+%code14 = sub i32 %q14.joined, 32
+%code14.state = call float @recipe.state.from.s32(i32 %code14)
+%acc2.4 = call float @recipe.state.madd(float %acc2.3, float %code14.state, float %x14)
+%xsum2.4 = call float @recipe.state.add(float %xsum2.3, float %x14)
+%ql15.shifted = lshr i32 %ql15.raw, %ql.shift
+%ql15.code = and i32 %ql15.shifted, 15
+%qh15.shifted = lshr i32 %qh15.raw, %qh.shift
+%qh15.code = and i32 %qh15.shifted, 3
+%qh15.bits = shl i32 %qh15.code, 4
+%q15.joined = or i32 %ql15.code, %qh15.bits
+%code15 = sub i32 %q15.joined, 32
+%code15.state = call float @recipe.state.from.s32(i32 %code15)
+%acc3.4 = call float @recipe.state.madd(float %acc3.3, float %code15.state, float %x15)
+%xsum3.4 = call float @recipe.state.add(float %xsum3.3, float %x15)
+%acc01 = call float @recipe.state.add(float %acc0.4, float %acc1.4)
+%acc23 = call float @recipe.state.add(float %acc2.4, float %acc3.4)
+%acc16 = call float @recipe.state.add(float %acc01, float %acc23)
+%xsum01 = call float @recipe.state.add(float %xsum0.4, float %xsum1.4)
+%xsum23 = call float @recipe.state.add(float %xsum2.4, float %xsum3.4)
+%xsum16 = call float @recipe.state.add(float %xsum01, float %xsum23)
+%scaled = call float @recipe.state.mul(float %scale.state, float %acc16)
+%result = call float @recipe.state.mul(float %d, float %scaled)
+ret float %result
+}
+define internal float @recipe.block32.exact(i32 %kind, ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %tile, i32 %column, i32 %pitch, i32 %slice) #1 {
+entry:
+%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%d.bits = load half, ptr addrspace(1) %block, align 2
+%d = call float @recipe.state.from.f16(half %d.bits)
+%is.iq4 = icmp eq i32 %kind, 1
+%is.q40 = icmp eq i32 %kind, 2
+%is.q41 = icmp eq i32 %kind, 3
+%is.q80 = icmp eq i32 %kind, 4
+%nibble.shift = mul i32 %slice, 4
+%half.wide = zext i32 %slice to i64
+%byte.half = mul i64 %half.wide, 16
+%data.q41 = select i1 %is.q41, i64 4, i64 2
+%data.base = select i1 %is.q80, i64 %byte.half, i64 0
+%data = add i64 %data.q41, %data.base
+%m.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2
+%m.bits = load half, ptr addrspace(1) %m.ptr, align 2
+%m.loaded = call float @recipe.state.from.f16(half %m.bits)
+%zero = call float @recipe.state.from.u1(i1 false)
+%m = select i1 %is.q41, float %m.loaded, float %zero
+%column.quad = mul i32 %column, 4
+%xq0.row = mul i32 %pitch, 0
+%xq0.slot = add i32 %xq0.row, %column.quad
+%xq0.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq0.slot
+%xq0 = load <4 x float>, ptr addrspace(3) %xq0.ptr, align 4
+%x0.model = extractelement <4 x float> %xq0, i32 0
+%x0 = call float @recipe.decode(float %x0.model)
+%x1.model = extractelement <4 x float> %xq0, i32 1
+%x1 = call float @recipe.decode(float %x1.model)
+%x2.model = extractelement <4 x float> %xq0, i32 2
+%x2 = call float @recipe.decode(float %x2.model)
+%x3.model = extractelement <4 x float> %xq0, i32 3
+%x3 = call float @recipe.decode(float %x3.model)
+%xq1.row = mul i32 %pitch, 1
+%xq1.slot = add i32 %xq1.row, %column.quad
+%xq1.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq1.slot
+%xq1 = load <4 x float>, ptr addrspace(3) %xq1.ptr, align 4
+%x4.model = extractelement <4 x float> %xq1, i32 0
+%x4 = call float @recipe.decode(float %x4.model)
+%x5.model = extractelement <4 x float> %xq1, i32 1
+%x5 = call float @recipe.decode(float %x5.model)
+%x6.model = extractelement <4 x float> %xq1, i32 2
+%x6 = call float @recipe.decode(float %x6.model)
+%x7.model = extractelement <4 x float> %xq1, i32 3
+%x7 = call float @recipe.decode(float %x7.model)
+%xq2.row = mul i32 %pitch, 2
+%xq2.slot = add i32 %xq2.row, %column.quad
+%xq2.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq2.slot
+%xq2 = load <4 x float>, ptr addrspace(3) %xq2.ptr, align 4
+%x8.model = extractelement <4 x float> %xq2, i32 0
+%x8 = call float @recipe.decode(float %x8.model)
+%x9.model = extractelement <4 x float> %xq2, i32 1
+%x9 = call float @recipe.decode(float %x9.model)
+%x10.model = extractelement <4 x float> %xq2, i32 2
+%x10 = call float @recipe.decode(float %x10.model)
+%x11.model = extractelement <4 x float> %xq2, i32 3
+%x11 = call float @recipe.decode(float %x11.model)
+%xq3.row = mul i32 %pitch, 3
+%xq3.slot = add i32 %xq3.row, %column.quad
+%xq3.ptr = getelementptr inbounds float, ptr addrspace(3) %tile, i32 %xq3.slot
+%xq3 = load <4 x float>, ptr addrspace(3) %xq3.ptr, align 4
+%x12.model = extractelement <4 x float> %xq3, i32 0
+%x12 = call float @recipe.decode(float %x12.model)
+%x13.model = extractelement <4 x float> %xq3, i32 1
+%x13 = call float @recipe.decode(float %x13.model)
+%x14.model = extractelement <4 x float> %xq3, i32 2
+%x14 = call float @recipe.decode(float %x14.model)
+%x15.model = extractelement <4 x float> %xq3, i32 3
+%x15 = call float @recipe.decode(float %x15.model)
+%bw.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %data
+%bw.addr = ptrtoint ptr addrspace(1) %bw.ptr to i64
+%bw.low = and i64 %bw.addr, 15
+%bw.line.addr = sub i64 %bw.addr, %bw.low
+%bw.line = inttoptr i64 %bw.line.addr to ptr addrspace(1)
+%bw.lo = load <4 x i32>, ptr addrspace(1) %bw.line, align 16
+%bw.next = getelementptr i8, ptr addrspace(1) %bw.line, i64 16
+%bw.hi = load <4 x i32>, ptr addrspace(1) %bw.next, align 16
+%bw.q = lshr i64 %bw.low, 2
+%bw.q32 = trunc i64 %bw.q to i32
+%bw.r64 = and i64 %bw.low, 3
+%bw.r32 = trunc i64 %bw.r64 to i32
+%bw.r = shl i32 %bw.r32, 3
+%bin0 = extractelement <4 x i32> %bw.lo, i32 0
+%bin1 = extractelement <4 x i32> %bw.lo, i32 1
+%bin2 = extractelement <4 x i32> %bw.lo, i32 2
+%bin3 = extractelement <4 x i32> %bw.lo, i32 3
+%bin4 = extractelement <4 x i32> %bw.hi, i32 0
+%bin5 = extractelement <4 x i32> %bw.hi, i32 1
+%bin6 = extractelement <4 x i32> %bw.hi, i32 2
+%bin7 = extractelement <4 x i32> %bw.hi, i32 3
+%bw.is0 = icmp eq i32 %bw.q32, 0
+%bw.is1 = icmp eq i32 %bw.q32, 1
+%bw.is2 = icmp eq i32 %bw.q32, 2
+%bw.is3 = icmp eq i32 %bw.q32, 3
+%bw0.a.23 = select i1 %bw.is2, i32 %bin2, i32 %bin3
+%bw0.a.123 = select i1 %bw.is1, i32 %bin1, i32 %bw0.a.23
+%bw0.a = select i1 %bw.is0, i32 %bin0, i32 %bw0.a.123
+%bw0.b.23 = select i1 %bw.is2, i32 %bin3, i32 %bin4
+%bw0.b.123 = select i1 %bw.is1, i32 %bin2, i32 %bw0.b.23
+%bw0.b = select i1 %bw.is0, i32 %bin1, i32 %bw0.b.123
+%bw0 = call i32 @llvm.fshr.i32(i32 %bw0.b, i32 %bw0.a, i32 %bw.r)
+%bw1.a.23 = select i1 %bw.is2, i32 %bin3, i32 %bin4
+%bw1.a.123 = select i1 %bw.is1, i32 %bin2, i32 %bw1.a.23
+%bw1.a = select i1 %bw.is0, i32 %bin1, i32 %bw1.a.123
+%bw1.b.23 = select i1 %bw.is2, i32 %bin4, i32 %bin5
+%bw1.b.123 = select i1 %bw.is1, i32 %bin3, i32 %bw1.b.23
+%bw1.b = select i1 %bw.is0, i32 %bin2, i32 %bw1.b.123
+%bw1 = call i32 @llvm.fshr.i32(i32 %bw1.b, i32 %bw1.a, i32 %bw.r)
+%bw2.a.23 = select i1 %bw.is2, i32 %bin4, i32 %bin5
+%bw2.a.123 = select i1 %bw.is1, i32 %bin3, i32 %bw2.a.23
+%bw2.a = select i1 %bw.is0, i32 %bin2, i32 %bw2.a.123
+%bw2.b.23 = select i1 %bw.is2, i32 %bin5, i32 %bin6
+%bw2.b.123 = select i1 %bw.is1, i32 %bin4, i32 %bw2.b.23
+%bw2.b = select i1 %bw.is0, i32 %bin3, i32 %bw2.b.123
+%bw2 = call i32 @llvm.fshr.i32(i32 %bw2.b, i32 %bw2.a, i32 %bw.r)
+%bw3.a.23 = select i1 %bw.is2, i32 %bin5, i32 %bin6
+%bw3.a.123 = select i1 %bw.is1, i32 %bin4, i32 %bw3.a.23
+%bw3.a = select i1 %bw.is0, i32 %bin3, i32 %bw3.a.123
+%bw3.b.23 = select i1 %bw.is2, i32 %bin6, i32 %bin7
+%bw3.b.123 = select i1 %bw.is1, i32 %bin5, i32 %bw3.b.23
+%bw3.b = select i1 %bw.is0, i32 %bin4, i32 %bw3.b.123
+%bw3 = call i32 @llvm.fshr.i32(i32 %bw3.b, i32 %bw3.a, i32 %bw.r)
+%b0.byte.shift = lshr i32 %bw0, 0
+%b0.raw = and i32 %b0.byte.shift, 255
+%b1.byte.shift = lshr i32 %bw0, 8
+%b1.raw = and i32 %b1.byte.shift, 255
+%b2.byte.shift = lshr i32 %bw0, 16
+%b2.raw = and i32 %b2.byte.shift, 255
+%b3.byte.shift = lshr i32 %bw0, 24
+%b3.raw = and i32 %b3.byte.shift, 255
+%b4.byte.shift = lshr i32 %bw1, 0
+%b4.raw = and i32 %b4.byte.shift, 255
+%b5.byte.shift = lshr i32 %bw1, 8
+%b5.raw = and i32 %b5.byte.shift, 255
+%b6.byte.shift = lshr i32 %bw1, 16
+%b6.raw = and i32 %b6.byte.shift, 255
+%b7.byte.shift = lshr i32 %bw1, 24
+%b7.raw = and i32 %b7.byte.shift, 255
+%b8.byte.shift = lshr i32 %bw2, 0
+%b8.raw = and i32 %b8.byte.shift, 255
+%b9.byte.shift = lshr i32 %bw2, 8
+%b9.raw = and i32 %b9.byte.shift, 255
+%b10.byte.shift = lshr i32 %bw2, 16
+%b10.raw = and i32 %b10.byte.shift, 255
+%b11.byte.shift = lshr i32 %bw2, 24
+%b11.raw = and i32 %b11.byte.shift, 255
+%b12.byte.shift = lshr i32 %bw3, 0
+%b12.raw = and i32 %b12.byte.shift, 255
+%b13.byte.shift = lshr i32 %bw3, 8
+%b13.raw = and i32 %b13.byte.shift, 255
+%b14.byte.shift = lshr i32 %bw3, 16
+%b14.raw = and i32 %b14.byte.shift, 255
+%b15.byte.shift = lshr i32 %bw3, 24
+%b15.raw = and i32 %b15.byte.shift, 255
+%acc0.0 = call float @recipe.state.from.u1(i1 false)
+%xsum0.0 = call float @recipe.state.from.u1(i1 false)
+%acc1.0 = call float @recipe.state.from.u1(i1 false)
+%xsum1.0 = call float @recipe.state.from.u1(i1 false)
+%acc2.0 = call float @recipe.state.from.u1(i1 false)
+%xsum2.0 = call float @recipe.state.from.u1(i1 false)
+%acc3.0 = call float @recipe.state.from.u1(i1 false)
+%xsum3.0 = call float @recipe.state.from.u1(i1 false)
+%b0.shifted = lshr i32 %b0.raw, %nibble.shift
+%b0.nibble = and i32 %b0.shifted, 15
+%b0.nibble.wide = zext i32 %b0.nibble to i64
+%b0.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b0.nibble.wide
+%b0.level.byte = load i8, ptr %b0.level.ptr, align 1
+%b0.level = sext i8 %b0.level.byte to i32
+%b0.byte = trunc i32 %b0.raw to i8
+%b0.signed = sext i8 %b0.byte to i32
+%b0.q40 = sub i32 %b0.nibble, 8
+%b0.four = select i1 %is.q40, i32 %b0.q40, i32 %b0.nibble
+%b0.nibble.or.level = select i1 %is.iq4, i32 %b0.level, i32 %b0.four
+%code0 = select i1 %is.q80, i32 %b0.signed, i32 %b0.nibble.or.level
+%code0.state = call float @recipe.state.from.s32(i32 %code0)
+%acc0.1 = call float @recipe.state.madd(float %acc0.0, float %code0.state, float %x0)
+%xsum0.1 = call float @recipe.state.add(float %xsum0.0, float %x0)
+%b1.shifted = lshr i32 %b1.raw, %nibble.shift
+%b1.nibble = and i32 %b1.shifted, 15
+%b1.nibble.wide = zext i32 %b1.nibble to i64
+%b1.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b1.nibble.wide
+%b1.level.byte = load i8, ptr %b1.level.ptr, align 1
+%b1.level = sext i8 %b1.level.byte to i32
+%b1.byte = trunc i32 %b1.raw to i8
+%b1.signed = sext i8 %b1.byte to i32
+%b1.q40 = sub i32 %b1.nibble, 8
+%b1.four = select i1 %is.q40, i32 %b1.q40, i32 %b1.nibble
+%b1.nibble.or.level = select i1 %is.iq4, i32 %b1.level, i32 %b1.four
+%code1 = select i1 %is.q80, i32 %b1.signed, i32 %b1.nibble.or.level
+%code1.state = call float @recipe.state.from.s32(i32 %code1)
+%acc1.1 = call float @recipe.state.madd(float %acc1.0, float %code1.state, float %x1)
+%xsum1.1 = call float @recipe.state.add(float %xsum1.0, float %x1)
+%b2.shifted = lshr i32 %b2.raw, %nibble.shift
+%b2.nibble = and i32 %b2.shifted, 15
+%b2.nibble.wide = zext i32 %b2.nibble to i64
+%b2.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b2.nibble.wide
+%b2.level.byte = load i8, ptr %b2.level.ptr, align 1
+%b2.level = sext i8 %b2.level.byte to i32
+%b2.byte = trunc i32 %b2.raw to i8
+%b2.signed = sext i8 %b2.byte to i32
+%b2.q40 = sub i32 %b2.nibble, 8
+%b2.four = select i1 %is.q40, i32 %b2.q40, i32 %b2.nibble
+%b2.nibble.or.level = select i1 %is.iq4, i32 %b2.level, i32 %b2.four
+%code2 = select i1 %is.q80, i32 %b2.signed, i32 %b2.nibble.or.level
+%code2.state = call float @recipe.state.from.s32(i32 %code2)
+%acc2.1 = call float @recipe.state.madd(float %acc2.0, float %code2.state, float %x2)
+%xsum2.1 = call float @recipe.state.add(float %xsum2.0, float %x2)
+%b3.shifted = lshr i32 %b3.raw, %nibble.shift
+%b3.nibble = and i32 %b3.shifted, 15
+%b3.nibble.wide = zext i32 %b3.nibble to i64
+%b3.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b3.nibble.wide
+%b3.level.byte = load i8, ptr %b3.level.ptr, align 1
+%b3.level = sext i8 %b3.level.byte to i32
+%b3.byte = trunc i32 %b3.raw to i8
+%b3.signed = sext i8 %b3.byte to i32
+%b3.q40 = sub i32 %b3.nibble, 8
+%b3.four = select i1 %is.q40, i32 %b3.q40, i32 %b3.nibble
+%b3.nibble.or.level = select i1 %is.iq4, i32 %b3.level, i32 %b3.four
+%code3 = select i1 %is.q80, i32 %b3.signed, i32 %b3.nibble.or.level
+%code3.state = call float @recipe.state.from.s32(i32 %code3)
+%acc3.1 = call float @recipe.state.madd(float %acc3.0, float %code3.state, float %x3)
+%xsum3.1 = call float @recipe.state.add(float %xsum3.0, float %x3)
+%b4.shifted = lshr i32 %b4.raw, %nibble.shift
+%b4.nibble = and i32 %b4.shifted, 15
+%b4.nibble.wide = zext i32 %b4.nibble to i64
+%b4.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b4.nibble.wide
+%b4.level.byte = load i8, ptr %b4.level.ptr, align 1
+%b4.level = sext i8 %b4.level.byte to i32
+%b4.byte = trunc i32 %b4.raw to i8
+%b4.signed = sext i8 %b4.byte to i32
+%b4.q40 = sub i32 %b4.nibble, 8
+%b4.four = select i1 %is.q40, i32 %b4.q40, i32 %b4.nibble
+%b4.nibble.or.level = select i1 %is.iq4, i32 %b4.level, i32 %b4.four
+%code4 = select i1 %is.q80, i32 %b4.signed, i32 %b4.nibble.or.level
+%code4.state = call float @recipe.state.from.s32(i32 %code4)
+%acc0.2 = call float @recipe.state.madd(float %acc0.1, float %code4.state, float %x4)
+%xsum0.2 = call float @recipe.state.add(float %xsum0.1, float %x4)
+%b5.shifted = lshr i32 %b5.raw, %nibble.shift
+%b5.nibble = and i32 %b5.shifted, 15
+%b5.nibble.wide = zext i32 %b5.nibble to i64
+%b5.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b5.nibble.wide
+%b5.level.byte = load i8, ptr %b5.level.ptr, align 1
+%b5.level = sext i8 %b5.level.byte to i32
+%b5.byte = trunc i32 %b5.raw to i8
+%b5.signed = sext i8 %b5.byte to i32
+%b5.q40 = sub i32 %b5.nibble, 8
+%b5.four = select i1 %is.q40, i32 %b5.q40, i32 %b5.nibble
+%b5.nibble.or.level = select i1 %is.iq4, i32 %b5.level, i32 %b5.four
+%code5 = select i1 %is.q80, i32 %b5.signed, i32 %b5.nibble.or.level
+%code5.state = call float @recipe.state.from.s32(i32 %code5)
+%acc1.2 = call float @recipe.state.madd(float %acc1.1, float %code5.state, float %x5)
+%xsum1.2 = call float @recipe.state.add(float %xsum1.1, float %x5)
+%b6.shifted = lshr i32 %b6.raw, %nibble.shift
+%b6.nibble = and i32 %b6.shifted, 15
+%b6.nibble.wide = zext i32 %b6.nibble to i64
+%b6.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b6.nibble.wide
+%b6.level.byte = load i8, ptr %b6.level.ptr, align 1
+%b6.level = sext i8 %b6.level.byte to i32
+%b6.byte = trunc i32 %b6.raw to i8
+%b6.signed = sext i8 %b6.byte to i32
+%b6.q40 = sub i32 %b6.nibble, 8
+%b6.four = select i1 %is.q40, i32 %b6.q40, i32 %b6.nibble
+%b6.nibble.or.level = select i1 %is.iq4, i32 %b6.level, i32 %b6.four
+%code6 = select i1 %is.q80, i32 %b6.signed, i32 %b6.nibble.or.level
+%code6.state = call float @recipe.state.from.s32(i32 %code6)
+%acc2.2 = call float @recipe.state.madd(float %acc2.1, float %code6.state, float %x6)
+%xsum2.2 = call float @recipe.state.add(float %xsum2.1, float %x6)
+%b7.shifted = lshr i32 %b7.raw, %nibble.shift
+%b7.nibble = and i32 %b7.shifted, 15
+%b7.nibble.wide = zext i32 %b7.nibble to i64
+%b7.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b7.nibble.wide
+%b7.level.byte = load i8, ptr %b7.level.ptr, align 1
+%b7.level = sext i8 %b7.level.byte to i32
+%b7.byte = trunc i32 %b7.raw to i8
+%b7.signed = sext i8 %b7.byte to i32
+%b7.q40 = sub i32 %b7.nibble, 8
+%b7.four = select i1 %is.q40, i32 %b7.q40, i32 %b7.nibble
+%b7.nibble.or.level = select i1 %is.iq4, i32 %b7.level, i32 %b7.four
+%code7 = select i1 %is.q80, i32 %b7.signed, i32 %b7.nibble.or.level
+%code7.state = call float @recipe.state.from.s32(i32 %code7)
+%acc3.2 = call float @recipe.state.madd(float %acc3.1, float %code7.state, float %x7)
+%xsum3.2 = call float @recipe.state.add(float %xsum3.1, float %x7)
+%b8.shifted = lshr i32 %b8.raw, %nibble.shift
+%b8.nibble = and i32 %b8.shifted, 15
+%b8.nibble.wide = zext i32 %b8.nibble to i64
+%b8.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b8.nibble.wide
+%b8.level.byte = load i8, ptr %b8.level.ptr, align 1
+%b8.level = sext i8 %b8.level.byte to i32
+%b8.byte = trunc i32 %b8.raw to i8
+%b8.signed = sext i8 %b8.byte to i32
+%b8.q40 = sub i32 %b8.nibble, 8
+%b8.four = select i1 %is.q40, i32 %b8.q40, i32 %b8.nibble
+%b8.nibble.or.level = select i1 %is.iq4, i32 %b8.level, i32 %b8.four
+%code8 = select i1 %is.q80, i32 %b8.signed, i32 %b8.nibble.or.level
+%code8.state = call float @recipe.state.from.s32(i32 %code8)
+%acc0.3 = call float @recipe.state.madd(float %acc0.2, float %code8.state, float %x8)
+%xsum0.3 = call float @recipe.state.add(float %xsum0.2, float %x8)
+%b9.shifted = lshr i32 %b9.raw, %nibble.shift
+%b9.nibble = and i32 %b9.shifted, 15
+%b9.nibble.wide = zext i32 %b9.nibble to i64
+%b9.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b9.nibble.wide
+%b9.level.byte = load i8, ptr %b9.level.ptr, align 1
+%b9.level = sext i8 %b9.level.byte to i32
+%b9.byte = trunc i32 %b9.raw to i8
+%b9.signed = sext i8 %b9.byte to i32
+%b9.q40 = sub i32 %b9.nibble, 8
+%b9.four = select i1 %is.q40, i32 %b9.q40, i32 %b9.nibble
+%b9.nibble.or.level = select i1 %is.iq4, i32 %b9.level, i32 %b9.four
+%code9 = select i1 %is.q80, i32 %b9.signed, i32 %b9.nibble.or.level
+%code9.state = call float @recipe.state.from.s32(i32 %code9)
+%acc1.3 = call float @recipe.state.madd(float %acc1.2, float %code9.state, float %x9)
+%xsum1.3 = call float @recipe.state.add(float %xsum1.2, float %x9)
+%b10.shifted = lshr i32 %b10.raw, %nibble.shift
+%b10.nibble = and i32 %b10.shifted, 15
+%b10.nibble.wide = zext i32 %b10.nibble to i64
+%b10.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b10.nibble.wide
+%b10.level.byte = load i8, ptr %b10.level.ptr, align 1
+%b10.level = sext i8 %b10.level.byte to i32
+%b10.byte = trunc i32 %b10.raw to i8
+%b10.signed = sext i8 %b10.byte to i32
+%b10.q40 = sub i32 %b10.nibble, 8
+%b10.four = select i1 %is.q40, i32 %b10.q40, i32 %b10.nibble
+%b10.nibble.or.level = select i1 %is.iq4, i32 %b10.level, i32 %b10.four
+%code10 = select i1 %is.q80, i32 %b10.signed, i32 %b10.nibble.or.level
+%code10.state = call float @recipe.state.from.s32(i32 %code10)
+%acc2.3 = call float @recipe.state.madd(float %acc2.2, float %code10.state, float %x10)
+%xsum2.3 = call float @recipe.state.add(float %xsum2.2, float %x10)
+%b11.shifted = lshr i32 %b11.raw, %nibble.shift
+%b11.nibble = and i32 %b11.shifted, 15
+%b11.nibble.wide = zext i32 %b11.nibble to i64
+%b11.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b11.nibble.wide
+%b11.level.byte = load i8, ptr %b11.level.ptr, align 1
+%b11.level = sext i8 %b11.level.byte to i32
+%b11.byte = trunc i32 %b11.raw to i8
+%b11.signed = sext i8 %b11.byte to i32
+%b11.q40 = sub i32 %b11.nibble, 8
+%b11.four = select i1 %is.q40, i32 %b11.q40, i32 %b11.nibble
+%b11.nibble.or.level = select i1 %is.iq4, i32 %b11.level, i32 %b11.four
+%code11 = select i1 %is.q80, i32 %b11.signed, i32 %b11.nibble.or.level
+%code11.state = call float @recipe.state.from.s32(i32 %code11)
+%acc3.3 = call float @recipe.state.madd(float %acc3.2, float %code11.state, float %x11)
+%xsum3.3 = call float @recipe.state.add(float %xsum3.2, float %x11)
+%b12.shifted = lshr i32 %b12.raw, %nibble.shift
+%b12.nibble = and i32 %b12.shifted, 15
+%b12.nibble.wide = zext i32 %b12.nibble to i64
+%b12.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b12.nibble.wide
+%b12.level.byte = load i8, ptr %b12.level.ptr, align 1
+%b12.level = sext i8 %b12.level.byte to i32
+%b12.byte = trunc i32 %b12.raw to i8
+%b12.signed = sext i8 %b12.byte to i32
+%b12.q40 = sub i32 %b12.nibble, 8
+%b12.four = select i1 %is.q40, i32 %b12.q40, i32 %b12.nibble
+%b12.nibble.or.level = select i1 %is.iq4, i32 %b12.level, i32 %b12.four
+%code12 = select i1 %is.q80, i32 %b12.signed, i32 %b12.nibble.or.level
+%code12.state = call float @recipe.state.from.s32(i32 %code12)
+%acc0.4 = call float @recipe.state.madd(float %acc0.3, float %code12.state, float %x12)
+%xsum0.4 = call float @recipe.state.add(float %xsum0.3, float %x12)
+%b13.shifted = lshr i32 %b13.raw, %nibble.shift
+%b13.nibble = and i32 %b13.shifted, 15
+%b13.nibble.wide = zext i32 %b13.nibble to i64
+%b13.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b13.nibble.wide
+%b13.level.byte = load i8, ptr %b13.level.ptr, align 1
+%b13.level = sext i8 %b13.level.byte to i32
+%b13.byte = trunc i32 %b13.raw to i8
+%b13.signed = sext i8 %b13.byte to i32
+%b13.q40 = sub i32 %b13.nibble, 8
+%b13.four = select i1 %is.q40, i32 %b13.q40, i32 %b13.nibble
+%b13.nibble.or.level = select i1 %is.iq4, i32 %b13.level, i32 %b13.four
+%code13 = select i1 %is.q80, i32 %b13.signed, i32 %b13.nibble.or.level
+%code13.state = call float @recipe.state.from.s32(i32 %code13)
+%acc1.4 = call float @recipe.state.madd(float %acc1.3, float %code13.state, float %x13)
+%xsum1.4 = call float @recipe.state.add(float %xsum1.3, float %x13)
+%b14.shifted = lshr i32 %b14.raw, %nibble.shift
+%b14.nibble = and i32 %b14.shifted, 15
+%b14.nibble.wide = zext i32 %b14.nibble to i64
+%b14.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b14.nibble.wide
+%b14.level.byte = load i8, ptr %b14.level.ptr, align 1
+%b14.level = sext i8 %b14.level.byte to i32
+%b14.byte = trunc i32 %b14.raw to i8
+%b14.signed = sext i8 %b14.byte to i32
+%b14.q40 = sub i32 %b14.nibble, 8
+%b14.four = select i1 %is.q40, i32 %b14.q40, i32 %b14.nibble
+%b14.nibble.or.level = select i1 %is.iq4, i32 %b14.level, i32 %b14.four
+%code14 = select i1 %is.q80, i32 %b14.signed, i32 %b14.nibble.or.level
+%code14.state = call float @recipe.state.from.s32(i32 %code14)
+%acc2.4 = call float @recipe.state.madd(float %acc2.3, float %code14.state, float %x14)
+%xsum2.4 = call float @recipe.state.add(float %xsum2.3, float %x14)
+%b15.shifted = lshr i32 %b15.raw, %nibble.shift
+%b15.nibble = and i32 %b15.shifted, 15
+%b15.nibble.wide = zext i32 %b15.nibble to i64
+%b15.level.ptr = getelementptr inbounds [16 x i8], ptr @recipe_block32_iq4_levels, i64 0, i64 %b15.nibble.wide
+%b15.level.byte = load i8, ptr %b15.level.ptr, align 1
+%b15.level = sext i8 %b15.level.byte to i32
+%b15.byte = trunc i32 %b15.raw to i8
+%b15.signed = sext i8 %b15.byte to i32
+%b15.q40 = sub i32 %b15.nibble, 8
+%b15.four = select i1 %is.q40, i32 %b15.q40, i32 %b15.nibble
+%b15.nibble.or.level = select i1 %is.iq4, i32 %b15.level, i32 %b15.four
+%code15 = select i1 %is.q80, i32 %b15.signed, i32 %b15.nibble.or.level
+%code15.state = call float @recipe.state.from.s32(i32 %code15)
+%acc3.4 = call float @recipe.state.madd(float %acc3.3, float %code15.state, float %x15)
+%xsum3.4 = call float @recipe.state.add(float %xsum3.3, float %x15)
+%acc01 = call float @recipe.state.add(float %acc0.4, float %acc1.4)
+%acc23 = call float @recipe.state.add(float %acc2.4, float %acc3.4)
+%acc16 = call float @recipe.state.add(float %acc01, float %acc23)
+%xsum01 = call float @recipe.state.add(float %xsum0.4, float %xsum1.4)
+%xsum23 = call float @recipe.state.add(float %xsum2.4, float %xsum3.4)
+%xsum16 = call float @recipe.state.add(float %xsum01, float %xsum23)
+%dot.scaled = call float @recipe.state.mul(float %d, float %acc16)
+%minimum.scaled = call float @recipe.state.mul(float %m, float %xsum16)
+%result = call float @recipe.state.add(float %dot.scaled, float %minimum.scaled)
+ret float %result
+}
+
+declare void @llvm.trap() @contraction_tile_f32 = external addrspace(3) global [0 x float], align 16
+define internal float @contraction_input(
+ptr addrspace(1) %input, i64 %row.base, i32 %position, i32 %term, i32 %span, i32 %length, i1 %conv ) #1 { entry:
+%channel = udiv i32 %term, %span %window = urem i32 %term, %span
+%offset = select i1 %conv, i32 %window, i32 0 %channel.wide = zext i32 %channel to i64 %length.wide = zext i32 %length to i64 %position.wide = zext i32 %position to i64 %offset.wide = zext i32 %offset to i64
+%channel.base = mul i64 %channel.wide, %length.wide
+%local.0 = add i64 %channel.base, %position.wide %local = add i64 %local.0, %offset.wide
+%index = add i64 %row.base, %local %ptr = getelementptr inbounds float, ptr addrspace(1) %input, i64 %index
+%value = load float, ptr addrspace(1) %ptr, align 4 ret float %value }
+
+; The backward passes read the delta in the arithmetic type: nothing on the adjoint
+; side is ever rounded to the model type. The relu gate still reads the model output.
+
+
+
+; The staged B tile is addressed as k-major rows of %tile.n terms. One layout is
+; the whole contract: every producer and consumer of the tile routes through this
+; function so a vector-loaded K fragment can never assume contiguous slots.
+define internal i32 @contraction_vector_a_index(i32 %k, i32 %m, i32 %tile.m, i32 %tile.k) #1 {
+entry:
+%row = mul i32 %k, %tile.m
+%index = add i32 %row, %m
+ret i32 %index
+}
+
+define internal i32 @contraction_vector_b_index(i32 %k, i32 %n, i32 %tile.n, i32 %tile.k) #1 {
+entry:
+%row = mul i32 %k, %tile.n
+%index = add i32 %row, %n
+ret i32 %index
+}
+
+
+define internal void @contraction_zero_edges(i32 %m.count, i32 %n.count, i32 %k.count, i32 %lid, i32 %block, i32 %tile.m, i32 %tile.n, i32 %tile.k) #1 {
+entry:
+%a.missing = sub i32 %tile.m, %m.count
+%b.missing = sub i32 %tile.n, %n.count
+%k.missing = sub i32 %tile.k, %k.count
+%a.count = mul i32 %a.missing, %k.count
+%b.count = mul i32 %b.missing, %k.count
+%output.count = add i32 %a.count, %b.count
+%a.k.count = mul i32 %k.missing, %m.count
+%a.k.limit = add i32 %output.count, %a.k.count
+%b.k.count = mul i32 %k.missing, %n.count
+%count = add i32 %a.k.limit, %b.k.count
+br label %loop
+loop:
+%p = phi i32 [ %lid, %entry ], [ %next, %store ]
+%more = icmp ult i32 %p, %count
+br i1 %more, label %classify, label %exit
+classify:
+%a = icmp ult i32 %p, %a.count
+br i1 %a, label %a.step, label %classify.b
+classify.b:
+%b = icmp ult i32 %p, %output.count
+br i1 %b, label %b.step, label %classify.a.k
+classify.a.k:
+%is.a.k = icmp ult i32 %p, %a.k.limit
+br i1 %is.a.k, label %a.k.step, label %b.k.step
+a.step:
+%a.k = udiv i32 %p, %a.missing
+%a.local = urem i32 %p, %a.missing
+%a.m = add i32 %m.count, %a.local
+%a.index = call i32 @contraction_vector_a_index(i32 %a.k, i32 %a.m, i32 %tile.m, i32 %tile.k)
+br label %store
+b.step:
+%b.p = sub i32 %p, %a.count
+%b.k = udiv i32 %b.p, %b.missing
+%b.local = urem i32 %b.p, %b.missing
+%b.n = add i32 %n.count, %b.local
+%b.base = mul i32 %tile.m, %tile.k
+%b.local.index = call i32 @contraction_vector_b_index(i32 %b.k, i32 %b.n, i32 %tile.n, i32 %tile.k)
+%b.index = add i32 %b.base, %b.local.index
+br label %store
+a.k.step:
+%a.k.p = sub i32 %p, %output.count
+%a.k.local = udiv i32 %a.k.p, %m.count
+%a.k.value = add i32 %k.count, %a.k.local
+%a.k.m = urem i32 %a.k.p, %m.count
+%a.k.index = call i32 @contraction_vector_a_index(i32 %a.k.value, i32 %a.k.m, i32 %tile.m, i32 %tile.k)
+br label %store
+b.k.step:
+%b.k.p = sub i32 %p, %a.k.limit
+%b.k.local = udiv i32 %b.k.p, %n.count
+%b.k.value = add i32 %k.count, %b.k.local
+%b.k.n = urem i32 %b.k.p, %n.count
+%b.k.base = mul i32 %tile.m, %tile.k
+%b.k.local.index = call i32 @contraction_vector_b_index(i32 %b.k.value, i32 %b.k.n, i32 %tile.n, i32 %tile.k)
+%b.k.index = add i32 %b.k.base, %b.k.local.index
+br label %store
+store:
+%index = phi i32 [ %a.index, %a.step ], [ %b.index, %b.step ], [ %a.k.index, %a.k.step ], [ %b.k.index, %b.k.step ]
+%ptr = getelementptr [0 x float], ptr addrspace(3) @contraction_tile_f32, i32 0, i32 %index
+store float 0.0, ptr addrspace(3) %ptr, align 4
+%next = add i32 %p, %block
+br label %loop
+exit:
+ret void
+}
+
+
+define internal <2 x float> @contraction_a_fragment(i32 %k, i32 %output.m.base, i32 %tile.m, i32 %tile.k) #1 {
+entry:
+%index = call i32 @contraction_vector_a_index(i32 %k, i32 %output.m.base, i32 %tile.m, i32 %tile.k)
+%ptr = getelementptr [0 x float], ptr addrspace(3) @contraction_tile_f32, i32 0, i32 %index
+%fragment = load <2 x float>, ptr addrspace(3) %ptr, align 4
+ret <2 x float> %fragment
+}
+define internal <2 x float> @contraction_b_fragment(i32 %k, i32 %output.n.base, i32 %tile.m, i32 %tile.n, i32 %tile.k) #1 {
+entry:
+%base = mul i32 %tile.m, %tile.k
+%local = call i32 @contraction_vector_b_index(i32 %k, i32 %output.n.base, i32 %tile.n, i32 %tile.k)
+%index = add i32 %base, %local
+%ptr = getelementptr [0 x float], ptr addrspace(3) @contraction_tile_f32, i32 0, i32 %index
+%fragment = load <2 x float>, ptr addrspace(3) %ptr, align 4
+ret <2 x float> %fragment
+}
+define internal void @contraction_stage_a_fragment(<16 x float> %fragment, i32 %k, i32 %m, i32 %tile.m, i32 %tile.k) #1 {
+entry:
+br label %loop
+loop:
+%element = phi i32 [ 0, %entry ], [ %next, %step ]
+%more = icmp ult i32 %element, 16
+br i1 %more, label %step, label %exit
+step:
+%local.k = add i32 %k, %element
+%index = call i32 @contraction_vector_a_index(i32 %local.k, i32 %m, i32 %tile.m, i32 %tile.k)
+%value = extractelement <16 x float> %fragment, i32 %element
+%target = getelementptr [0 x float], ptr addrspace(3) @contraction_tile_f32, i32 0, i32 %index
+store float %value, ptr addrspace(3) %target, align 4
+%next = add i32 %element, 1
+br label %loop
+exit:
+ret void
+}
+
+; Stage a fragment of consecutive K for one channel. The B tile is k-major, so
+; consecutive K lands one %tile.n row apart and the elements are placed through
+; @contraction_b_index rather than stored as one contiguous vector.
+define internal void @contraction_stage_b_terms(<16 x float> %fragment, i32 %k, i32 %n, i32 %tile.m, i32 %tile.n, i32 %tile.k) #1 {
+entry:
+%base = mul i32 %tile.m, %tile.k
+br label %loop
+loop:
+%element = phi i32 [ 0, %entry ], [ %next, %step ]
+%more = icmp ult i32 %element, 16
+br i1 %more, label %step, label %exit
+step:
+%local.k = add i32 %k, %element
+%local = call i32 @contraction_vector_b_index(i32 %local.k, i32 %n, i32 %tile.n, i32 %tile.k)
+%index = add i32 %base, %local
+%value = extractelement <16 x float> %fragment, i32 %element
+%target = getelementptr [0 x float], ptr addrspace(3) @contraction_tile_f32, i32 0, i32 %index
+store float %value, ptr addrspace(3) %target, align 4
+%next = add i32 %element, 1
+br label %loop
+exit:
+ret void
+}
+
+
+
+; Backward tiles hold the adjoint operand in float. The gradient pass keeps
+; A (the input) in the model type at its usual index and puts B (the delta) in a
+; state region that starts after the model A region; the previous pass puts A (the
+; delta) in a state region at the tile's start and B (the weights) in the model
+; type after it. Each base is whole elements of its region's own type, and the
+; backward passes always take the vector layout.
+
+
+
+
+
+
+
+
+
+define internal i32 @contraction_output_lanes(i32 %m.lanes, i32 %n.lanes, i32 %block) #1 {
+entry:
+%lanes = mul i32 %m.lanes, %n.lanes
+ret i32 %lanes
+}
+define internal i32 @contraction_vector_output_m(i32 %lid, i32 %register, i32 %m.lanes) #1 {
+entry:
+%lane = urem i32 %lid, %m.lanes
+%base = mul i32 %lane, 2
+%local = urem i32 %register, 2
+%m = add i32 %base, %local
+ret i32 %m
+}
+define internal i32 @contraction_vector_output_n(i32 %lid, i32 %register, i32 %m.lanes) #1 {
+entry:
+%lane = udiv i32 %lid, %m.lanes
+%base = mul i32 %lane, 2
+%local = udiv i32 %register, 2
+%n = add i32 %base, %local
+ret i32 %n
+}
+
+
+define internal i1 @contraction_vector_store_lane(i1 %store, i32 %lid) #1 {
+entry:
+ret i1 %store
+}
+
+define internal i1 @contraction_output_register_valid(i32 %register) #1 {
+entry:
+ret i1 true
+}
+; The K walk is cut into fixed chunks of 64 elements. Each chunk
+; is summed in ascending order into a private partial and the partials are
+; folded into the running sums in ascending chunk order, so the partial values
+; and the final parenthesisation follow the K extent and one program constant
+; and nothing else. A job whose output fills the workgroup has a single k lane
+; that owns every chunk: it folds each finished chunk locally, its accumulator
+; indices are compile-time constants, and no barrier or local memory is
+; involved. A one-chunk job also stays local because only its first k lane owns
+; work. A job with spare lanes and several chunks gives each k lane a stride of chunks and
+; exchanges the partials through the staged-tile region of local memory once
+; every lane has consumed the staged operands; one owner lane then folds them.
+; The k lane count is uniform across the workgroup, so the two paths never
+; split a barrier, and both walk the same chunks in the same order, so the
+; bytes agree between them and between backends.
+define internal void @contraction_vector_accumulate(
+ptr %sums, i1 %lane.active, i1 %lane.store, i32 %lid,
+i32 %lane.k, i32 %k.lanes, i32 %output.lane, i32 %output.lanes,
+i32 %output.m.base, i32 %output.n.base, i32 %m.count, i32 %n.count,
+i32 %k.count, i32 %tile.m, i32 %tile.n, i32 %tile.k ) #1 {
+entry:
+%chunk.sums = alloca [4 x float], align 4
+%state.zero = call float @recipe.state.from.u1(i1 false)
+%chunks.adjusted = add i32 %k.count, 64
+%chunks.numerator = sub i32 %chunks.adjusted, 1
+%chunks = udiv i32 %chunks.numerator, 64
+%single.sum.slot = icmp eq i32 4, 4
+%publish.lane.width = mul i32 %output.lanes, 4
+%chunk.first = select i1 %lane.active, i32 %lane.k, i32 %chunks
+%local.lane = icmp eq i32 %k.lanes, 1
+%few.chunks = icmp ule i32 %chunks, 3
+%local = or i1 %local.lane, %few.chunks
+%local.owner = icmp eq i32 %lane.k, 0
+%local.owner.active = and i1 %lane.active, %local.owner
+br i1 %local, label %local.owner.check, label %shared.chunk.loop
+local.owner.check:
+br i1 %local.owner.active, label %local.k.begin, label %exit
+local.k.begin:
+%local.sums.initial = load <4 x float>, ptr %sums, align 4
+%local.a.initial = call <2 x float> @contraction_a_fragment(i32 0, i32 %output.m.base, i32 %tile.m, i32 %tile.k)
+%local.b.initial = call <2 x float> @contraction_b_fragment(i32 0, i32 %output.n.base, i32 %tile.m, i32 %tile.n, i32 %tile.k)
+br label %local.k.loop
+local.k.loop:
+%local.k = phi i32 [ 0, %local.k.begin ], [ %local.k.next, %local.product.done ]
+%local.sums = phi <4 x float> [ %local.sums.initial, %local.k.begin ], [ %local.sums.current, %local.product.done ]
+%local.a.fragment = phi <2 x float> [ %local.a.initial, %local.k.begin ], [ %local.a.next, %local.product.done ]
+%local.b.fragment = phi <2 x float> [ %local.b.initial, %local.k.begin ], [ %local.b.next, %local.product.done ]
+%local.k.next = add i32 %local.k, 1
+%local.k.more = icmp ult i32 %local.k.next, %k.count
+%local.k.prefetch = select i1 %local.k.more, i32 %local.k.next, i32 %local.k
+%local.a.next = call <2 x float> @contraction_a_fragment(i32 %local.k.prefetch, i32 %output.m.base, i32 %tile.m, i32 %tile.k)
+%local.b.next = call <2 x float> @contraction_b_fragment(i32 %local.k.prefetch, i32 %output.n.base, i32 %tile.m, i32 %tile.n, i32 %tile.k)
+%local.a.wide = call <2 x float> @contraction_widen_m(<2 x float> %local.a.fragment)
+br label %local.product.loop
+local.product.loop:
+%local.product = phi i32 [ 0, %local.k.loop ], [ %local.product.next, %local.product.step ]
+%local.sums.current = phi <4 x float> [ %local.sums, %local.k.loop ], [ %local.candidate, %local.product.step ]
+%local.product.more = icmp ult i32 %local.product, 4
+br i1 %local.product.more, label %local.product.step, label %local.product.done
+local.product.step:
+%local.a.index = urem i32 %local.product, 2
+%local.b.index = udiv i32 %local.product, 2
+%local.a = extractelement <2 x float> %local.a.wide, i32 %local.a.index
+%local.b = extractelement <2 x float> %local.b.fragment, i32 %local.b.index
+%local.b.wide = call float @recipe.decode(float %local.b)
+%local.sum = extractelement <4 x float> %local.sums.current, i32 %local.product
+%local.value = call float @recipe.state.madd(float %local.sum, float %local.a, float %local.b.wide)
+%local.candidate = insertelement <4 x float> %local.sums.current, float %local.value, i32 %local.product
+%local.product.next = add i32 %local.product, 1
+br label %local.product.loop, !llvm.loop !0
+local.product.done:
+br i1 %local.k.more, label %local.k.loop, label %local.store
+local.store:
+store <4 x float> %local.sums.current, ptr %sums, align 4
+br label %exit
+shared.chunk.loop:
+%chunk = phi i32 [ %chunk.first, %entry ], [ %chunk.next, %chunk.finish ]
+%slot = phi i32 [ 0, %entry ], [ %slot.next, %chunk.finish ]
+%sum.slot = select i1 %single.sum.slot, i32 0, i32 %slot
+%chunk.more = icmp ult i32 %chunk, %chunks
+br i1 %chunk.more, label %chunk.zero.loop, label %chunk.done
+chunk.zero.loop:
+%zero.r = phi i32 [ 0, %shared.chunk.loop ], [ %zero.next, %chunk.zero.step ]
+%zero.more = icmp ult i32 %zero.r, 4
+br i1 %zero.more, label %chunk.zero.step, label %k.begin
+chunk.zero.step:
+%zero.base = mul i32 %sum.slot, 4
+%zero.index = add i32 %zero.base, %zero.r
+%zero.ptr = getelementptr float, ptr %chunk.sums, i32 %zero.index
+store float %state.zero, ptr %zero.ptr, align 4
+%zero.next = add i32 %zero.r, 1
+br label %chunk.zero.loop
+k.begin:
+%k.first = mul i32 %chunk, 64
+%k.limit.raw = add i32 %k.first, 64
+%k.over = icmp ugt i32 %k.limit.raw, %k.count
+%k.limit = select i1 %k.over, i32 %k.count, i32 %k.limit.raw
+%slot.sum.base = mul i32 %sum.slot, 4
+%a.initial = call <2 x float> @contraction_a_fragment(i32 %k.first, i32 %output.m.base, i32 %tile.m, i32 %tile.k)
+%b.initial = call <2 x float> @contraction_b_fragment(i32 %k.first, i32 %output.n.base, i32 %tile.m, i32 %tile.n, i32 %tile.k)
+br label %k.loop
+k.loop:
+%k = phi i32 [ %k.first, %k.begin ], [ %k.next, %register.done ]
+%a.fragment = phi <2 x float> [ %a.initial, %k.begin ], [ %a.next, %register.done ]
+%b.fragment = phi <2 x float> [ %b.initial, %k.begin ], [ %b.next, %register.done ]
+%k.next = add i32 %k, 1
+%k.more = icmp ult i32 %k.next, %k.limit
+%k.prefetch = select i1 %k.more, i32 %k.next, i32 %k
+%a.next = call <2 x float> @contraction_a_fragment(i32 %k.prefetch, i32 %output.m.base, i32 %tile.m, i32 %tile.k)
+%b.next = call <2 x float> @contraction_b_fragment(i32 %k.prefetch, i32 %output.n.base, i32 %tile.m, i32 %tile.n, i32 %tile.k)
+%a.wide = call <2 x float> @contraction_widen_m(<2 x float> %a.fragment)
+br label %register.loop
+register.loop:
+%register.n = phi i32 [ 0, %k.loop ], [ %register.n.next, %register.next ]
+%register.more = icmp ult i32 %register.n, 2
+br i1 %register.more, label %register.step, label %register.done
+register.step:
+%output.n.raw = add i32 %output.n.base, %register.n
+%output.n.valid = icmp ult i32 %output.n.raw, %n.count
+%b = extractelement <2 x float> %b.fragment, i32 %register.n
+%b.wide = call float @recipe.decode(float %b)
+%b.seed = insertelement <2 x float> poison, float %b.wide, i32 0
+%b.vector = shufflevector <2 x float> %b.seed, <2 x float> poison, <2 x i32> zeroinitializer
+%register.base = mul i32 %register.n, 2
+%sum.index = add i32 %slot.sum.base, %register.base
+%sum.ptr = getelementptr float, ptr %chunk.sums, i32 %sum.index
+%sum = load <2 x float>, ptr %sum.ptr, align 4
+%candidate = call <2 x float> @recipe.state.madd.vector(<2 x float> %sum, <2 x float> %a.wide, <2 x float> %b.vector)
+store <2 x float> %candidate, ptr %sum.ptr, align 4
+br label %register.next
+register.next:
+%register.n.next = add i32 %register.n, 1
+br label %register.loop
+register.done:
+br i1 %k.more, label %k.loop, label %chunk.finish
+chunk.finish:
+%chunk.next = add i32 %chunk, %k.lanes
+%slot.next = add i32 %slot, 1
+br label %shared.chunk.loop
+chunk.done:
+call void @llvm.nvvm.barrier0()
+br label %publish.loop
+publish.loop:
+%publish.chunk = phi i32 [ %chunk.first, %chunk.done ], [ %publish.chunk.next, %publish.finish ]
+%publish.slot = phi i32 [ 0, %chunk.done ], [ %publish.slot.next, %publish.finish ]
+%publish.sum.slot = select i1 %single.sum.slot, i32 0, i32 %publish.slot
+%publish.more = icmp ult i32 %publish.chunk, %chunks
+br i1 %publish.more, label %publish.sum.loop, label %publish.done
+publish.sum.loop:
+%publish.r = phi i32 [ 0, %publish.loop ], [ %publish.r.next, %publish.sum.step ]
+%publish.r.more = icmp ult i32 %publish.r, 4
+br i1 %publish.r.more, label %publish.sum.step, label %publish.finish
+publish.sum.step:
+%publish.source.base = mul i32 %publish.sum.slot, 4
+%publish.source.index = add i32 %publish.source.base, %publish.r
+%publish.source = getelementptr float, ptr %chunk.sums, i32 %publish.source.index
+%publish.value = load float, ptr %publish.source, align 4
+%publish.row = mul i32 %publish.chunk, %output.lanes
+%publish.column = add i32 %publish.row, %output.lane
+%publish.target.base = mul i32 %publish.column, 4
+%publish.target.index = add i32 %publish.target.base, %publish.r
+%publish.target = getelementptr float, ptr addrspace(3) @contraction_tile_f32, i32 %publish.target.index
+store float %publish.value, ptr addrspace(3) %publish.target, align 4
+%publish.r.next = add i32 %publish.r, 1
+br label %publish.sum.loop
+publish.finish:
+%publish.chunk.next = add i32 %publish.chunk, %k.lanes
+%publish.slot.next = add i32 %publish.slot, 1
+br label %publish.loop
+publish.done:
+call void @llvm.nvvm.barrier0()
+%owner = icmp eq i32 %lane.k, 0
+%fold.active = and i1 %lane.active, %owner
+br i1 %fold.active, label %fold.loop, label %exit
+fold.loop:
+%fold.chunk = phi i32 [ 0, %publish.done ], [ %fold.chunk.next, %fold.finish ]
+%fold.more = icmp ult i32 %fold.chunk, %chunks
+br i1 %fold.more, label %fold.sum.loop, label %exit
+fold.sum.loop:
+%fold.r = phi i32 [ 0, %fold.loop ], [ %fold.r.next, %fold.sum.step ]
+%fold.r.more = icmp ult i32 %fold.r, 4
+br i1 %fold.r.more, label %fold.sum.step, label %fold.finish
+fold.sum.step:
+%fold.row = mul i32 %fold.chunk, %output.lanes
+%fold.column = add i32 %fold.row, %output.lane
+%fold.source.base = mul i32 %fold.column, 4
+%fold.source.index = add i32 %fold.source.base, %fold.r
+%fold.source = getelementptr float, ptr addrspace(3) @contraction_tile_f32, i32 %fold.source.index
+%fold.value = load float, ptr addrspace(3) %fold.source, align 4
+%fold.target = getelementptr float, ptr %sums, i32 %fold.r
+%fold.current = load float, ptr %fold.target, align 4
+%fold.next = call float @recipe.state.add(float %fold.current, float %fold.value)
+store float %fold.next, ptr %fold.target, align 4
+%fold.r.next = add i32 %fold.r, 1
+br label %fold.sum.loop
+fold.finish:
+%fold.chunk.next = add i32 %fold.chunk, 1
+br label %fold.loop
+exit:
+ret void
+}
+
+
+; Bias gradients consume the same staged delta tile as the weight product.
+; Each lane carries one sum for every output channel in its workgroup stride.
+
+
+; Widen a staged A fragment to the arithmetic type once per K step, so the inner
+; register loop never converts.
+define internal <2 x float> @contraction_widen_m(<2 x float> %source) #1 {
+entry:
+br label %loop
+loop:
+%p = phi i32 [ 0, %entry ], [ %p.next, %step ]
+%result = phi <2 x float> [ poison, %entry ], [ %next, %step ]
+%more = icmp ult i32 %p, 2
+br i1 %more, label %step, label %done
+step:
+%value = extractelement <2 x float> %source, i32 %p
+%wide = call float @recipe.decode(float %value)
+%next = insertelement <2 x float> %result, float %wide, i32 %p
+%p.next = add i32 %p, 1
+br label %loop
+done:
+ret <2 x float> %result
+}
+
+
+declare <8 x float> @recipe.wmma(<16 x float>, <16 x float>, <8 x float>)
+; Matrix arithmetic consumes the operands staged by the common contraction
+; composer, writes one state-width partial tile beside them, then maps that tile
+; back into the composer's register ownership. Scheduling, tails, K tiling, and
+; the epilogue therefore remain identical to the vector method.
+
+; The model compiler replaces this with one arm per packed node.
+
+; The dot of one run of consecutive stored weights of a node (a whole block,
+; or 32 values of smaller blocks), from %index on, with as many staged
+; activations %stride apart: the node's format decodes each value where it lies.
+
+
+; One weight of a node-relative span: a dense node loads it, a packed node decodes it.
+
+; Single-position GEMV. Decode appends one position at a time, so one output
+; row can be assigned to each lane without staging a full input vector or
+; synchronizing every K tile. The wrapper below selects this only for the
+; exact one-position, non-activation forward case.
+define internal void @contraction_forward_gemv_body(
+ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
+i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
+%lid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+%group = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+%block = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+%groups = udiv i32 %threads, %block
+%state.zero = call float @recipe.state.from.u1(i1 false)
+%terms = add i32 %in.channels, 0
+%terms.wide = zext i32 %terms to i64
+%weight.base.wide = add i64 %weight.base, 0
+%position = zext i32 %out.begin to i64
+%tiles.adjusted = add i32 %out.channels, %block
+%tiles.numerator = sub i32 %tiles.adjusted, 1
+%tiles = udiv i32 %tiles.numerator, %block
+br label %job.loop
+job.loop:
+%job = phi i32 [ %group, %entry ], [ %job.next, %job.done ]
+%job.more = icmp ult i32 %job, %tiles
+br i1 %job.more, label %job.step, label %exit
+job.step:
+%n.base = mul i32 %job, %block
+%n.remaining = sub i32 %out.channels, %n.base
+%n.partial = icmp ult i32 %n.remaining, %block
+%n.count = select i1 %n.partial, i32 %n.remaining, i32 %block
+%lane.active = icmp ult i32 %lid, %n.count
+%channel = add i32 %n.base, %lid
+%channel.wide = zext i32 %channel to i64
+br i1 %lane.active, label %sum.loop, label %job.done
+sum.loop:
+%k = phi i32 [ 0, %job.step ], [ %k.next, %weight.ready ]
+%sum = phi float [ %state.zero, %job.step ], [ %sum.next, %weight.ready ]
+%k.more = icmp ult i32 %k, %terms
+br i1 %k.more, label %sum.step, label %sum.done
+sum.step:
+%k.wide = zext i32 %k to i64
+%weight.local = mul i64 %channel.wide, %terms.wide
+%weight.local.index = add i64 %weight.local, %k.wide
+%weight.decode.index = add i64 %weight.base.wide, %weight.local.index
+%weight.packed = icmp ne i32 %decode, 0
+br i1 %weight.packed, label %weight.packed.load, label %weight.dense.load
+weight.dense.load:
+%weight.ptr = getelementptr inbounds float, ptr addrspace(1) %weights, i64 %weight.local.index
+%weight.dense.model = load float, ptr addrspace(1) %weight.ptr, align 4
+br label %weight.ready
+weight.packed.load:
+%weight.packed.model = call float @recipe.model.decode(ptr addrspace(1) %weights, i64 %weight.decode.index, i32 %decode)
+br label %weight.ready
+weight.ready:
+%weight.model = phi float [ %weight.dense.model, %weight.dense.load ], [ %weight.packed.model, %weight.packed.load ]
+%input.channel = zext i32 %k to i64
+%input.length.wide = zext i32 %in.length to i64
+%input.offset = mul i64 %input.channel, %input.length.wide
+%input.index = add i64 %input.offset, %position
+%input.ptr = getelementptr inbounds float, ptr addrspace(1) %input, i64 %input.index
+%input.model = load float, ptr addrspace(1) %input.ptr, align 4
+%weight.wide = call float @recipe.decode(float %weight.model)
+%input.wide = call float @recipe.decode(float %input.model)
+%product = call float @recipe.state.mul(float %weight.wide, float %input.wide)
+%sum.next = call float @recipe.state.add(float %sum, float %product)
+%k.next = add i32 %k, 1
+br label %sum.loop
+sum.done:
+%bias.base = mul i32 %out.channels, %terms
+%bias.index = add i32 %bias.base, %channel
+%bias.wide.index = zext i32 %bias.index to i64
+br i1 %has.bias, label %bias.load, label %bias.zero
+bias.load:
+%bias.decode.index = add i64 %weight.base.wide, %bias.wide.index
+%bias.packed = icmp ne i32 %decode, 0
+br i1 %bias.packed, label %bias.packed.load, label %bias.dense.load
+bias.dense.load:
+%bias.ptr = getelementptr inbounds float, ptr addrspace(1) %weights, i64 %bias.wide.index
+%bias.dense.model = load float, ptr addrspace(1) %bias.ptr, align 4
+br label %bias.ready
+bias.packed.load:
+%bias.packed.model = call float @recipe.model.decode(ptr addrspace(1) %weights, i64 %bias.decode.index, i32 %decode)
+br label %bias.ready
+bias.zero:
+%bias.zero.model = call float @recipe.encode(float %state.zero)
+br label %bias.ready
+bias.ready:
+%bias.model = phi float [ %bias.dense.model, %bias.dense.load ], [ %bias.packed.model, %bias.packed.load ], [ %bias.zero.model, %bias.zero ]
+%bias.wide = call float @recipe.decode(float %bias.model)
+%sum.bias = call float @recipe.state.add(float %sum, float %bias.wide)
+%sum.value = select i1 %has.bias, float %sum.bias, float %sum
+%result.model = call float @recipe.encode(float %sum.value)
+%result.positive = call i1 @recipe.ogt(float %result.model, float 0.0)
+%result.activated = select i1 %result.positive, float %result.model, float 0.0
+%result = select i1 %relu, float %result.activated, float %result.model
+%output.channel = zext i32 %channel to i64
+%out.length.wide = zext i32 %out.length to i64
+%output.channel.base = mul i64 %output.channel, %out.length.wide
+%output.index = add i64 %output.channel.base, %position
+%output.ptr = getelementptr inbounds float, ptr addrspace(1) %output, i64 %output.index
+store float %result, ptr addrspace(1) %output.ptr, align 4
+br label %job.done
+job.done:
+%job.next = add i32 %job, %groups
+br label %job.loop
+exit:
+ret void
+}
+; One output row per wave. The two waves in the normal gfx11 workgroup each
+; walk adjacent K elements, then use the wave fadd reduction without LDS.
+define internal void @contraction_forward_gemv_wave_body(
+ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
+i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
+%lid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+%group = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+%block = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+%groups = udiv i32 %threads, %block
+%width = call i32 @recipe.wavefront.width()
+%waves = udiv i32 %block, %width
+%wave = udiv i32 %lid, %width
+%lane = urem i32 %lid, %width
+%state.zero = call float @recipe.state.from.u1(i1 false)
+%terms = add i32 %in.channels, 0
+%terms.wide = zext i32 %terms to i64
+%in.length.wide = zext i32 %in.length to i64
+%out.end = add i32 %out.begin, %out.span
+%weight.base.wide = add i64 %weight.base, 0
+%jobs.adjusted = add i32 %out.channels, %waves
+%jobs.numerator = sub i32 %jobs.adjusted, 1
+%jobs = udiv i32 %jobs.numerator, %waves
+; A stored weight of one or two planes of 256-value blocks, rows of the
+; second after the first: a row's format and byte base follow its plane.
+%plane.rows = call i32 @recipe.model.plane.rows(i32 %decode)
+%plane.base = call i64 @recipe.model.plane.base(i32 %decode)
+%plane.kind.0 = call i32 @recipe.model.plane.kind(i32 %decode, i32 0)
+%plane.kind.1 = call i32 @recipe.model.plane.kind(i32 %decode, i32 1)
+%plane.0.q4 = icmp eq i32 %plane.kind.0, 1
+%plane.1.q4 = icmp eq i32 %plane.kind.1, 1
+%plane.0.q6 = icmp eq i32 %plane.kind.0, 2
+%plane.1.q6 = icmp eq i32 %plane.kind.1, 2
+%q4.selector = or i1 %plane.0.q4, %plane.1.q4
+%int8.backend = call i1 @recipe.int8.dots()
+%int8.declared = call i1 @recipe.model.int.activations(i32 %decode)
+%int.width = call i32 @recipe.model.int.width(i32 %decode)
+%int16 = icmp eq i32 %int.width, 16
+%int32 = icmp eq i32 %int.width, 32
+%int.available = or i1 %int8.backend, %int16
+%int8.dots = and i1 %int.available, %int8.declared
+%q4.remainder = urem i32 %terms, 256
+%q4.aligned = icmp eq i32 %q4.remainder, 0
+%q4.available = and i1 %q4.selector, %q4.aligned
+%q6.selector = or i1 %plane.0.q6, %plane.1.q6
+%q6.available = and i1 %q6.selector, %q4.aligned
+%b32.kind = call i32 @recipe.model.block32(i32 %decode)
+%b32.stride = call i64 @recipe.model.block32.stride(i32 %decode)
+%b32.selector = icmp ne i32 %b32.kind, 0
+%b32.remainder = urem i32 %terms, 32
+%b32.aligned = icmp eq i32 %b32.remainder, 0
+%b32.available = and i1 %b32.selector, %b32.aligned
+%q8.k = or i1 %q4.available, %q6.available
+%block.available = or i1 %q8.k, %b32.available
+; An int(n) sum on a backend with int8 dots rounds its activations to int8
+; codes for the dot4 helpers, as the block declared; every other sum stages
+; its activation column as it is and dots the stored codes exactly.
+%exact = xor i1 %int8.dots, true
+%q8.available = and i1 %block.available, %int8.dots
+%stage.available = and i1 %block.available, %exact
+; The column is staged in chunks the tile can hold, whole 256-value blocks at
+; a time; a row's partial sums meet in its output between chunks.
+%tile.bytes = call i32 @recipe.tile.bytes()
+%tile.capacity = udiv i32 %tile.bytes, 4
+%tile.blocks = udiv i32 %tile.capacity, 256
+%tile.chunk = mul i32 %tile.blocks, 256
+%chunk.span = select i1 %stage.available, i32 %tile.chunk, i32 %terms
+%stage.tile = getelementptr [0 x float], ptr addrspace(3) @contraction_tile_f32, i32 0, i32 0
+%q8.shared = getelementptr i8, ptr addrspace(3) @contraction_tile_f32, i64 0
+%q8.blocks = udiv i32 %terms, 32
+; One int8 activation record per 32 inputs: the step's scale in the state,
+; then the 32 codes.
+%int.code.bytes = select i1 %int16, i64 2, i64 1
+%int.block.bytes = mul i64 32, %int.code.bytes
+%q8.record = add i64 %int.block.bytes, 4
+%q8.block.record = mul i64 %q8.record, 8
+; The inputs that share one step, in 32-value records: the block's int(n)
+; step, 32 as the weight blocks or what it declared (256 is llama.cpp's Q8_K).
+%q8.step = call i32 @recipe.model.int.step(i32 %decode)
+%q8.span = udiv i32 %q8.step, 32
+%q8.groups.adjusted = add i32 %q8.blocks, %q8.span
+%q8.groups.numerator = sub i32 %q8.groups.adjusted, 1
+%q8.groups = udiv i32 %q8.groups.numerator, %q8.span
+%q8.width.half = udiv i32 %width, 2
+%q8.zero = call float @recipe.state.from.u1(i1 false)
+%q8.one = call float @recipe.state.from.u1(i1 true)
+%int.levels = select i1 %int16, i32 32767, i32 127
+%int.minimum = select i1 %int16, i32 -32768, i32 -128
+%q8.levels = call float @recipe.state.from.u32(i32 %int.levels)
+br label %position.loop
+position.loop:
+%position.index = phi i32 [ %out.begin, %entry ], [ %position.next, %position.done ]
+%position.more = icmp ult i32 %position.index, %out.end
+br i1 %position.more, label %position.step, label %exit
+position.step:
+%position = zext i32 %position.index to i64
+br label %chunk.loop
+chunk.loop:
+%chunk.base = phi i32 [ 0, %position.step ], [ %chunk.next, %chunk.done ]
+%chunk.remaining = sub i32 %terms, %chunk.base
+%chunk.over = icmp ugt i32 %chunk.remaining, %chunk.span
+%chunk.terms = select i1 %chunk.over, i32 %chunk.span, i32 %chunk.remaining
+%chunk.end = add i32 %chunk.base, %chunk.terms
+%chunk.first = icmp eq i32 %chunk.base, 0
+%chunk.last = icmp eq i32 %chunk.end, %terms
+%chunk.pitch = udiv i32 %chunk.terms, 4
+%chunk.base.wide = zext i32 %chunk.base to i64
+%chunk.k.blocks = udiv i32 %chunk.base, 256
+%chunk.b32.blocks = udiv i32 %chunk.base, 32
+br i1 %q8.available, label %q8.entry, label %stage.check
+stage.check:
+br i1 %stage.available, label %stage.entry, label %job.loop
+; The activation column of this position, staged once per workgroup in the
+; model type, quad-interleaved so a lane reads each quad of its slice as one
+; vector and adjacent lanes read adjacent vectors.
+stage.entry:
+br label %stage.loop
+stage.loop:
+%stage.c = phi i32 [ %lid, %stage.entry ], [ %stage.c.next, %stage.step ]
+%stage.more = icmp ult i32 %stage.c, %chunk.terms
+br i1 %stage.more, label %stage.step, label %stage.done
+stage.step:
+%stage.c.local = zext i32 %stage.c to i64
+%stage.c.wide = add i64 %stage.c.local, %chunk.base.wide
+%stage.index = mul i64 %stage.c.wide, %in.length.wide
+%stage.at = add i64 %stage.index, %position
+%stage.ptr = getelementptr inbounds float, ptr addrspace(1) %input, i64 %stage.at
+%stage.value = load float, ptr addrspace(1) %stage.ptr, align 4
+%stage.within = and i32 %stage.c, 15
+%stage.quad = lshr i32 %stage.within, 2
+%stage.lane = and i32 %stage.c, 3
+%stage.column = lshr i32 %stage.c, 4
+%stage.column.quad = mul i32 %stage.column, 4
+%stage.row.base = mul i32 %stage.quad, %chunk.pitch
+%stage.at.column = add i32 %stage.row.base, %stage.column.quad
+%stage.at.slot = add i32 %stage.at.column, %stage.lane
+%stage.slot = getelementptr [0 x float], ptr addrspace(3) @contraction_tile_f32, i32 0, i32 %stage.at.slot
+store float %stage.value, ptr addrspace(3) %stage.slot, align 4
+%stage.c.next = add i32 %stage.c, %block
+br label %stage.loop
+stage.done:
+call void @llvm.nvvm.barrier0()
+br label %job.loop
+; Quantize each 32-value activation block with one stored step.
+q8.entry:
+br label %q8.group.loop
+q8.group.loop:
+%q8.group = phi i32 [ %wave, %q8.entry ], [ %q8.group.next, %q8.group.done ]
+%q8.group.more = icmp ult i32 %q8.group, %q8.groups
+br i1 %q8.group.more, label %q8.group.step, label %q8.done
+q8.group.step:
+%q8.group.first = mul i32 %q8.group, %q8.span
+%q8.group.stop.raw = add i32 %q8.group.first, %q8.span
+%q8.group.over = icmp ult i32 %q8.blocks, %q8.group.stop.raw
+%q8.group.stop = select i1 %q8.group.over, i32 %q8.blocks, i32 %q8.group.stop.raw
+br label %q8.extreme.loop
+q8.extreme.loop:
+%q8.extreme.block = phi i32 [ %q8.group.first, %q8.group.step ], [ %q8.extreme.block.next, %q8.extreme.lane.done ]
+%q8.extreme = phi float [ %q8.zero, %q8.group.step ], [ %q8.extreme.acc, %q8.extreme.lane.done ]
+%q8.extreme.more = icmp ult i32 %q8.extreme.block, %q8.group.stop
+br i1 %q8.extreme.more, label %q8.extreme.step, label %q8.extreme.done
+; Each lane walks the block's values at the wave width: one value per lane
+; in a wave of 32, every value on a width of one.
+q8.extreme.step:
+%q8.extreme.term.base = mul i32 %q8.extreme.block, 32
+br label %q8.extreme.lane.loop
+q8.extreme.lane.loop:
+%q8.extreme.v = phi i32 [ %lane, %q8.extreme.step ], [ %q8.extreme.v.next, %q8.extreme.lane.step ]
+%q8.extreme.acc = phi float [ %q8.extreme, %q8.extreme.step ], [ %q8.extreme.next, %q8.extreme.lane.step ]
+%q8.extreme.lane.more = icmp ult i32 %q8.extreme.v, 32
+br i1 %q8.extreme.lane.more, label %q8.extreme.lane.step, label %q8.extreme.lane.done
+q8.extreme.lane.step:
+%q8.extreme.term = add i32 %q8.extreme.term.base, %q8.extreme.v
+%q8.extreme.term.wide = zext i32 %q8.extreme.term to i64
+%q8.extreme.offset = mul i64 %q8.extreme.term.wide, %in.length.wide
+%q8.extreme.index = add i64 %q8.extreme.offset, %position
+%q8.extreme.ptr = getelementptr inbounds float, ptr addrspace(1) %input, i64 %q8.extreme.index
+%q8.extreme.model = load float, ptr addrspace(1) %q8.extreme.ptr, align 4
+%q8.extreme.value = call float @recipe.decode(float %q8.extreme.model)
+%q8.extreme.abs = call float @recipe.state.abs(float %q8.extreme.value)
+%q8.extreme.have = call float @recipe.state.abs(float %q8.extreme.acc)
+%q8.extreme.larger = call i1 @recipe.state.ogt(float %q8.extreme.abs, float %q8.extreme.have)
+%q8.extreme.next = select i1 %q8.extreme.larger, float %q8.extreme.value, float %q8.extreme.acc
+%q8.extreme.v.next = add i32 %q8.extreme.v, %width
+br label %q8.extreme.lane.loop
+q8.extreme.lane.done:
+%q8.extreme.block.next = add i32 %q8.extreme.block, 1
+br label %q8.extreme.loop
+q8.extreme.done:
+br label %q8.max.loop
+q8.max.loop:
+%q8.max.offset = phi i32 [ %q8.width.half, %q8.extreme.done ], [ %q8.max.offset.next, %q8.max.step ]
+%q8.max.value = phi float [ %q8.extreme, %q8.extreme.done ], [ %q8.max.next, %q8.max.step ]
+%q8.max.more = icmp ugt i32 %q8.max.offset, 0
+br i1 %q8.max.more, label %q8.max.step, label %q8.max.done
+q8.max.step:
+%q8.max.partner.lane = xor i32 %lane, %q8.max.offset
+%q8.max.partner.index = mul i32 %q8.max.partner.lane, 4
+%q8.max.partner = call float @recipe.wave.partner(float %q8.max.value, i32 %q8.max.partner.index)
+%q8.max.partner.abs = call float @recipe.state.abs(float %q8.max.partner)
+%q8.max.value.abs = call float @recipe.state.abs(float %q8.max.value)
+%q8.max.greater = call i1 @recipe.state.ogt(float %q8.max.partner.abs, float %q8.max.value.abs)
+%q8.max.equal = fcmp oeq float %q8.max.partner.abs, %q8.max.value.abs
+%q8.max.signed = call i1 @recipe.state.ogt(float %q8.max.partner, float %q8.max.value)
+%q8.max.tie = and i1 %q8.max.equal, %q8.max.signed
+%q8.max.choose = or i1 %q8.max.greater, %q8.max.tie
+%q8.max.next = select i1 %q8.max.choose, float %q8.max.partner, float %q8.max.value
+%q8.max.offset.next = udiv i32 %q8.max.offset, 2
+br label %q8.max.loop
+q8.max.done:
+%q8.max.abs = call float @recipe.state.abs(float %q8.max.value)
+%q8.nonzero = call i1 @recipe.state.ogt(float %q8.max.abs, float %q8.zero)
+%q8.max.safe = select i1 %q8.nonzero, float %q8.max.value, float %q8.one
+; Match signed scale and reciprocal before rounding codes.
+%q8.levels.negative = call float @recipe.state.neg(float %q8.levels)
+%q8.inverse.raw = call float @recipe.state.div(float %q8.levels.negative, float %q8.max.safe)
+%q8.d.raw = call float @recipe.state.div(float %q8.one, float %q8.inverse.raw)
+%q8.inverse = select i1 %q8.nonzero, float %q8.inverse.raw, float %q8.zero
+%q8.d = select i1 %q8.nonzero, float %q8.d.raw, float %q8.zero
+br label %q8.code.loop
+q8.code.loop:
+%q8.code.block = phi i32 [ %q8.group.first, %q8.max.done ], [ %q8.code.block.next, %q8.code.lane.done ]
+%q8.code.more = icmp ult i32 %q8.code.block, %q8.group.stop
+br i1 %q8.code.more, label %q8.code.step, label %q8.group.done
+q8.code.step:
+%q8.code.term.base = mul i32 %q8.code.block, 32
+%q8.code.block.wide = zext i32 %q8.code.block to i64
+%q8.code.block.offset = mul i64 %q8.code.block.wide, %q8.record
+%q8.code.block.ptr = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q8.code.block.offset
+%q8.code.owner = icmp eq i32 %lane, 0
+br i1 %q8.code.owner, label %q8.code.meta, label %q8.code.lane.loop
+q8.code.meta:
+store float %q8.d, ptr addrspace(3) %q8.code.block.ptr, align 4
+br label %q8.code.lane.loop
+q8.code.lane.loop:
+%q8.code.v = phi i32 [ %lane, %q8.code.step ], [ %lane, %q8.code.meta ], [ %q8.code.v.next, %q8.code.stored ]
+%q8.code.lane.more = icmp ult i32 %q8.code.v, 32
+br i1 %q8.code.lane.more, label %q8.code.lane.step, label %q8.code.lane.done
+q8.code.lane.step:
+%q8.code.term = add i32 %q8.code.term.base, %q8.code.v
+%q8.code.term.wide = zext i32 %q8.code.term to i64
+%q8.code.offset = mul i64 %q8.code.term.wide, %in.length.wide
+%q8.code.index = add i64 %q8.code.offset, %position
+%q8.code.ptr = getelementptr inbounds float, ptr addrspace(1) %input, i64 %q8.code.index
+%q8.code.model = load float, ptr addrspace(1) %q8.code.ptr, align 4
+%q8.code.value = call float @recipe.decode(float %q8.code.model)
+%q8.code.scaled = call float @recipe.state.mul(float %q8.code.value, float %q8.inverse)
+%q8.code.even = call float @recipe.state.roundeven(float %q8.code.scaled)
+%q8.code.int.raw = call i32 @recipe.state.to.s32(float %q8.code.even)
+%q8.code.low = icmp slt i32 %q8.code.int.raw, %int.minimum
+%q8.code.low.clamped = select i1 %q8.code.low, i32 %int.minimum, i32 %q8.code.int.raw
+%q8.code.high = icmp sgt i32 %q8.code.low.clamped, %int.levels
+%q8.code.int = select i1 %q8.code.high, i32 %int.levels, i32 %q8.code.low.clamped
+br label %q8.code.store
+q8.code.store:
+%q8.code.v.wide = zext i32 %q8.code.v to i64
+%q8.code.ptr.base = getelementptr i8, ptr addrspace(3) %q8.code.block.ptr, i64 4
+%q8.code.byte.offset = mul i64 %q8.code.v.wide, %int.code.bytes
+%q8.code.byte.ptr = getelementptr i8, ptr addrspace(3) %q8.code.ptr.base, i64 %q8.code.byte.offset
+br i1 %int16, label %q8.code.store16, label %q8.code.store8
+q8.code.store16:
+%q8.code.half = trunc i32 %q8.code.int to i16
+store i16 %q8.code.half, ptr addrspace(3) %q8.code.byte.ptr, align 2
+br label %q8.code.stored
+q8.code.store8:
+%q8.code.byte = trunc i32 %q8.code.int to i8
+store i8 %q8.code.byte, ptr addrspace(3) %q8.code.byte.ptr, align 1
+br label %q8.code.stored
+q8.code.stored:
+%q8.code.v.next = add i32 %q8.code.v, %width
+br label %q8.code.lane.loop
+q8.code.lane.done:
+%q8.code.block.next = add i32 %q8.code.block, 1
+br label %q8.code.loop
+q8.group.done:
+%q8.group.next = add i32 %q8.group, %waves
+br label %q8.group.loop
+q8.done:
+call void @llvm.nvvm.barrier0()
+br label %job.loop
+job.loop:
+%job = phi i32 [ %group, %stage.check ], [ %group, %stage.done ], [ %group, %q8.done ], [ %job.next, %job.done ]
+%job.more = icmp ult i32 %job, %jobs
+br i1 %job.more, label %job.step, label %chunk.done
+job.step:
+%channel.base = mul i32 %job, %waves
+%channel = add i32 %channel.base, %wave
+%channel.active = icmp ult i32 %channel, %out.channels
+%channel.safe = select i1 %channel.active, i32 %channel, i32 0
+%channel.wide = zext i32 %channel.safe to i64
+%channel.offset = mul i64 %channel.wide, %terms.wide
+%row.second = icmp uge i32 %channel.safe, %plane.rows
+%row.kind = select i1 %row.second, i32 %plane.kind.1, i32 %plane.kind.0
+%row.local.raw = sub i32 %channel.safe, %plane.rows
+%row.local = select i1 %row.second, i32 %row.local.raw, i32 %channel.safe
+%row.local.wide = zext i32 %row.local to i64
+%row.q4 = icmp eq i32 %row.kind, 1
+%row.q6 = icmp eq i32 %row.kind, 2
+%row.stride = select i1 %row.q4, i64 144, i64 210
+%row.blocks = udiv i32 %terms, 256
+%row.blocks.wide = zext i32 %row.blocks to i64
+%row.bytes = mul i64 %row.blocks.wide, %row.stride
+%row.offset = mul i64 %row.local.wide, %row.bytes
+%row.plane.base = select i1 %row.second, i64 %plane.base, i64 0
+%row.base = add i64 %row.plane.base, %row.offset
+%row.q4.on = and i1 %q4.available, %row.q4
+%row.q6.on = and i1 %q6.available, %row.q6
+; A Q4_K row under a 256-value step sums each block as llama.cpp's Q4_K
+; kernels do: the block's codes times scales exactly in i32, then one fma
+; per block in block order, the minimums on their own chain, subtracted last.
+%q8.is256 = icmp eq i32 %q8.span, 8
+%row.q4.block = and i1 %row.q4.on, %q8.is256
+br i1 %exact, label %exact.q4.check, label %q4.check
+q4.check:
+br i1 %row.q4.block, label %q4b.loop, label %q4.check.slices
+q4.check.slices:
+br i1 %row.q4.on, label %q4.sum.loop, label %q6.check
+q4b.loop:
+%q4b.block = phi i32 [ 0, %q4.check ], [ %q4b.block.next, %q4b.done ]
+%q4b.acc = phi float [ %state.zero, %q4.check ], [ %q4b.acc.next, %q4b.done ]
+%q4b.accmin = phi float [ %state.zero, %q4.check ], [ %q4b.accmin.next, %q4b.done ]
+%q4b.blocks = udiv i32 %terms, 256
+%q4b.more = icmp ult i32 %q4b.block, %q4b.blocks
+br i1 %q4b.more, label %q4b.step, label %q4b.exit
+q4b.step:
+%q4b.block.wide = zext i32 %q4b.block to i64
+%q4b.block.bytes = mul i64 %q4b.block.wide, 144
+%q4b.byte = add i64 %row.base, %q4b.block.bytes
+%q4b.q8.offset = mul i64 %q4b.block.wide, %q8.block.record
+%q4b.q8 = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q4b.q8.offset
+br label %q4b.slice.loop
+q4b.slice.loop:
+; Sixteen slices of sixteen values; llama.cpp folds each quarter of the block
+; (two sub-blocks, 64 values) into one exact int and one fma, so the slices
+; keep four int sums, one per quarter, and the quarters meet the accumulator
+; in order. A quarter's int stays under 2^24, so its float is exact.
+%q4b.s = phi i32 [ %lane, %q4b.step ], [ %q4b.s.next, %q4b.slice.step ]
+%q4b.dot0 = phi i32 [ 0, %q4b.step ], [ %q4b.dot0.next, %q4b.slice.step ]
+%q4b.dot1 = phi i32 [ 0, %q4b.step ], [ %q4b.dot1.next, %q4b.slice.step ]
+%q4b.dot2 = phi i32 [ 0, %q4b.step ], [ %q4b.dot2.next, %q4b.slice.step ]
+%q4b.dot3 = phi i32 [ 0, %q4b.step ], [ %q4b.dot3.next, %q4b.slice.step ]
+%q4b.min0 = phi i32 [ 0, %q4b.step ], [ %q4b.min0.next, %q4b.slice.step ]
+%q4b.min1 = phi i32 [ 0, %q4b.step ], [ %q4b.min1.next, %q4b.slice.step ]
+%q4b.min2 = phi i32 [ 0, %q4b.step ], [ %q4b.min2.next, %q4b.slice.step ]
+%q4b.min3 = phi i32 [ 0, %q4b.step ], [ %q4b.min3.next, %q4b.slice.step ]
+%q4b.s.more = icmp ult i32 %q4b.s, 16
+br i1 %q4b.s.more, label %q4b.slice.step, label %q4b.slice.done
+q4b.slice.step:
+%q4b.ints = call i64 @recipe.q4k.ints(ptr addrspace(1) %weights, i64 %q4b.byte, ptr addrspace(3) %q4b.q8, i32 %q4b.s)
+%q4b.ints.dot.wide = ashr i64 %q4b.ints, 32
+%q4b.ints.dot = trunc i64 %q4b.ints.dot.wide to i32
+%q4b.ints.min = trunc i64 %q4b.ints to i32
+%q4b.quarter = lshr i32 %q4b.s, 2
+%q4b.in0 = icmp eq i32 %q4b.quarter, 0
+%q4b.in1 = icmp eq i32 %q4b.quarter, 1
+%q4b.in2 = icmp eq i32 %q4b.quarter, 2
+%q4b.in3 = icmp eq i32 %q4b.quarter, 3
+%q4b.dot0.add = select i1 %q4b.in0, i32 %q4b.ints.dot, i32 0
+%q4b.dot1.add = select i1 %q4b.in1, i32 %q4b.ints.dot, i32 0
+%q4b.dot2.add = select i1 %q4b.in2, i32 %q4b.ints.dot, i32 0
+%q4b.dot3.add = select i1 %q4b.in3, i32 %q4b.ints.dot, i32 0
+%q4b.min0.add = select i1 %q4b.in0, i32 %q4b.ints.min, i32 0
+%q4b.min1.add = select i1 %q4b.in1, i32 %q4b.ints.min, i32 0
+%q4b.min2.add = select i1 %q4b.in2, i32 %q4b.ints.min, i32 0
+%q4b.min3.add = select i1 %q4b.in3, i32 %q4b.ints.min, i32 0
+%q4b.dot0.next = add i32 %q4b.dot0, %q4b.dot0.add
+%q4b.dot1.next = add i32 %q4b.dot1, %q4b.dot1.add
+%q4b.dot2.next = add i32 %q4b.dot2, %q4b.dot2.add
+%q4b.dot3.next = add i32 %q4b.dot3, %q4b.dot3.add
+%q4b.min0.next = add i32 %q4b.min0, %q4b.min0.add
+%q4b.min1.next = add i32 %q4b.min1, %q4b.min1.add
+%q4b.min2.next = add i32 %q4b.min2, %q4b.min2.add
+%q4b.min3.next = add i32 %q4b.min3, %q4b.min3.add
+%q4b.s.next = add i32 %q4b.s, %width
+br label %q4b.slice.loop
+q4b.slice.done:
+; The lanes that hold slices meet: an int sum per quarter, exact in any
+; order; lanes past the sixteenth hold zero, and every lane ends with all four.
+%q4b.red.width.raw = icmp ult i32 %width, 16
+%q4b.red.width = select i1 %q4b.red.width.raw, i32 %width, i32 16
+%q4b.red.initial = lshr i32 %q4b.red.width, 1
+br label %q4b.red.loop
+q4b.red.loop:
+%q4b.red.offset = phi i32 [ %q4b.red.initial, %q4b.slice.done ], [ %q4b.red.offset.next, %q4b.red.step ]
+%q4b.red.dot0 = phi i32 [ %q4b.dot0, %q4b.slice.done ], [ %q4b.red.dot0.next, %q4b.red.step ]
+%q4b.red.dot1 = phi i32 [ %q4b.dot1, %q4b.slice.done ], [ %q4b.red.dot1.next, %q4b.red.step ]
+%q4b.red.dot2 = phi i32 [ %q4b.dot2, %q4b.slice.done ], [ %q4b.red.dot2.next, %q4b.red.step ]
+%q4b.red.dot3 = phi i32 [ %q4b.dot3, %q4b.slice.done ], [ %q4b.red.dot3.next, %q4b.red.step ]
+%q4b.red.min0 = phi i32 [ %q4b.min0, %q4b.slice.done ], [ %q4b.red.min0.next, %q4b.red.step ]
+%q4b.red.min1 = phi i32 [ %q4b.min1, %q4b.slice.done ], [ %q4b.red.min1.next, %q4b.red.step ]
+%q4b.red.min2 = phi i32 [ %q4b.min2, %q4b.slice.done ], [ %q4b.red.min2.next, %q4b.red.step ]
+%q4b.red.min3 = phi i32 [ %q4b.min3, %q4b.slice.done ], [ %q4b.red.min3.next, %q4b.red.step ]
+%q4b.red.more = icmp ugt i32 %q4b.red.offset, 0
+br i1 %q4b.red.more, label %q4b.red.step, label %q4b.red.done
+q4b.red.step:
+%q4b.red.partner.lane = xor i32 %lane, %q4b.red.offset
+%q4b.red.partner.index = mul i32 %q4b.red.partner.lane, 4
+%q4b.red.dot0.bits = bitcast i32 %q4b.red.dot0 to float
+%q4b.red.dot0.partner.bits = call float @recipe.wave.partner.f32(float %q4b.red.dot0.bits, i32 %q4b.red.partner.index)
+%q4b.red.dot0.partner = bitcast float %q4b.red.dot0.partner.bits to i32
+%q4b.red.dot0.next = add i32 %q4b.red.dot0, %q4b.red.dot0.partner
+%q4b.red.min0.bits = bitcast i32 %q4b.red.min0 to float
+%q4b.red.min0.partner.bits = call float @recipe.wave.partner.f32(float %q4b.red.min0.bits, i32 %q4b.red.partner.index)
+%q4b.red.min0.partner = bitcast float %q4b.red.min0.partner.bits to i32
+%q4b.red.min0.next = add i32 %q4b.red.min0, %q4b.red.min0.partner
+%q4b.red.dot1.bits = bitcast i32 %q4b.red.dot1 to float
+%q4b.red.dot1.partner.bits = call float @recipe.wave.partner.f32(float %q4b.red.dot1.bits, i32 %q4b.red.partner.index)
+%q4b.red.dot1.partner = bitcast float %q4b.red.dot1.partner.bits to i32
+%q4b.red.dot1.next = add i32 %q4b.red.dot1, %q4b.red.dot1.partner
+%q4b.red.min1.bits = bitcast i32 %q4b.red.min1 to float
+%q4b.red.min1.partner.bits = call float @recipe.wave.partner.f32(float %q4b.red.min1.bits, i32 %q4b.red.partner.index)
+%q4b.red.min1.partner = bitcast float %q4b.red.min1.partner.bits to i32
+%q4b.red.min1.next = add i32 %q4b.red.min1, %q4b.red.min1.partner
+%q4b.red.dot2.bits = bitcast i32 %q4b.red.dot2 to float
+%q4b.red.dot2.partner.bits = call float @recipe.wave.partner.f32(float %q4b.red.dot2.bits, i32 %q4b.red.partner.index)
+%q4b.red.dot2.partner = bitcast float %q4b.red.dot2.partner.bits to i32
+%q4b.red.dot2.next = add i32 %q4b.red.dot2, %q4b.red.dot2.partner
+%q4b.red.min2.bits = bitcast i32 %q4b.red.min2 to float
+%q4b.red.min2.partner.bits = call float @recipe.wave.partner.f32(float %q4b.red.min2.bits, i32 %q4b.red.partner.index)
+%q4b.red.min2.partner = bitcast float %q4b.red.min2.partner.bits to i32
+%q4b.red.min2.next = add i32 %q4b.red.min2, %q4b.red.min2.partner
+%q4b.red.dot3.bits = bitcast i32 %q4b.red.dot3 to float
+%q4b.red.dot3.partner.bits = call float @recipe.wave.partner.f32(float %q4b.red.dot3.bits, i32 %q4b.red.partner.index)
+%q4b.red.dot3.partner = bitcast float %q4b.red.dot3.partner.bits to i32
+%q4b.red.dot3.next = add i32 %q4b.red.dot3, %q4b.red.dot3.partner
+%q4b.red.min3.bits = bitcast i32 %q4b.red.min3 to float
+%q4b.red.min3.partner.bits = call float @recipe.wave.partner.f32(float %q4b.red.min3.bits, i32 %q4b.red.partner.index)
+%q4b.red.min3.partner = bitcast float %q4b.red.min3.partner.bits to i32
+%q4b.red.min3.next = add i32 %q4b.red.min3, %q4b.red.min3.partner
+%q4b.red.offset.next = lshr i32 %q4b.red.offset, 1
+br label %q4b.red.loop
+q4b.red.done:
+%q4b.d.ptr = getelementptr i8, ptr addrspace(1) %weights, i64 %q4b.byte
+%q4b.d.bits = load half, ptr addrspace(1) %q4b.d.ptr, align 2
+%q4b.d = call float @recipe.state.from.f16(half %q4b.d.bits)
+%q4b.dmin.ptr = getelementptr i8, ptr addrspace(1) %q4b.d.ptr, i64 2
+%q4b.dmin.bits = load half, ptr addrspace(1) %q4b.dmin.ptr, align 2
+%q4b.dmin = call float @recipe.state.from.f16(half %q4b.dmin.bits)
+%q4b.d8 = load float, ptr addrspace(3) %q4b.q8, align 4
+%q4b.scale = call float @recipe.state.mul(float %q4b.d, float %q4b.d8)
+%q4b.dscale = call float @recipe.state.mul(float %q4b.dmin, float %q4b.d8)
+%q4b.dot0.value = call float @recipe.state.from.s32(i32 %q4b.red.dot0)
+%q4b.min0.value = call float @recipe.state.from.s32(i32 %q4b.red.min0)
+%q4b.acc.q0 = call float @recipe.state.madd(float %q4b.acc, float %q4b.dot0.value, float %q4b.scale)
+%q4b.accmin.q0 = call float @recipe.state.madd(float %q4b.accmin, float %q4b.min0.value, float %q4b.dscale)
+%q4b.dot1.value = call float @recipe.state.from.s32(i32 %q4b.red.dot1)
+%q4b.min1.value = call float @recipe.state.from.s32(i32 %q4b.red.min1)
+%q4b.acc.q1 = call float @recipe.state.madd(float %q4b.acc.q0, float %q4b.dot1.value, float %q4b.scale)
+%q4b.accmin.q1 = call float @recipe.state.madd(float %q4b.accmin.q0, float %q4b.min1.value, float %q4b.dscale)
+%q4b.dot2.value = call float @recipe.state.from.s32(i32 %q4b.red.dot2)
+%q4b.min2.value = call float @recipe.state.from.s32(i32 %q4b.red.min2)
+%q4b.acc.q2 = call float @recipe.state.madd(float %q4b.acc.q1, float %q4b.dot2.value, float %q4b.scale)
+%q4b.accmin.q2 = call float @recipe.state.madd(float %q4b.accmin.q1, float %q4b.min2.value, float %q4b.dscale)
+%q4b.dot3.value = call float @recipe.state.from.s32(i32 %q4b.red.dot3)
+%q4b.min3.value = call float @recipe.state.from.s32(i32 %q4b.red.min3)
+%q4b.acc.q3 = call float @recipe.state.madd(float %q4b.acc.q2, float %q4b.dot3.value, float %q4b.scale)
+%q4b.accmin.q3 = call float @recipe.state.madd(float %q4b.accmin.q2, float %q4b.min3.value, float %q4b.dscale)
+; llama.cpp feeds a batch's first 4*(N/4) rows through its gemm, four fmas
+; per block as above, and the rows past them (and every single-token step)
+; through its gemv, the whole block's int in one fma; a row follows the
+; kernel its position would meet there. After the last attention llama.cpp
+; keeps only the batch's last row, which its gemv folds whole.
+%q4b.dot01 = add i32 %q4b.red.dot0, %q4b.red.dot1
+%q4b.dot23 = add i32 %q4b.red.dot2, %q4b.red.dot3
+%q4b.dot.all = add i32 %q4b.dot01, %q4b.dot23
+%q4b.min01 = add i32 %q4b.red.min0, %q4b.red.min1
+%q4b.min23 = add i32 %q4b.red.min2, %q4b.red.min3
+%q4b.min.all = add i32 %q4b.min01, %q4b.min23
+%q4b.dot.all.value = call float @recipe.state.from.s32(i32 %q4b.dot.all)
+%q4b.min.all.value = call float @recipe.state.from.s32(i32 %q4b.min.all)
+%q4b.acc.whole = call float @recipe.state.madd(float %q4b.acc, float %q4b.dot.all.value, float %q4b.scale)
+%q4b.accmin.whole = call float @recipe.state.madd(float %q4b.accmin, float %q4b.min.all.value, float %q4b.dscale)
+%q4b.batch.local = sub i32 %position.index, %out.begin
+%q4b.batch.rem = and i32 %out.span, 3
+%q4b.gemm.end = sub i32 %out.span, %q4b.batch.rem
+%q4b.whole.rows = icmp uge i32 %q4b.batch.local, %q4b.gemm.end
+%q4b.tail = call i1 @recipe.model.tail(i32 %decode)
+%q4b.batch.last = sub i32 %out.span, 1
+%q4b.is.last = icmp eq i32 %q4b.batch.local, %q4b.batch.last
+%q4b.tail.last = and i1 %q4b.tail, %q4b.is.last
+%q4b.whole = or i1 %q4b.whole.rows, %q4b.tail.last
+%q4b.acc.next = select i1 %q4b.whole, float %q4b.acc.whole, float %q4b.acc.q3
+%q4b.accmin.next = select i1 %q4b.whole, float %q4b.accmin.whole, float %q4b.accmin.q3
+br label %q4b.done
+q4b.done:
+%q4b.block.next = add i32 %q4b.block, 1
+br label %q4b.loop
+q4b.exit:
+%q4b.difference = call float @recipe.state.sub(float %q4b.acc, float %q4b.accmin)
+%q4b.owner = icmp eq i32 %lane, 0
+%q4b.owned = select i1 %q4b.owner, float %q4b.difference, float %state.zero
+%q4b.result = select i1 %channel.active, float %q4b.owned, float %state.zero
+br label %sum.done
+exact.q4.check:
+br i1 %row.q4.on, label %exact.q4.loop, label %exact.q6.check
+exact.q4.loop:
+%exact.q4.slice = phi i32 [ %lane, %exact.q4.check ], [ %exact.q4.slice.next, %exact.q4.step ]
+%exact.q4.sum = phi float [ %state.zero, %exact.q4.check ], [ %exact.q4.sum.next, %exact.q4.step ]
+%exact.q4.slices = udiv i32 %chunk.terms, 16
+%exact.q4.more = icmp ult i32 %exact.q4.slice, %exact.q4.slices
+br i1 %exact.q4.more, label %exact.q4.step, label %exact.q4.done
+exact.q4.step:
+%exact.q4.block.local = udiv i32 %exact.q4.slice, 16
+%exact.q4.block = add i32 %exact.q4.block.local, %chunk.k.blocks
+%exact.q4.slice.local = urem i32 %exact.q4.slice, 16
+%exact.q4.block.wide = zext i32 %exact.q4.block to i64
+%exact.q4.block.bytes = mul i64 %exact.q4.block.wide, 144
+%exact.q4.byte.offset = add i64 %row.base, %exact.q4.block.bytes
+%exact.q4.loaded = call float @recipe.q4k.exact(ptr addrspace(1) %weights, i64 %exact.q4.byte.offset, ptr addrspace(3) %stage.tile, i32 %exact.q4.slice, i32 %chunk.pitch, i32 %exact.q4.slice.local)
+%exact.q4.value = select i1 %channel.active, float %exact.q4.loaded, float %state.zero
+%exact.q4.sum.next = call float @recipe.state.add(float %exact.q4.sum, float %exact.q4.value)
+%exact.q4.slice.next = add i32 %exact.q4.slice, %width
+br label %exact.q4.loop
+exact.q4.done:
+br label %sum.done
+exact.q6.check:
+br i1 %row.q6.on, label %exact.q6.loop, label %exact.b32.check
+exact.q6.loop:
+%exact.q6.slice = phi i32 [ %lane, %exact.q6.check ], [ %exact.q6.slice.next, %exact.q6.step ]
+%exact.q6.sum = phi float [ %state.zero, %exact.q6.check ], [ %exact.q6.sum.next, %exact.q6.step ]
+%exact.q6.slices = udiv i32 %chunk.terms, 16
+%exact.q6.more = icmp ult i32 %exact.q6.slice, %exact.q6.slices
+br i1 %exact.q6.more, label %exact.q6.step, label %exact.q6.done
+exact.q6.step:
+%exact.q6.block.local = udiv i32 %exact.q6.slice, 16
+%exact.q6.block = add i32 %exact.q6.block.local, %chunk.k.blocks
+%exact.q6.slice.local = urem i32 %exact.q6.slice, 16
+%exact.q6.block.wide = zext i32 %exact.q6.block to i64
+%exact.q6.block.bytes = mul i64 %exact.q6.block.wide, 210
+%exact.q6.byte.offset = add i64 %row.base, %exact.q6.block.bytes
+%exact.q6.loaded = call float @recipe.q6k.exact(ptr addrspace(1) %weights, i64 %exact.q6.byte.offset, ptr addrspace(3) %stage.tile, i32 %exact.q6.slice, i32 %chunk.pitch, i32 %exact.q6.slice.local)
+%exact.q6.value = select i1 %channel.active, float %exact.q6.loaded, float %state.zero
+%exact.q6.sum.next = call float @recipe.state.add(float %exact.q6.sum, float %exact.q6.value)
+%exact.q6.slice.next = add i32 %exact.q6.slice, %width
+br label %exact.q6.loop
+exact.q6.done:
+br label %sum.done
+exact.b32.check:
+br i1 %b32.available, label %exact.b32.loop, label %sum.loop
+exact.b32.loop:
+%exact.b32.slice = phi i32 [ %lane, %exact.b32.check ], [ %exact.b32.slice.next, %exact.b32.loaded.done ]
+%exact.b32.sum = phi float [ %state.zero, %exact.b32.check ], [ %exact.b32.sum.next, %exact.b32.loaded.done ]
+%exact.b32.slice.width = select i1 %int32, i32 32, i32 16
+%exact.b32.slices = udiv i32 %chunk.terms, %exact.b32.slice.width
+%exact.b32.more = icmp ult i32 %exact.b32.slice, %exact.b32.slices
+br i1 %exact.b32.more, label %exact.b32.step, label %exact.b32.done
+exact.b32.step:
+%exact.b32.row.blocks = udiv i32 %terms, 32
+%exact.b32.row.blocks.wide = zext i32 %exact.b32.row.blocks to i64
+%exact.b32.channel.row = mul i64 %channel.wide, %exact.b32.row.blocks.wide
+%exact.b32.block.half = udiv i32 %exact.b32.slice, 2
+%exact.b32.block.local = select i1 %int32, i32 %exact.b32.slice, i32 %exact.b32.block.half
+%exact.b32.block = add i32 %exact.b32.block.local, %chunk.b32.blocks
+%exact.b32.slice.local = urem i32 %exact.b32.slice, 2
+%exact.b32.block.wide = zext i32 %exact.b32.block to i64
+%exact.b32.block.index = add i64 %exact.b32.channel.row, %exact.b32.block.wide
+%exact.b32.byte.offset = mul i64 %exact.b32.block.index, %b32.stride
+br i1 %int32, label %exact.b32.load32, label %exact.b32.load16
+exact.b32.load32:
+%exact.b32.value32 = call float @recipe.block32.fp32(i32 %b32.kind, ptr addrspace(1) %weights, i64 %exact.b32.byte.offset, ptr addrspace(3) %stage.tile, i32 %exact.b32.slice, i32 %chunk.pitch)
+br label %exact.b32.loaded.done
+exact.b32.load16:
+%exact.b32.value16 = call float @recipe.block32.exact(i32 %b32.kind, ptr addrspace(1) %weights, i64 %exact.b32.byte.offset, ptr addrspace(3) %stage.tile, i32 %exact.b32.slice, i32 %chunk.pitch, i32 %exact.b32.slice.local)
+br label %exact.b32.loaded.done
+exact.b32.loaded.done:
+%exact.b32.loaded = phi float [ %exact.b32.value32, %exact.b32.load32 ], [ %exact.b32.value16, %exact.b32.load16 ]
+%exact.b32.value = select i1 %channel.active, float %exact.b32.loaded, float %state.zero
+%exact.b32.sum.next = call float @recipe.state.add(float %exact.b32.sum, float %exact.b32.value)
+%exact.b32.slice.next = add i32 %exact.b32.slice, %width
+br label %exact.b32.loop
+exact.b32.done:
+br label %sum.done
+q4.sum.loop:
+%q4.slice = phi i32 [ %lane, %q4.check.slices ], [ %q4.slice.next, %q4.slice.ready ]
+%q4.sum = phi float [ %state.zero, %q4.check.slices ], [ %q4.sum.next, %q4.slice.ready ]
+%q4.slices = udiv i32 %terms, 16
+%q4.slice.more = icmp ult i32 %q4.slice, %q4.slices
+br i1 %q4.slice.more, label %q4.sum.step, label %q4.sum.done
+q4.sum.step:
+%q4.block = udiv i32 %q4.slice, 16
+%q4.slice.local = urem i32 %q4.slice, 16
+%q4.block.wide = zext i32 %q4.block to i64
+%q4.block.bytes = mul i64 %q4.block.wide, 144
+%q4.byte.offset = add i64 %row.base, %q4.block.bytes
+%q4.q8.offset = mul i64 %q4.block.wide, %q8.block.record
+%q4.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q4.q8.offset
+%q4.loaded = call float @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %q4.byte.offset, ptr addrspace(3) %q4.q8.ptr, i32 %q4.slice.local)
+%q4.value.active = select i1 %channel.active, float %q4.loaded, float %state.zero
+%q4.sum.next = call float @recipe.state.add(float %q4.sum, float %q4.value.active)
+%q4.slice.next = add i32 %q4.slice, %width
+br label %q4.slice.ready
+q4.slice.ready:
+br label %q4.sum.loop
+q4.sum.done:
+br label %sum.done
+q6.check:
+; A Q6_K row under a 256-value step sums as llama.cpp's Q6_K kernel does:
+; eight int lanes per block, lane l holding the four-value words at 4l of
+; every 32-value group less 32 times group l's scaled Q8 sums, each lane
+; meeting its own float accumulator once per block, the eight accumulators
+; adding in a fixed tree at the end.
+%row.q6.block = and i1 %row.q6.on, %q8.is256
+br i1 %row.q6.block, label %q6b.loop, label %q6.check.slices
+q6.check.slices:
+br i1 %row.q6.on, label %q6.sum.loop, label %b32.check
+q6b.loop:
+%q6b.block = phi i32 [ 0, %q6.check ], [ %q6b.block.next, %q6b.done ]
+%q6b.f0 = phi float [ %state.zero, %q6.check ], [ %q6b.f0.next, %q6b.done ]
+%q6b.f1 = phi float [ %state.zero, %q6.check ], [ %q6b.f1.next, %q6b.done ]
+%q6b.f2 = phi float [ %state.zero, %q6.check ], [ %q6b.f2.next, %q6b.done ]
+%q6b.f3 = phi float [ %state.zero, %q6.check ], [ %q6b.f3.next, %q6b.done ]
+%q6b.f4 = phi float [ %state.zero, %q6.check ], [ %q6b.f4.next, %q6b.done ]
+%q6b.f5 = phi float [ %state.zero, %q6.check ], [ %q6b.f5.next, %q6b.done ]
+%q6b.f6 = phi float [ %state.zero, %q6.check ], [ %q6b.f6.next, %q6b.done ]
+%q6b.f7 = phi float [ %state.zero, %q6.check ], [ %q6b.f7.next, %q6b.done ]
+%q6b.blocks = udiv i32 %terms, 256
+%q6b.more = icmp ult i32 %q6b.block, %q6b.blocks
+br i1 %q6b.more, label %q6b.step, label %q6b.exit
+q6b.step:
+%q6b.block.wide = zext i32 %q6b.block to i64
+%q6b.block.bytes = mul i64 %q6b.block.wide, 210
+%q6b.byte = add i64 %row.base, %q6b.block.bytes
+%q6b.q8.offset = mul i64 %q6b.block.wide, %q8.block.record
+%q6b.q8 = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q6b.q8.offset
+br label %q6b.role.loop
+q6b.role.loop:
+; Sixteen roles across the lanes: role l under 8 gathers lane l's words,
+; role l over 8 gathers group l's scaled Q8 sums.
+%q6b.p = phi i32 [ %lane, %q6b.step ], [ %q6b.p.next, %q6b.call.done ]
+%q6b.i0 = phi i32 [ 0, %q6b.step ], [ %q6b.i0.next, %q6b.call.done ]
+%q6b.i1 = phi i32 [ 0, %q6b.step ], [ %q6b.i1.next, %q6b.call.done ]
+%q6b.i2 = phi i32 [ 0, %q6b.step ], [ %q6b.i2.next, %q6b.call.done ]
+%q6b.i3 = phi i32 [ 0, %q6b.step ], [ %q6b.i3.next, %q6b.call.done ]
+%q6b.i4 = phi i32 [ 0, %q6b.step ], [ %q6b.i4.next, %q6b.call.done ]
+%q6b.i5 = phi i32 [ 0, %q6b.step ], [ %q6b.i5.next, %q6b.call.done ]
+%q6b.i6 = phi i32 [ 0, %q6b.step ], [ %q6b.i6.next, %q6b.call.done ]
+%q6b.i7 = phi i32 [ 0, %q6b.step ], [ %q6b.i7.next, %q6b.call.done ]
+%q6b.p.more = icmp ult i32 %q6b.p, 16
+br i1 %q6b.p.more, label %q6b.role.step, label %q6b.role.done
+q6b.role.step:
+%q6b.l = and i32 %q6b.p, 7
+%q6b.role = lshr i32 %q6b.p, 3
+%q6b.is.sub = icmp eq i32 %q6b.role, 1
+%q6b.l.high = lshr i32 %q6b.l, 2
+%q6b.l.word = and i32 %q6b.l, 3
+%q6b.l.twice = shl i32 %q6b.l, 1
+br label %q6b.call.loop
+q6b.call.loop:
+%q6b.k = phi i32 [ 0, %q6b.role.step ], [ %q6b.k.next, %q6b.call.step ]
+%q6b.gathered = phi i32 [ 0, %q6b.role.step ], [ %q6b.gathered.next, %q6b.call.step ]
+%q6b.k.more = icmp ult i32 %q6b.k, 8
+br i1 %q6b.k.more, label %q6b.call.step, label %q6b.call.done
+q6b.call.step:
+%q6b.k.twice = shl i32 %q6b.k, 1
+%q6b.slice.words = add i32 %q6b.k.twice, %q6b.l.high
+%q6b.k.high = lshr i32 %q6b.k, 2
+%q6b.k.word = and i32 %q6b.k, 3
+%q6b.slice.sums = add i32 %q6b.l.twice, %q6b.k.high
+%q6b.slice = select i1 %q6b.is.sub, i32 %q6b.slice.sums, i32 %q6b.slice.words
+%q6b.word = select i1 %q6b.is.sub, i32 %q6b.k.word, i32 %q6b.l.word
+%q6b.part = call i64 @recipe.q6k.part(ptr addrspace(1) %weights, i64 %q6b.byte, ptr addrspace(3) %q6b.q8, i32 %q6b.slice, i32 %q6b.word)
+%q6b.part.dot.wide = ashr i64 %q6b.part, 32
+%q6b.part.dot = trunc i64 %q6b.part.dot.wide to i32
+%q6b.part.sum = trunc i64 %q6b.part to i32
+%q6b.part.sub = mul i32 %q6b.part.sum, -32
+%q6b.term = select i1 %q6b.is.sub, i32 %q6b.part.sub, i32 %q6b.part.dot
+%q6b.gathered.next = add i32 %q6b.gathered, %q6b.term
+%q6b.k.next = add i32 %q6b.k, 1
+br label %q6b.call.loop
+q6b.call.done:
+%q6b.own0 = icmp eq i32 %q6b.l, 0
+%q6b.i0.add = select i1 %q6b.own0, i32 %q6b.gathered, i32 0
+%q6b.i0.next = add i32 %q6b.i0, %q6b.i0.add
+%q6b.own1 = icmp eq i32 %q6b.l, 1
+%q6b.i1.add = select i1 %q6b.own1, i32 %q6b.gathered, i32 0
+%q6b.i1.next = add i32 %q6b.i1, %q6b.i1.add
+%q6b.own2 = icmp eq i32 %q6b.l, 2
+%q6b.i2.add = select i1 %q6b.own2, i32 %q6b.gathered, i32 0
+%q6b.i2.next = add i32 %q6b.i2, %q6b.i2.add
+%q6b.own3 = icmp eq i32 %q6b.l, 3
+%q6b.i3.add = select i1 %q6b.own3, i32 %q6b.gathered, i32 0
+%q6b.i3.next = add i32 %q6b.i3, %q6b.i3.add
+%q6b.own4 = icmp eq i32 %q6b.l, 4
+%q6b.i4.add = select i1 %q6b.own4, i32 %q6b.gathered, i32 0
+%q6b.i4.next = add i32 %q6b.i4, %q6b.i4.add
+%q6b.own5 = icmp eq i32 %q6b.l, 5
+%q6b.i5.add = select i1 %q6b.own5, i32 %q6b.gathered, i32 0
+%q6b.i5.next = add i32 %q6b.i5, %q6b.i5.add
+%q6b.own6 = icmp eq i32 %q6b.l, 6
+%q6b.i6.add = select i1 %q6b.own6, i32 %q6b.gathered, i32 0
+%q6b.i6.next = add i32 %q6b.i6, %q6b.i6.add
+%q6b.own7 = icmp eq i32 %q6b.l, 7
+%q6b.i7.add = select i1 %q6b.own7, i32 %q6b.gathered, i32 0
+%q6b.i7.next = add i32 %q6b.i7, %q6b.i7.add
+%q6b.p.next = add i32 %q6b.p, %width
+br label %q6b.role.loop
+q6b.role.done:
+; The lanes that took roles meet: an int sum per lane, exact in any order;
+; lanes past the sixteenth hold zero, and every lane ends with all eight.
+%q6b.red.width.raw = icmp ult i32 %width, 16
+%q6b.red.width = select i1 %q6b.red.width.raw, i32 %width, i32 16
+%q6b.red.initial = lshr i32 %q6b.red.width, 1
+br label %q6b.red.loop
+q6b.red.loop:
+%q6b.red.offset = phi i32 [ %q6b.red.initial, %q6b.role.done ], [ %q6b.red.offset.next, %q6b.red.step ]
+%q6b.red.i0 = phi i32 [ %q6b.i0, %q6b.role.done ], [ %q6b.red.i0.next, %q6b.red.step ]
+%q6b.red.i1 = phi i32 [ %q6b.i1, %q6b.role.done ], [ %q6b.red.i1.next, %q6b.red.step ]
+%q6b.red.i2 = phi i32 [ %q6b.i2, %q6b.role.done ], [ %q6b.red.i2.next, %q6b.red.step ]
+%q6b.red.i3 = phi i32 [ %q6b.i3, %q6b.role.done ], [ %q6b.red.i3.next, %q6b.red.step ]
+%q6b.red.i4 = phi i32 [ %q6b.i4, %q6b.role.done ], [ %q6b.red.i4.next, %q6b.red.step ]
+%q6b.red.i5 = phi i32 [ %q6b.i5, %q6b.role.done ], [ %q6b.red.i5.next, %q6b.red.step ]
+%q6b.red.i6 = phi i32 [ %q6b.i6, %q6b.role.done ], [ %q6b.red.i6.next, %q6b.red.step ]
+%q6b.red.i7 = phi i32 [ %q6b.i7, %q6b.role.done ], [ %q6b.red.i7.next, %q6b.red.step ]
+%q6b.red.more = icmp ugt i32 %q6b.red.offset, 0
+br i1 %q6b.red.more, label %q6b.red.step, label %q6b.red.done
+q6b.red.step:
+%q6b.red.partner.lane = xor i32 %lane, %q6b.red.offset
+%q6b.red.partner.index = mul i32 %q6b.red.partner.lane, 4
+%q6b.red.i0.bits = bitcast i32 %q6b.red.i0 to float
+%q6b.red.i0.partner.bits = call float @recipe.wave.partner.f32(float %q6b.red.i0.bits, i32 %q6b.red.partner.index)
+%q6b.red.i0.partner = bitcast float %q6b.red.i0.partner.bits to i32
+%q6b.red.i0.next = add i32 %q6b.red.i0, %q6b.red.i0.partner
+%q6b.red.i1.bits = bitcast i32 %q6b.red.i1 to float
+%q6b.red.i1.partner.bits = call float @recipe.wave.partner.f32(float %q6b.red.i1.bits, i32 %q6b.red.partner.index)
+%q6b.red.i1.partner = bitcast float %q6b.red.i1.partner.bits to i32
+%q6b.red.i1.next = add i32 %q6b.red.i1, %q6b.red.i1.partner
+%q6b.red.i2.bits = bitcast i32 %q6b.red.i2 to float
+%q6b.red.i2.partner.bits = call float @recipe.wave.partner.f32(float %q6b.red.i2.bits, i32 %q6b.red.partner.index)
+%q6b.red.i2.partner = bitcast float %q6b.red.i2.partner.bits to i32
+%q6b.red.i2.next = add i32 %q6b.red.i2, %q6b.red.i2.partner
+%q6b.red.i3.bits = bitcast i32 %q6b.red.i3 to float
+%q6b.red.i3.partner.bits = call float @recipe.wave.partner.f32(float %q6b.red.i3.bits, i32 %q6b.red.partner.index)
+%q6b.red.i3.partner = bitcast float %q6b.red.i3.partner.bits to i32
+%q6b.red.i3.next = add i32 %q6b.red.i3, %q6b.red.i3.partner
+%q6b.red.i4.bits = bitcast i32 %q6b.red.i4 to float
+%q6b.red.i4.partner.bits = call float @recipe.wave.partner.f32(float %q6b.red.i4.bits, i32 %q6b.red.partner.index)
+%q6b.red.i4.partner = bitcast float %q6b.red.i4.partner.bits to i32
+%q6b.red.i4.next = add i32 %q6b.red.i4, %q6b.red.i4.partner
+%q6b.red.i5.bits = bitcast i32 %q6b.red.i5 to float
+%q6b.red.i5.partner.bits = call float @recipe.wave.partner.f32(float %q6b.red.i5.bits, i32 %q6b.red.partner.index)
+%q6b.red.i5.partner = bitcast float %q6b.red.i5.partner.bits to i32
+%q6b.red.i5.next = add i32 %q6b.red.i5, %q6b.red.i5.partner
+%q6b.red.i6.bits = bitcast i32 %q6b.red.i6 to float
+%q6b.red.i6.partner.bits = call float @recipe.wave.partner.f32(float %q6b.red.i6.bits, i32 %q6b.red.partner.index)
+%q6b.red.i6.partner = bitcast float %q6b.red.i6.partner.bits to i32
+%q6b.red.i6.next = add i32 %q6b.red.i6, %q6b.red.i6.partner
+%q6b.red.i7.bits = bitcast i32 %q6b.red.i7 to float
+%q6b.red.i7.partner.bits = call float @recipe.wave.partner.f32(float %q6b.red.i7.bits, i32 %q6b.red.partner.index)
+%q6b.red.i7.partner = bitcast float %q6b.red.i7.partner.bits to i32
+%q6b.red.i7.next = add i32 %q6b.red.i7, %q6b.red.i7.partner
+%q6b.red.offset.next = lshr i32 %q6b.red.offset, 1
+br label %q6b.red.loop
+q6b.red.done:
+%q6b.d.ptr = getelementptr i8, ptr addrspace(1) %weights, i64 %q6b.byte
+%q6b.d.offset = getelementptr i8, ptr addrspace(1) %q6b.d.ptr, i64 208
+%q6b.d.bits = load half, ptr addrspace(1) %q6b.d.offset, align 2
+%q6b.d = call float @recipe.state.from.f16(half %q6b.d.bits)
+%q6b.d8 = load float, ptr addrspace(3) %q6b.q8, align 4
+%q6b.scale = call float @recipe.state.mul(float %q6b.d8, float %q6b.d)
+%q6b.i0.value = call float @recipe.state.from.s32(i32 %q6b.red.i0)
+%q6b.f0.next = call float @recipe.state.madd(float %q6b.f0, float %q6b.scale, float %q6b.i0.value)
+%q6b.i1.value = call float @recipe.state.from.s32(i32 %q6b.red.i1)
+%q6b.f1.next = call float @recipe.state.madd(float %q6b.f1, float %q6b.scale, float %q6b.i1.value)
+%q6b.i2.value = call float @recipe.state.from.s32(i32 %q6b.red.i2)
+%q6b.f2.next = call float @recipe.state.madd(float %q6b.f2, float %q6b.scale, float %q6b.i2.value)
+%q6b.i3.value = call float @recipe.state.from.s32(i32 %q6b.red.i3)
+%q6b.f3.next = call float @recipe.state.madd(float %q6b.f3, float %q6b.scale, float %q6b.i3.value)
+%q6b.i4.value = call float @recipe.state.from.s32(i32 %q6b.red.i4)
+%q6b.f4.next = call float @recipe.state.madd(float %q6b.f4, float %q6b.scale, float %q6b.i4.value)
+%q6b.i5.value = call float @recipe.state.from.s32(i32 %q6b.red.i5)
+%q6b.f5.next = call float @recipe.state.madd(float %q6b.f5, float %q6b.scale, float %q6b.i5.value)
+%q6b.i6.value = call float @recipe.state.from.s32(i32 %q6b.red.i6)
+%q6b.f6.next = call float @recipe.state.madd(float %q6b.f6, float %q6b.scale, float %q6b.i6.value)
+%q6b.i7.value = call float @recipe.state.from.s32(i32 %q6b.red.i7)
+%q6b.f7.next = call float @recipe.state.madd(float %q6b.f7, float %q6b.scale, float %q6b.i7.value)
+br label %q6b.done
+q6b.done:
+%q6b.block.next = add i32 %q6b.block, 1
+br label %q6b.loop
+q6b.exit:
+%q6b.t0 = call float @recipe.state.add(float %q6b.f0, float %q6b.f4)
+%q6b.t1 = call float @recipe.state.add(float %q6b.f1, float %q6b.f5)
+%q6b.t2 = call float @recipe.state.add(float %q6b.f2, float %q6b.f6)
+%q6b.t3 = call float @recipe.state.add(float %q6b.f3, float %q6b.f7)
+%q6b.u0 = call float @recipe.state.add(float %q6b.t0, float %q6b.t2)
+%q6b.u1 = call float @recipe.state.add(float %q6b.t1, float %q6b.t3)
+%q6b.total = call float @recipe.state.add(float %q6b.u0, float %q6b.u1)
+%q6b.owner = icmp eq i32 %lane, 0
+%q6b.owned = select i1 %q6b.owner, float %q6b.total, float %state.zero
+%q6b.result = select i1 %channel.active, float %q6b.owned, float %state.zero
+br label %sum.done
+q6.sum.loop:
+%q6.slice = phi i32 [ %lane, %q6.check.slices ], [ %q6.slice.next, %q6.slice.ready ]
+%q6.sum = phi float [ %state.zero, %q6.check.slices ], [ %q6.sum.next, %q6.slice.ready ]
+%q6.slices = udiv i32 %terms, 16
+%q6.slice.more = icmp ult i32 %q6.slice, %q6.slices
+br i1 %q6.slice.more, label %q6.sum.step, label %q6.sum.done
+q6.sum.step:
+%q6.block = udiv i32 %q6.slice, 16
+%q6.slice.local = urem i32 %q6.slice, 16
+%q6.block.wide = zext i32 %q6.block to i64
+%q6.block.bytes = mul i64 %q6.block.wide, 210
+%q6.byte.offset = add i64 %row.base, %q6.block.bytes
+%q6.q8.offset = mul i64 %q6.block.wide, %q8.block.record
+%q6.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q6.q8.offset
+%q6.loaded = call float @recipe.q6k.slice(ptr addrspace(1) %weights, i64 %q6.byte.offset, ptr addrspace(3) %q6.q8.ptr, i32 %q6.slice.local)
+%q6.value.active = select i1 %channel.active, float %q6.loaded, float %state.zero
+%q6.sum.next = call float @recipe.state.add(float %q6.sum, float %q6.value.active)
+%q6.slice.next = add i32 %q6.slice, %width
+br label %q6.slice.ready
+q6.slice.ready:
+br label %q6.sum.loop
+q6.sum.done:
+br label %sum.done
+b32.check:
+br i1 %b32.available, label %b32.sum.loop, label %sum.loop
+b32.sum.loop:
+%b32.slice = phi i32 [ %lane, %b32.check ], [ %b32.slice.next, %b32.slice.ready ]
+%b32.sum = phi float [ %state.zero, %b32.check ], [ %b32.sum.next, %b32.slice.ready ]
+%b32.slice.width = select i1 %int16, i32 32, i32 16
+%b32.slices = udiv i32 %terms, %b32.slice.width
+%b32.slice.more = icmp ult i32 %b32.slice, %b32.slices
+br i1 %b32.slice.more, label %b32.sum.step, label %b32.sum.done
+b32.sum.step:
+%b32.row.blocks = udiv i32 %terms, 32
+%b32.row.blocks.wide = zext i32 %b32.row.blocks to i64
+%b32.channel.row = mul i64 %channel.wide, %b32.row.blocks.wide
+%b32.block.half = udiv i32 %b32.slice, 2
+%b32.block = select i1 %int16, i32 %b32.slice, i32 %b32.block.half
+%b32.slice.local = urem i32 %b32.slice, 2
+%b32.block.wide = zext i32 %b32.block to i64
+%b32.block.index = add i64 %b32.channel.row, %b32.block.wide
+%b32.byte.offset = mul i64 %b32.block.index, %b32.stride
+%b32.q8.offset = mul i64 %b32.block.wide, %q8.record
+%b32.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %b32.q8.offset
+br i1 %int16, label %b32.load16, label %b32.load8
+b32.load16:
+%b32.value16 = call float @recipe.block32.i16(i32 %b32.kind, ptr addrspace(1) %weights, i64 %b32.byte.offset, ptr addrspace(3) %b32.q8.ptr, i32 %b32.slice.local)
+br label %b32.loaded.done
+b32.load8:
+%b32.value8 = call float @recipe.block32.slice(i32 %b32.kind, ptr addrspace(1) %weights, i64 %b32.byte.offset, ptr addrspace(3) %b32.q8.ptr, i32 %b32.slice.local)
+br label %b32.loaded.done
+b32.loaded.done:
+%b32.loaded = phi float [ %b32.value16, %b32.load16 ], [ %b32.value8, %b32.load8 ]
+%b32.value.active = select i1 %channel.active, float %b32.loaded, float %state.zero
+%b32.sum.next = call float @recipe.state.add(float %b32.sum, float %b32.value.active)
+%b32.slice.next = add i32 %b32.slice, %width
+br label %b32.slice.ready
+b32.slice.ready:
+br label %b32.sum.loop
+b32.sum.done:
+br label %sum.done
+sum.loop:
+%k = phi i32 [ %lane, %b32.check ], [ %lane, %exact.b32.check ], [ %k.next, %weight.ready ]
+%sum = phi float [ %state.zero, %b32.check ], [ %state.zero, %exact.b32.check ], [ %sum.next, %weight.ready ]
+%k.more = icmp ult i32 %k, %terms
+br i1 %k.more, label %sum.step, label %sum.done
+sum.step:
+%k.wide = zext i32 %k to i64
+%weight.local.index = add i64 %channel.offset, %k.wide
+%weight.decode.index = add i64 %weight.base.wide, %weight.local.index
+%weight.packed = icmp ne i32 %decode, 0
+br i1 %weight.packed, label %weight.packed.load, label %weight.dense.load
+weight.dense.load:
+%weight.ptr = getelementptr inbounds float, ptr addrspace(1) %weights, i64 %weight.local.index
+%weight.dense.model = load float, ptr addrspace(1) %weight.ptr, align 4
+br label %weight.ready
+weight.packed.load:
+%weight.packed.model = call float @recipe.model.decode(ptr addrspace(1) %weights, i64 %weight.decode.index, i32 %decode)
+br label %weight.ready
+weight.ready:
+%weight.model = phi float [ %weight.dense.model, %weight.dense.load ], [ %weight.packed.model, %weight.packed.load ]
+%input.channel = zext i32 %k to i64
+%input.offset = mul i64 %input.channel, %in.length.wide
+%input.index = add i64 %input.offset, %position
+%input.ptr = getelementptr inbounds float, ptr addrspace(1) %input, i64 %input.index
+%input.model = load float, ptr addrspace(1) %input.ptr, align 4
+%weight.wide = call float @recipe.decode(float %weight.model)
+%input.wide = call float @recipe.decode(float %input.model)
+%product.raw = call float @recipe.state.mul(float %weight.wide, float %input.wide)
+%product = select i1 %channel.active, float %product.raw, float %state.zero
+%sum.next = call float @recipe.state.add(float %sum, float %product)
+%k.next = add i32 %k, %width
+br label %sum.loop
+sum.done:
+%sum.final = phi float [ %sum, %sum.loop ], [ %q4b.result, %q4b.exit ], [ %q4.sum, %q4.sum.done ], [ %q6.sum, %q6.sum.done ], [ %q6b.result, %q6b.exit ], [ %b32.sum, %b32.sum.done ], [ %exact.q4.sum, %exact.q4.done ], [ %exact.q6.sum, %exact.q6.done ], [ %exact.b32.sum, %exact.b32.done ]
+%reduce.offset.initial = udiv i32 %width, 2
+br label %reduce.loop
+reduce.loop:
+%reduce.offset = phi i32 [ %reduce.offset.initial, %sum.done ], [ %reduce.offset.next, %reduce.step ]
+%reduced = phi float [ %sum.final, %sum.done ], [ %reduced.next, %reduce.step ]
+%reduce.more = icmp ugt i32 %reduce.offset, 0
+br i1 %reduce.more, label %reduce.step, label %reduce.done
+reduce.step:
+%partner.lane = xor i32 %lane, %reduce.offset
+%partner.index = mul i32 %partner.lane, 4
+%partner = call float @recipe.wave.partner(float %reduced, i32 %partner.index)
+%reduced.next = call float @recipe.state.add(float %reduced, float %partner)
+%reduce.offset.next = udiv i32 %reduce.offset, 2
+br label %reduce.loop
+reduce.done:
+%owner = icmp eq i32 %lane, 0
+%store = and i1 %owner, %channel.active
+br i1 %store, label %bias.select, label %job.done
+bias.select:
+%bias.base = mul i32 %out.channels, %terms
+%bias.index = add i32 %bias.base, %channel
+%bias.wide.index = zext i32 %bias.index to i64
+br i1 %has.bias, label %bias.load, label %bias.zero
+bias.load:
+%bias.decode.index = add i64 %weight.base.wide, %bias.wide.index
+%bias.packed = icmp ne i32 %decode, 0
+br i1 %bias.packed, label %bias.packed.load, label %bias.dense.load
+bias.dense.load:
+%bias.ptr = getelementptr inbounds float, ptr addrspace(1) %weights, i64 %bias.wide.index
+%bias.dense.model = load float, ptr addrspace(1) %bias.ptr, align 4
+br label %bias.ready
+bias.packed.load:
+%bias.packed.model = call float @recipe.model.decode(ptr addrspace(1) %weights, i64 %bias.decode.index, i32 %decode)
+br label %bias.ready
+bias.zero:
+%bias.zero.model = call float @recipe.encode(float %state.zero)
+br label %bias.ready
+bias.ready:
+%bias.model = phi float [ %bias.dense.model, %bias.dense.load ], [ %bias.packed.model, %bias.packed.load ], [ %bias.zero.model, %bias.zero ]
+%bias.wide = call float @recipe.decode(float %bias.model)
+%sum.bias = call float @recipe.state.add(float %reduced, float %bias.wide)
+%bias.now = and i1 %has.bias, %chunk.first
+%sum.value = select i1 %bias.now, float %sum.bias, float %reduced
+%output.channel = zext i32 %channel to i64
+%out.length.wide = zext i32 %out.length to i64
+%output.channel.base = mul i64 %output.channel, %out.length.wide
+%output.index = add i64 %output.channel.base, %position
+%output.ptr = getelementptr inbounds float, ptr addrspace(1) %output, i64 %output.index
+; A later chunk adds the partial the earlier chunks left in the output; the
+; first chunk reads nothing there.
+br i1 %chunk.first, label %prior.none, label %prior.load
+prior.load:
+%prior.model = load float, ptr addrspace(1) %output.ptr, align 4
+%prior.wide = call float @recipe.decode(float %prior.model)
+%sum.carried = call float @recipe.state.add(float %sum.value, float %prior.wide)
+br label %prior.none
+prior.none:
+%sum.total = phi float [ %sum.value, %bias.ready ], [ %sum.carried, %prior.load ]
+%result.model = call float @recipe.encode(float %sum.total)
+%result.positive = call i1 @recipe.ogt(float %result.model, float 0.0)
+%result.activated = select i1 %result.positive, float %result.model, float 0.0
+%relu.now = and i1 %relu, %chunk.last
+%result = select i1 %relu.now, float %result.activated, float %result.model
+store float %result, ptr addrspace(1) %output.ptr, align 4
+br label %job.done
+job.done:
+%job.next = add i32 %job, %groups
+br label %job.loop
+chunk.done:
+call void @llvm.nvvm.barrier0()
+%chunk.next = add i32 %chunk.base, %chunk.terms
+%chunk.more = icmp ult i32 %chunk.next, %terms
+br i1 %chunk.more, label %chunk.loop, label %position.done
+position.done:
+%position.next = add i32 %position.index, 1
+br label %position.loop
+exit:
+ret void
+}
+define internal void @contraction_forward_body(
+ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
+i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #3 { entry:
+%one = icmp eq i32 %out.span, 1
+%kernel.zero = icmp eq i32 %kernel, 0
+%rows.one = icmp eq i32 %rows, 1
+%reverse.off = xor i1 %reverse, true
+%accumulate.off = xor i1 %accumulate, true
+%relu.off = xor i1 %relu, true
+%transpose.off = xor i1 %transpose, true
+%fast.a = and i1 %one, %kernel.zero
+%fast.b = and i1 %fast.a, %rows.one
+%fast.c = and i1 %fast.b, %reverse.off
+%fast.d = and i1 %fast.c, %accumulate.off
+%fast.e = and i1 %fast.d, %relu.off
+%fast.f = and i1 %fast.e, %transpose.off
+%block = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+%width = call i32 @recipe.wavefront.width()
+%waves = udiv i32 %block, %width
+%waves.ok = icmp ugt i32 %waves, 0
+%width.ok = icmp ugt i32 %width, 1
+%wave.available = and i1 %waves.ok, %width.ok
+; An int sum is an int dot at every position, not only the single-position
+; decode: block weights whose dot the wave body has send the whole span there.
+%blocked.q4 = call i1 @recipe.model.q4k(i32 %decode)
+%blocked.q6 = call i1 @recipe.model.q6k(i32 %decode)
+%blocked.kind = call i32 @recipe.model.block32(i32 %decode)
+%blocked.b32 = icmp ne i32 %blocked.kind, 0
+%blocked.k = or i1 %blocked.q4, %blocked.q6
+%blocked.rem256 = urem i32 %in.channels, 256
+%blocked.a256 = icmp eq i32 %blocked.rem256, 0
+%blocked.rem32 = urem i32 %in.channels, 32
+%blocked.a32 = icmp eq i32 %blocked.rem32, 0
+%blocked.ok.k = and i1 %blocked.k, %blocked.a256
+%blocked.ok.b32 = and i1 %blocked.b32, %blocked.a32
+%blocked = or i1 %blocked.ok.k, %blocked.ok.b32
+%span.ok = or i1 %one, %blocked
+%wave.a = and i1 %span.ok, %kernel.zero
+%wave.b = and i1 %wave.a, %rows.one
+%wave.c = and i1 %wave.b, %reverse.off
+%wave.d = and i1 %wave.c, %accumulate.off
+%wave.e = and i1 %wave.d, %relu.off
+%wave.f = and i1 %wave.e, %transpose.off
+%wave.or.blocked = or i1 %wave.available, %blocked
+%wave.fast = and i1 %wave.f, %wave.or.blocked
+br i1 %wave.fast, label %wave, label %scalar.check
+wave:
+call void @contraction_forward_gemv_wave_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
+ret void
+scalar.check:
+br i1 %fast.f, label %scalar, label %gemm
+scalar:
+call void @contraction_forward_gemv_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
+ret void
+gemm:
+call void @contraction_forward_gemm_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
+ret void
+}
+; The part of one unit (a block, or a run of smaller blocks) of row %row of a
+; packed sum: the run dot of every place in the unit against the staged column,
+; scaled by the slot's routing weight for an expert's down table; zero when the
+; unit is inactive.
+
+; Row %out.row of a packed sum at %position: the sum plus the bias on the first
+; chunk, plus what earlier chunks left in the output, rectified on the last chunk.
+
+; Rows of a plain sum over stored weights at tiles of four positions from
+; %out.begin, one row per lane as in the lane body: each decoded weight adds
+; into the lane's four positions, the last tile's past the window left unused.
+; It takes a window of two positions or more whole, and none when the window
+; is one position or the tile cannot hold a unit for four positions.
+
+; Rows of a sum over stored weights at the positions %out.begin to
+; %out.begin + %out.span, one row per lane: the lanes of a wave take adjacent
+; rows and decode the same unit of their rows at a time, reading one staged
+; input value together. A team of waves takes a group of rows and splits their
+; units; the team's first wave adds the parts and stores the rows. The modes
+; are the row body's: a plain sum, an expert's gate or up table, and an
+; expert's down table. It returns the positions it took: none when the tile
+; cannot hold a unit, a position routes to more than 64 slots, or a unit of a
+; down table would reach into the next slot.
+
+; Rows of a sum over stored weights at the positions %out.begin to %out.begin +
+; %out.span, for any stored format with a run dot. Mode 0 reads row r of the
+; weight; mode 1 (an expert's gate or up table) reads row r % hidden of the
+; expert the position routed to slot r / hidden; mode 2 (an expert's down
+; table) reads, for the inputs of slot s, row r of slot s's expert and scales
+; that slot's part by its routing weight. A wave takes as many whole rows as
+; fill its lanes with units (a block, or a run of smaller blocks): lane l works
+; on unit l of the wave's rows, every lane runs the same place in its unit at
+; a time, and each adds its row's part into the wave's row sums.
+
+
+define internal void @contraction_forward_gemm_body(
+ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
+i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
+; A packed node passes a nonzero decoder selector and keeps its weights in the stored
+; representation, so every weight read decodes one element instead of loading one.
+%weight.packed = icmp ne i32 %decode, 0 %weight.dense = xor i1 %weight.packed, true
+; The running sums live in the arithmetic type for the whole K extent and are
+; rounded to the model type once, at the store. Staging the operands in tiles
+; therefore cannot move a rounding point.
+%sums = alloca [4 x float], align 4 %state.zero = call float @recipe.state.from.u1(i1 false) %lid = call i32 @llvm.nvvm.read.ptx.sreg.tid.x() %group = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x() %block = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x() %groups = udiv i32 %threads, %block
+%in.channels.wide = zext i32 %in.channels to i64 %in.length.wide = zext i32 %in.length to i64 %out.channels.wide = zext i32 %out.channels to i64 %out.length.wide = zext i32 %out.length to i64 %rows.wide = zext i32 %rows to i64 %out.begin.wide = zext i32 %out.begin to i64 %out.span.wide = zext i32 %out.span to i64 %weight.base.wide = add i64 %weight.base, 0
+%in.elements = mul i32 %in.channels, %in.length %in.elements.wide = mul i64 %in.channels.wide, %in.length.wide %out.elements.wide = mul i64 %out.channels.wide, %out.length.wide %is.conv = icmp ne i32 %kernel, 0 %span = select i1 %is.conv, i32 %kernel, i32 1 %terms = mul i32 %in.channels, %span %terms.wide = zext i32 %terms to i64 %m.total = mul i32 %rows, %out.span
+%m.short = icmp ult i32 %tile.m, %m.total %m.tile.clamped = select i1 %m.short, i32 %tile.m, i32 %m.total %m.tile.empty = icmp eq i32 %m.tile.clamped, 0 %m.tile = select i1 %m.tile.empty, i32 1, i32 %m.tile.clamped %n.short = icmp ult i32 %tile.n, %out.channels %n.tile = select i1 %n.short, i32 %tile.n, i32 %out.channels %k.short = icmp ult i32 %tile.k, %terms %k.tile = select i1 %k.short, i32 %tile.k, i32 %terms
+%m.adjusted = add i32 %m.total, %m.tile %m.numerator = sub i32 %m.adjusted, 1 %m.tiles = udiv i32 %m.numerator, %m.tile %n.adjusted = add i32 %out.channels, %n.tile %n.numerator = sub i32 %n.adjusted, 1 %n.tiles = udiv i32 %n.numerator, %n.tile %jobs = mul i32 %m.tiles, %n.tiles br label %job.loop job.loop:
+%job = phi i32 [ %group, %entry ], [ %job.next, %job.done ] %job.more = icmp ult i32 %job, %jobs br i1 %job.more, label %job.step, label %exit job.step:
+%m.group.short = icmp ult i32 %m.tiles, 4 %m.group.limit = select i1 %m.group.short, i32 %m.tiles, i32 4 %group.width = mul i32 %m.group.limit, %n.tiles %group.index = udiv i32 %job, %group.width %m.group.base = mul i32 %group.index, %m.group.limit %m.group.remaining = sub i32 %m.tiles, %m.group.base %m.group.tail = icmp ult i32 %m.group.remaining, %m.group.limit %m.group.count = select i1 %m.group.tail, i32 %m.group.remaining, i32 %m.group.limit %group.local = urem i32 %job, %group.width %m.group.local = urem i32 %group.local, %m.group.count %m.tile.index = add i32 %m.group.base, %m.group.local %n.tile.index = udiv i32 %group.local, %m.group.count %m.base = mul i32 %m.tile.index, %m.tile %n.base = mul i32 %n.tile.index, %n.tile
+%m.remaining = sub i32 %m.total, %m.base %m.partial = icmp ult i32 %m.remaining, %m.tile %m.count = select i1 %m.partial, i32 %m.remaining, i32 %m.tile %n.remaining = sub i32 %out.channels, %n.base %n.partial = icmp ult i32 %n.remaining, %n.tile %n.count = select i1 %n.partial, i32 %n.remaining, i32 %n.tile %m.base.wide = zext i32 %m.base to i64 %n.base.wide = zext i32 %n.base to i64
+%m.lanes.adjusted = add i32 %m.count, 2 %m.lanes.numerator = sub i32 %m.lanes.adjusted, 1 %m.lanes = udiv i32 %m.lanes.numerator, 2 %n.lanes.adjusted = add i32 %n.count, 2 %n.lanes.numerator = sub i32 %n.lanes.adjusted, 1 %n.lanes = udiv i32 %n.lanes.numerator, 2
+; A lane owns one output position; the lanes left over at the same output
+; position each own a share of the K chunks, so a skinny output tile still
+; drives the whole workgroup.
+%lanes = call i32 @contraction_output_lanes(i32 %m.lanes, i32 %n.lanes, i32 %block)
+%k.lanes.raw = udiv i32 %block, %lanes
+%k.lanes.some = icmp ugt i32 %k.lanes.raw, 0
+%k.lanes = select i1 %k.lanes.some, i32 %k.lanes.raw, i32 1
+%active.lanes = mul i32 %lanes, %k.lanes
+%lane.active = icmp ult i32 %lid, %active.lanes
+%output.lane.raw = urem i32 %lid, %lanes
+%output.lane = select i1 %lane.active, i32 %output.lane.raw, i32 0
+%lane.k.raw = udiv i32 %lid, %lanes
+%lane.k = select i1 %lane.active, i32 %lane.k.raw, i32 0
+%lane.owner = icmp eq i32 %lane.k, 0
+%lane.store = and i1 %lane.active, %lane.owner
+%method.store = call i1 @contraction_vector_store_lane(i1 %lane.store, i32 %lid)
+%lane.n = udiv i32 %output.lane, %m.lanes %lane.m = urem i32 %output.lane, %m.lanes
+%output.m.base = mul i32 %lane.m, 2 %output.n.base = mul i32 %lane.n, 2 br label %sum.init.loop sum.init.loop:
+%sum.init = phi i32 [ 0, %job.step ], [ %sum.init.next, %sum.init.step ] %sum.init.more = icmp ult i32 %sum.init, 4 br i1 %sum.init.more, label %sum.init.step, label %sum.init.done
+sum.init.step: %sum.init.ptr = getelementptr [4 x float], ptr %sums, i32 0, i32 %sum.init store float %state.zero, ptr %sum.init.ptr, align 4 %sum.init.next = add i32 %sum.init, 1 br label %sum.init.loop
+sum.init.done:
+br label %tile.loop
+tile.loop:
+%term.base = phi i32 [ 0, %sum.init.done ], [ %term.next, %tile.done ] %term.base.wide = zext i32 %term.base to i64 %k.remaining = sub i32 %terms, %term.base %k.partial = icmp ult i32 %k.remaining, %k.tile %k.count = select i1 %k.partial, i32 %k.remaining, i32 %k.tile
+%a.project = icmp eq i32 %span, 1
+%a.unit = icmp eq i32 %in.length, 1
+%a.contiguous = and i1 %a.project, %a.unit
+%a.fragment.remainder = urem i32 %k.count, 16
+%a.fragment.full = icmp eq i32 %a.fragment.remainder, 0
+%a.gate = and i1 %reverse, %relu %a.ungated = xor i1 %a.gate, true %a.vector.shape = and i1 %a.contiguous, %a.fragment.full %a.vector = and i1 %a.vector.shape, %a.ungated
+%a.width = select i1 %a.vector, i32 16, i32 1
+%a.columns = udiv i32 %k.count, %a.width
+%b.fragment.remainder = urem i32 %k.count, 16
+%b.fragment.full = icmp eq i32 %b.fragment.remainder, 0 %b.direct = xor i1 %transpose, true %b.contiguous = and i1 %b.fragment.full, %b.direct %b.vector = and i1 %b.contiguous, %weight.dense
+%b.width = select i1 %b.vector, i32 16, i32 1
+%b.rows = udiv i32 %k.count, %b.width
+%a.count = mul i32 %m.count, %a.columns %b.count = mul i32 %n.count, %b.rows %load.count = add i32 %a.count, %b.count br label %load.loop load.loop:
+%load = phi i32 [ %lid, %tile.loop ], [ %load.next, %load.advance ] %load.more = icmp ult i32 %load, %load.count br i1 %load.more, label %load.classify, label %load.done load.classify: %load.a = icmp ult i32 %load, %a.count br i1 %load.a, label %load.a.step, label %load.b.step
+load.a.step: %a.m = udiv i32 %load, %a.columns %a.column = urem i32 %load, %a.columns %a.k = mul i32 %a.column, %a.width %a.global = add i32 %m.base, %a.m %a.row = udiv i32 %a.global, %out.span %a.position.local = urem i32 %a.global, %out.span %a.position = add i32 %a.position.local, %out.begin %a.row.wide = zext i32 %a.row to i64 %a.position.wide = zext i32 %a.position to i64 %a.row.base = mul i64 %a.row.wide, %in.elements.wide %a.term = add i32 %term.base, %a.k %a.term.wide = zext i32 %a.term to i64
+%a.tile.index = call i32 @contraction_vector_a_index(i32 %a.k, i32 %a.m, i32 %tile.m, i32 %tile.k)
+br i1 %a.vector, label %load.a.vector, label %load.a.scalar
+load.a.vector:
+%a.vector.index = add i64 %a.row.base, %a.term.wide
+%a.vector.source = getelementptr inbounds float, ptr addrspace(1) %input, i64 %a.vector.index
+%a.vector.value = load <16 x float>, ptr addrspace(1) %a.vector.source, align 4
+call void @contraction_stage_a_fragment(<16 x float> %a.vector.value, i32 %a.k, i32 %a.m, i32 %tile.m, i32 %tile.k)
+br label %load.advance
+load.a.scalar:
+%a.loaded = call float @contraction_input( ptr addrspace(1) %input, i64 %a.row.base, i32 %a.position, i32 %a.term, i32 %span, i32 %in.length, i1 %is.conv )
+br i1 %a.gate, label %load.a.activation, label %load.a.ready
+load.a.activation:
+%a.activation.channel = mul i64 %a.term.wide, %in.length.wide %a.activation.local = add i64 %a.activation.channel, %a.position.wide %a.activation.index = add i64 %a.row.base, %a.activation.local %a.activation.ptr = getelementptr inbounds float, ptr addrspace(1) %activation, i64 %a.activation.index %a.activation.value = load float, ptr addrspace(1) %a.activation.ptr, align 2 %a.activation.positive = call i1 @recipe.ogt(float %a.activation.value, float 0.0) %a.gated = select i1 %a.activation.positive, float %a.loaded, float 0.0
+br label %load.a.ready
+load.a.ready:
+%a.value = phi float [ %a.loaded, %load.a.scalar ], [ %a.gated, %load.a.activation ]
+br label %load.store
+load.b.step: %b.local = sub i32 %load, %a.count %b.n = udiv i32 %b.local, %b.rows %b.row = urem i32 %b.local, %b.rows %b.k = mul i32 %b.row, %b.width %b.n.wide = zext i32 %b.n to i64 %b.k.wide = zext i32 %b.k to i64 %b.channel = add i64 %n.base.wide, %b.n.wide %b.channel.base = mul i64 %b.channel, %terms.wide %b.term = add i64 %term.base.wide, %b.k.wide
+%b.direct.index = add i64 %b.channel.base, %b.term %b.out.channels.wide = zext i32 %out.channels to i64 %b.transpose.base = mul i64 %b.term, %b.out.channels.wide %b.transpose.index = add i64 %b.transpose.base, %b.channel %b.index = select i1 %transpose, i64 %b.transpose.index, i64 %b.direct.index %b.tile.base = mul i32 %tile.m, %tile.k %b.tile.local = call i32 @contraction_vector_b_index(i32 %b.k, i32 %b.n, i32 %tile.n, i32 %tile.k) %b.tile.index = add i32 %b.tile.base, %b.tile.local
+br i1 %b.vector, label %load.b.vector, label %load.b.scalar
+load.b.vector:
+%b.vector.source = getelementptr inbounds float, ptr addrspace(1) %weights, i64 %b.index
+%b.vector.value = load <16 x float>, ptr addrspace(1) %b.vector.source, align 4
+call void @contraction_stage_b_terms(<16 x float> %b.vector.value, i32 %b.k, i32 %b.n, i32 %tile.m, i32 %tile.n, i32 %tile.k)
+br label %load.advance
+load.b.scalar:
+br i1 %weight.packed, label %load.b.packed, label %load.b.direct
+load.b.direct:
+%b.ptr = getelementptr inbounds float, ptr addrspace(1) %weights, i64 %b.index
+%b.loaded = load float, ptr addrspace(1) %b.ptr, align 4
+br label %load.b.ready
+load.b.packed:
+%b.decode.index = add i64 %weight.base.wide, %b.index
+%b.decoded = call float @recipe.model.decode(ptr addrspace(1) %weights, i64 %b.decode.index, i32 %decode)
+br label %load.b.ready
+load.b.ready:
+%b.value = phi float [ %b.loaded, %load.b.direct ], [ %b.decoded, %load.b.packed ]
+br label %load.store
+load.store: %load.value = phi float [ %a.value, %load.a.ready ], [ %b.value, %load.b.ready ] %load.tile.index = phi i32 [ %a.tile.index, %load.a.ready ], [ %b.tile.index, %load.b.ready ] %load.tile.ptr = getelementptr [0 x float], ptr addrspace(3) @contraction_tile_f32, i32 0, i32 %load.tile.index store float %load.value, ptr addrspace(3) %load.tile.ptr, align 4
+br label %load.advance
+load.advance:
+%load.next = add i32 %load, %block br label %load.loop load.done:
+%load.logical.output.edge = or i1 %m.partial, %n.partial
+%load.logical.edge = or i1 %load.logical.output.edge, %k.partial
+%load.m.edge = icmp ult i32 %m.count, %tile.m
+%load.n.edge = icmp ult i32 %n.count, %tile.n
+%load.k.edge = icmp ult i32 %k.count, %tile.k
+%load.schedule.output.edge = or i1 %load.m.edge, %load.n.edge
+%load.schedule.edge = or i1 %load.schedule.output.edge, %load.k.edge
+; Zero whenever the staged tile is not completely filled. The logical counts are
+; clamped to the shape, so they miss the case where the tile is wider than the
+; whole operand and the unwritten lanes would read uninitialised local memory.
+%load.vector.edge = or i1 %load.schedule.edge, %load.logical.edge
+br i1 %load.vector.edge, label %load.zero, label %load.ready
+load.zero:
+call void @contraction_zero_edges(i32 %m.count, i32 %n.count, i32 %k.count, i32 %lid, i32 %block, i32 %tile.m, i32 %tile.n, i32 %tile.k)
+br label %load.ready
+load.ready:
+call void @llvm.nvvm.barrier0()
+call void @contraction_vector_accumulate(ptr %sums, i1 %lane.active, i1 %method.store, i32 %lid, i32 %lane.k, i32 %k.lanes, i32 %output.lane, i32 %lanes, i32 %output.m.base, i32 %output.n.base, i32 %m.count, i32 %n.count, i32 %k.count, i32 %tile.m, i32 %tile.n, i32 %tile.k)
+br label %accumulate.done
+accumulate.done:
+call void @llvm.nvvm.barrier0()
+%term.next = add i32 %term.base, %k.count %term.more = icmp ult i32 %term.next, %terms br i1 %term.more, label %tile.done, label %store.loop tile.done: br label %tile.loop store.loop:
+%store.register = phi i32 [ 0, %accumulate.done ], [ %store.register.next, %store.next ] %store.more = icmp ult i32 %store.register, 4 br i1 %store.more, label %store.check, label %job.done
+store.check: %store.output.m.raw = call i32 @contraction_vector_output_m(i32 %lid, i32 %store.register, i32 %m.lanes) %store.output.n.raw = call i32 @contraction_vector_output_n(i32 %lid, i32 %store.register, i32 %m.lanes) %store.register.valid = call i1 @contraction_output_register_valid(i32 %store.register)
+%store.output.m.valid = icmp ult i32 %store.output.m.raw, %m.count %store.output.n.valid = icmp ult i32 %store.output.n.raw, %n.count %store.output.valid = and i1 %store.output.m.valid, %store.output.n.valid %store.lane.active = and i1 %method.store, %store.output.valid %store.active = and i1 %store.lane.active, %store.register.valid br i1 %store.active, label %store, label %store.next
+store: %store.channel = add i32 %n.base, %store.output.n.raw %store.m.global = add i32 %m.base, %store.output.m.raw %store.m.global.wide = zext i32 %store.m.global to i64 %store.span.wide = zext i32 %out.span to i64 %store.row.wide = udiv i64 %store.m.global.wide, %store.span.wide %store.position.local.wide = urem i64 %store.m.global.wide, %store.span.wide %store.begin.wide = zext i32 %out.begin to i64 %store.position.wide = add i64 %store.position.local.wide, %store.begin.wide %store.output.row.base = mul i64 %store.row.wide, %out.elements.wide
+%store.channel.wide = zext i32 %store.channel to i64 %store.output.channel.base = mul i64 %store.channel.wide, %out.length.wide %store.output.local = add i64 %store.output.channel.base, %store.position.wide %store.output.index = add i64 %store.output.row.base, %store.output.local %store.output.ptr = getelementptr inbounds float, ptr addrspace(1) %output, i64 %store.output.index
+%store.bias.base = mul i64 %out.channels.wide, %terms.wide %store.channel.offset = zext i32 %store.channel to i64 %store.bias.index = add i64 %store.bias.base, %store.channel.offset
+br i1 %weight.packed, label %store.bias.packed, label %store.bias.direct
+store.bias.direct:
+%store.bias.ptr = getelementptr inbounds float, ptr addrspace(1) %weights, i64 %store.bias.index
+%store.bias.loaded = load float, ptr addrspace(1) %store.bias.ptr, align 4
+br label %store.bias.ready
+store.bias.packed:
+%store.bias.decode.index = add i64 %weight.base.wide, %store.bias.index
+%store.bias.decoded = call float @recipe.model.decode(ptr addrspace(1) %weights, i64 %store.bias.decode.index, i32 %decode)
+br label %store.bias.ready
+store.bias.ready:
+%store.bias = phi float [ %store.bias.loaded, %store.bias.direct ], [ %store.bias.decoded, %store.bias.packed ]
+%store.sum.ptr = getelementptr [4 x float], ptr %sums, i32 0, i32 %store.register %store.sum.wide = load float, ptr %store.sum.ptr, align 4 %store.sum = call float @recipe.encode(float %store.sum.wide)
+%store.biased = call float @recipe.add(float %store.sum, float %store.bias) %store.raw = select i1 %has.bias, float %store.biased, float %store.sum %store.forward = xor i1 %reverse, true %store.activate = and i1 %relu, %store.forward %store.positive = call i1 @recipe.ogt(float %store.raw, float 0.0) %store.activated = select i1 %store.positive, float %store.raw, float 0.0 %store.result = select i1 %store.activate, float %store.activated, float %store.raw %store.prior = load float, ptr addrspace(1) %store.output.ptr, align 2 %store.accumulated = call float @recipe.add(float %store.prior, float %store.result) %store.value = select i1 %accumulate, float %store.accumulated, float %store.result store float %store.value, ptr addrspace(1) %store.output.ptr, align 4 br label %store.next
+store.next: %store.register.next = add i32 %store.register, 1 br label %store.loop job.done: %job.next = add i32 %job, %groups br label %job.loop exit: ret void }
+
+; Rotary embedding over the first %rotated channels of a fused QKV row: inside
+; each head the channel pairs (i, i + dims/2) below %dims rotate by
+; position * base^(-2i/dims). With %reverse the transpose rotation is added
+; into %output, which makes the same body the adjoint pass.
+
+; The adjoint twin: the same angles and coefficients, read from a state-typed delta
+; and added into a state-typed previous, so nothing on the adjoint side is rounded.
+
+; Hyper-connection stream bodies. A stream row holds %lanes copies of
+; %channels channels, lane l at channels [l * channels, (l + 1) * channels).
+; Reverse bodies add into their adjoints; every element belongs to one thread.
+; Output element %p of the widened batch copies the input channel of its lane.
+
+; Source element %p of the narrow batch sums the adjoints of its lanes in lane order.
+
+; Output element %p of the narrow batch is the gate-weighted mean of its lanes: the sum in lane order times 1 / lanes; without a gate every lane weighs one.
+; A pick of lane l + 1 reads lane l alone; pick 0 is the gated mean of the lanes.
+
+; Stream element %p receives gate * dh / lanes, and its gate receives stream * dh / lanes.
+
+; Output element %p of the widened batch is its lane's write gate times the branch output channel.
+; A pick of lane l + 1 writes the branch into lane l and zeros every other lane.
+
+; Branch element %p sums gate * adjoint over its lanes in lane order.
+
+; Gate element %p (one per row, lane, and position) sums branch * adjoint over its channels in channel order.
+
+; Channel-group sum. Output element %p of a [rows][groups][length] batch sums the
+; %width channels of its group at its position, in channel order.
+
+; Input element %p receives the adjoint of its group at its position.
+
+; Causal depthwise convolution. Output element %p of a [rows][channels][length]
+; batch sums %kernel positions of its own channel, tap j reading position
+; t - (kernel - 1 - j) * dilation, with positions before the start reading zero.
+
+; One position of a depthwise causal convolution over a buffer that holds only
+; its window: a tap behind the window reads the channel's history, the last
+; (kernel - 1) * dilation inputs before the window, or zero when %fresh.
+
+; After the first %span positions of a window, %target takes channel %channel's
+; history, the last %tail inputs, in place when it is %history itself: from the
+; window as far back as it reaches, then from the older history (zero when %fresh).
+; One thread walks a channel in order, so each slot reads an older slot first.
+
+; Input element %p receives tap j times the adjoint at position t + (kernel - 1 - j) * dilation while that position exists.
+
+; Tap %p (channel * kernel + j) sums input * adjoint over every row and position in order and writes its gradient.
+
+; log(1 + exp(x)) taken on the negative side so a large x cannot overflow.
+
+; One position of the gated delta rule for one head. The state at %work.base is
+; read and written in place: S <- decay * S + write * k' (v - k S), and the
+; output o = q S is stored when %store is set. Every sum walks the head in
+; ascending order, so the position update never depends on the chunk it sits in.
+; One value column of one position of the gated delta rule: the column's
+; cells of the state at %work.base are read and written in place, and the
+; column's output is stored when %store is set. Columns never read each other.
+
+
+; Copies one value column of a pair's live state to the kept copy at %at.
+
+; One row, head and value column of the gated delta rule at inference: the
+; live state carries across windows, starts at zero at position 0, and walks
+; only the window's positions.
+
+; One row and head of the gated delta rule. The sequence walks in chunks of
+; %chunk positions and the carried state is committed at every chunk start, so a
+; chunk of one commits each decode step. The chunk never reaches the arithmetic.
+
+; One position of the gated delta rule in reverse. %previous indexes the state
+; before the position and the state adjoint at %adjoint.base is carried
+; backward. The two head vectors at %vector.base hold the readout error and the
+; key adjoint weight in that order. The return value is this position's
+; contribution to the decay scale gradient.
+
+; One row and head of the gated delta rule in reverse. Each chunk is replayed
+; forward from its committed entry state so the state before every position is
+; available, then the chunk is walked backward. The decay scale gradient lands
+; in this pair's partial for the fold below.
+
+; Decay scale %p sums its per-row partials in row order and writes the gradient.
+
+; Mixture routing bodies. Scores and weights hold %experts values per position,
+; expert e of position t at [e * length + t] within the row.
+; Position %p keeps its %top highest scores, ties to the lower expert, under a
+; softmax over the kept scores, and zero elsewhere. The weights buffer holds
+; the selection marks until the last pass overwrites them.
+; One expert unnormalized routing score: exp(score - maximum) under a softmax,
+; the logistic of the score under a sigmoid.
+
+; The router of one position on one wave: each lane holds the experts
+; lane, lane + width, ..., and the wave picks the top scores one at a time by
+; a wave maximum that prefers the lower expert on a tie, as the serial scan
+; does. The maximum, the total and the written weights follow the serial body.
+
+; The routing weights of one position. The top scores are kept by rank, scored
+; by softmax over every expert or by sigmoid, and divided by the kept total when
+; the block renormalizes. A plain softmax divides by every expert instead, which
+; is the evaluate-all-then-mask reference; a plain sigmoid divides by nothing.
+
+; The routing adjoint of one position. Each score receives its own slope over
+; the divisor times its delta less the kept mean; renormalizing confines that to
+; the kept experts, while a plain softmax also reaches the experts it dropped.
+
+; Mixture dispatch bodies. A position selects the experts whose routing weight
+; is not zero; slot j is the j-th of those in ascending expert order. The gate
+; and up tables hold [expert][hidden][channel], the down table holds
+; [expert][channel][hidden].
+; Expert %p lists the positions routed to it, in ascending position order, as
+; (position, slot) pairs after the per-expert counts at the front of %context.
+
+; Output element %p of a gate or up projection reads one row of the slice
+; belonging to the (slot + 1)-th selected expert of its position.
+
+; Input element %p of a gate or up projection collects every selected expert's
+; column, in ascending expert order.
+
+; Weight element %p of a gate or up table sums over the positions routed to its
+; own expert, in the bucket order.
+
+; The bucket of an expert starts after every lower expert's positions.
+
+; Output element %p sums the selected experts' down projections under their
+; routing weights, in ascending expert order.
+
+; Hidden element %p of the gated product receives its own expert's column of
+; the down table under its routing weight.
+
+; Weight element %p of the down table sums over the positions routed to its own
+; expert, in the bucket order.
+
+; Position %p sends each selected expert's down projection back to its own
+; routing weight, in ascending expert order.
+
+
+
+
+
+
+
+; Whole-grid inference attention for one query. The ordinary context's two
+; statistics planes temporarily hold one packed state float per score; the
+; dedicated K/V context keeps the settled history in the cache type.
+
+
+
+; True when the query keeps the block that holds this key. Each query owns one
+; row of block scores followed by one admission flag per block.
+
+; The indexer planes live in their own arena, the side projection's output: one
+; row holds %index.heads query heads of %index.width channels, then one raw key
+; plane of %index.width channels, each channel %length positions long. The
+; reference caches the raw key plane, pools a block by mean, then applies the
+; key norm and rotary at the block position.
+
+; Normalize one indexed key dimension. A trained score uses the deferred key
+; scale from the normalization node (the query scales occupy the first
+; index.heads*width entries), and receives a raw pooled mean. The unscored path
+; returns its cached mean because the key plane was normalized before pooling.
+
+; Rotate one normalized pooled key dimension at its block position. This is the
+; same half-width pairing as rope_body, with the block start as position.
+
+; Compatibility wrapper retained for callers that need one transformed
+; representative dimension.
+
+; The running sum of indexer keys of one key block, extended by the keys of the
+; block that lie in the forward window `begin..end`. A block whose first key
+; lies in the window starts from zero; one that began earlier keeps the sum an
+; earlier window left, so a decode step adds one key to one block. When
+; %block.cached, a block whose last key the window reaches also stores its
+; representative, which no later query changes, in %block.cache.
+
+; The representative of query %p's own block in dimension %d, pooled over the
+; block's keys up to the query and stored in the query's slot after the
+; complete blocks' representatives.
+
+; Block scores and the selection threshold of one query. Every indexer query
+; head scores every causal block representative, the heads' scores add, and
+; the threshold is the score of the keep-th best, so a query keeps every block
+; whose score reaches it.
+; Block %block's score for query %p: the sum over indexer heads of the rectified
+; dot of the head's query with the block representative, rounded to the model
+; type after each head as the whole-row body stores it.
+
+; Block %block is kept for query %p while fewer than %keep blocks score above it,
+; an equal score ranking the earlier block first.
+
+
+
+
+; One query of llama.cpp's CPU attention, in its order: the query rounded to
+; the cache type, each key's dot in four 16-lane accumulators of fused
+; multiply-adds folded by halves, the keys walked in position order under an
+; online softmax whose exponentials come from the CPU's libm, the values
+; accumulated in the cache type (one fma, rounded, per key), the sum as
+; fma(S, ms, vs), and the output the accumulator times one over the sum.
+
+
+
+
+
+
+
+
+
+ attributes #0 = { nounwind } attributes #1 = { alwaysinline nounwind } attributes #3 = { noinline nounwind }
+; Fully unroll the product loop so each insertelement uses a constant lane index
+; and the accumulator vector remains in registers.
+!0 = distinct !{!0, !1}
+!1 = !{!"llvm.loop.unroll.full"}
+; A router wave scans its experts with every load issued at once, so each
+; pick waits on one load latency rather than one per expert slot.
+!2 = distinct !{!2, !1}
+!3 = distinct !{!3, !1}
+!4 = distinct !{!4, !1}
+!5 = distinct !{!5, !1}
+
+
+
+
+
+
+
+declare float @llvm.copysign.f32(float, float)
+define internal i32 @recipe.dot4.su(i32 %a, i32 %b) #1 { entry:
+%a0.s = lshr i32 %a, 0
+%a0 = and i32 %a0.s, 255
+%b0.s = shl i32 %b, 24
+%b0 = ashr i32 %b0.s, 24
+%a0.f = sitofp i32 %a0 to float
+%b0.f = sitofp i32 %b0 to float
+%p0 = fmul float %a0.f, %b0.f
+%a1.s = lshr i32 %a, 8
+%a1 = and i32 %a1.s, 255
+%b1.s = shl i32 %b, 16
+%b1 = ashr i32 %b1.s, 24
+%a1.f = sitofp i32 %a1 to float
+%b1.f = sitofp i32 %b1 to float
+%p1 = fmul float %a1.f, %b1.f
+%s1 = fadd float %p0, %p1
+%a2.s = lshr i32 %a, 16
+%a2 = and i32 %a2.s, 255
+%b2.s = shl i32 %b, 8
+%b2 = ashr i32 %b2.s, 24
+%a2.f = sitofp i32 %a2 to float
+%b2.f = sitofp i32 %b2 to float
+%p2 = fmul float %a2.f, %b2.f
+%s2 = fadd float %s1, %p2
+%a3.s = lshr i32 %a, 24
+%a3 = and i32 %a3.s, 255
+%b3.s = shl i32 %b, 0
+%b3 = ashr i32 %b3.s, 24
+%a3.f = sitofp i32 %a3 to float
+%b3.f = sitofp i32 %b3 to float
+%p3 = fmul float %a3.f, %b3.f
+%s3 = fadd float %s2, %p3
+%result = fptosi float %s3 to i32
+ret i32 %result
+}
+define internal i32 @recipe.dot4.ss(i32 %a, i32 %b) #1 { entry:
+%a0.s = shl i32 %a, 24
+%a0 = ashr i32 %a0.s, 24
+%b0.s = shl i32 %b, 24
+%b0 = ashr i32 %b0.s, 24
+%a0.f = sitofp i32 %a0 to float
+%b0.f = sitofp i32 %b0 to float
+%p0 = fmul float %a0.f, %b0.f
+%a1.s = shl i32 %a, 16
+%a1 = ashr i32 %a1.s, 24
+%b1.s = shl i32 %b, 16
+%b1 = ashr i32 %b1.s, 24
+%a1.f = sitofp i32 %a1 to float
+%b1.f = sitofp i32 %b1 to float
+%p1 = fmul float %a1.f, %b1.f
+%s1 = fadd float %p0, %p1
+%a2.s = shl i32 %a, 8
+%a2 = ashr i32 %a2.s, 24
+%b2.s = shl i32 %b, 8
+%b2 = ashr i32 %b2.s, 24
+%a2.f = sitofp i32 %a2 to float
+%b2.f = sitofp i32 %b2 to float
+%p2 = fmul float %a2.f, %b2.f
+%s2 = fadd float %s1, %p2
+%a3.s = shl i32 %a, 0
+%a3 = ashr i32 %a3.s, 24
+%b3.s = shl i32 %b, 0
+%b3 = ashr i32 %b3.s, 24
+%a3.f = sitofp i32 %a3 to float
+%b3.f = sitofp i32 %b3 to float
+%p3 = fmul float %a3.f, %b3.f
+%s3 = fadd float %s2, %p3
+%result = fptosi float %s3 to i32
+ret i32 %result
+}
+define internal float @recipe.model.decode(ptr addrspace(1) %matrix, i64 %index, i32 %node) #1 {
+entry:
+switch i32 %node, label %decode.absent [
+]
+decode.absent:
+unreachable
+}
+
+
+
+@recipe_knobs = addrspace(1) externally_initialized global i64 0, align 8
+
+
+
+
+
+
+define internal i1 @recipe.model.q4k(i32 %node) #1 {
+entry:
+switch i32 %node, label %q4k.no [
+]
+q4k.yes:
+ret i1 true
+q4k.no:
+ret i1 false
+}
+define internal i32 @recipe.model.int.width(i32 %node) #1 {
+entry:
+switch i32 %node, label %width.default [
+]
+width.default:
+ret i32 0
+}
+define internal i1 @recipe.model.int.activations(i32 %node) #1 {
+entry:
+switch i32 %node, label %int.no [
+]
+int.yes:
+ret i1 true
+int.no:
+ret i1 false
+}
+define internal i32 @recipe.model.int.step(i32 %node) #1 {
+entry:
+switch i32 %node, label %step.default [
+]
+step.default:
+ret i32 32
+}
+define internal i1 @recipe.model.tail(i32 %node) #1 {
+entry:
+switch i32 %node, label %tail.no [
+]
+tail.yes:
+ret i1 true
+tail.no:
+ret i1 false
+}
+define internal i32 @recipe.tile.bytes() #1 {
+entry:
+ret i32 20560
+}
+define internal i32 @recipe.model.plane.kind(i32 %node, i32 %plane) #1 {
+entry:
+switch i32 %node, label %kind.none [
+]
+kind.none:
+ret i32 0
+}
+define internal i32 @recipe.model.plane.rows(i32 %node) #1 {
+entry:
+switch i32 %node, label %rows.none [
+]
+rows.none:
+ret i32 -1
+}
+define internal i64 @recipe.model.plane.base(i32 %node) #1 {
+entry:
+switch i32 %node, label %base.none [
+]
+base.none:
+ret i64 0
+}
+define internal i1 @recipe.model.q6k(i32 %node) #1 {
+entry:
+switch i32 %node, label %q6k.no [
+]
+q6k.yes:
+ret i1 true
+q6k.no:
+ret i1 false
+}
+define internal i32 @recipe.model.block32(i32 %node) #1 {
+entry:
+switch i32 %node, label %kind.0 [
+]
+kind.1:
+ret i32 1
+kind.2:
+ret i32 2
+kind.3:
+ret i32 3
+kind.4:
+ret i32 4
+kind.0:
+ret i32 0
+}
+define internal i64 @recipe.model.block32.stride(i32 %node) #1 {
+entry:
+switch i32 %node, label %stride.0 [
+]
+stride.18:
+ret i64 18
+stride.20:
+ret i64 20
+stride.34:
+ret i64 34
+stride.0:
+ret i64 0
+}
+declare void @llvm.assume(i1)
+attributes #4 = { nounwind "nvvm.maxnreg"="128" }
+define internal void @recipe_model_block0(ptr addrspace(1) %samples, ptr addrspace(1) %weights, ptr addrspace(1) %values, ptr addrspace(1) %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end, i32 %tid, i32 %n0.begin, i32 %n0.span) #3 {
+entry:
+%n0.value = getelementptr i8, ptr addrspace(1) %values, i64 0
+%n0.context = getelementptr i8, ptr addrspace(1) %values, i64 72
+%n0.weights = getelementptr i8, ptr addrspace(1) %weights, i64 0
+%clk.n0.zero = icmp eq i32 %tid, 0
+%clk.n0.value = call i64 @recipe.clock()
+%clk.n0.slot = select i1 %clk.n0.zero, i64 56, i64 64
+%clk.n0.ptr = getelementptr i8, ptr addrspace(1) %contexts, i64 %clk.n0.slot
+store i64 %clk.n0.value, ptr addrspace(1) %clk.n0.ptr, align 8
+call void @contraction_forward_body( ptr addrspace(1) %samples, ptr addrspace(1) %n0.weights, ptr addrspace(1) %n0.value, ptr addrspace(1) %samples, i32 %rows, i32 257, i32 1, i32 17, i32 1, i32 %n0.begin, i32 %n0.span, i32 0, i1 false, i1 false, i1 false, i1 false, i1 false, i32 2, i32 18, i32 257, i32 %threads, i64 0, i32 0 )
+call void @grid_barrier(i32 %threads)
+ret void
+}
+define internal void @recipe_model_inference_forward_body(ptr addrspace(1) %samples, ptr addrspace(1) %weights, ptr addrspace(1) %values, ptr addrspace(1) %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end) #1 {
+entry:
+%tid = call i32 @global_id()
+%timing.inference.start.leader = icmp eq i32 %tid, 0
+br i1 %timing.inference.start.leader, label %timing.inference.start.write, label %timing.inference.start.done
+timing.inference.start.write:
+%timing.inference.start.clock = call i64 @recipe.clock()
+%timing.inference.start.base = getelementptr i8, ptr addrspace(1) %contexts, i64 40
+store i64 %timing.inference.start.clock, ptr addrspace(1) %timing.inference.start.base, align 8
+br label %timing.inference.start.done
+timing.inference.start.done:
+%n0.begin = add i32 %begin, 0
+%n0.end = add i32 %end, 0
+%n0.span = sub i32 %n0.end, %n0.begin
+call void @recipe_model_block0(ptr addrspace(1) %samples, ptr addrspace(1) %weights, ptr addrspace(1) %values, ptr addrspace(1) %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end, i32 %tid, i32 %n0.begin, i32 %n0.span)
+%lc.values = getelementptr i8, ptr addrspace(1) %values, i64 0
+%lc.column = getelementptr i8, ptr addrspace(1) %contexts, i64 88
+%lc.position = sub i32 %n0.end, 1
+%lc.position.wide = zext i32 %lc.position to i64
+br label %lc.entry
+lc.entry:
+br label %lc.loop
+lc.loop:
+%lc.c = phi i32 [ %tid, %lc.entry ], [ %lc.c.next, %lc.step ]
+%lc.more = icmp ult i32 %lc.c, 17
+br i1 %lc.more, label %lc.step, label %lc.done
+lc.step:
+%lc.c.wide = zext i32 %lc.c to i64
+%lc.row = mul i64 %lc.c.wide, 1
+%lc.index = add i64 %lc.row, %lc.position.wide
+%lc.from = getelementptr inbounds float, ptr addrspace(1) %lc.values, i64 %lc.index
+%lc.value = load float, ptr addrspace(1) %lc.from
+%lc.to = getelementptr inbounds float, ptr addrspace(1) %lc.column, i64 %lc.c.wide
+store float %lc.value, ptr addrspace(1) %lc.to
+%lc.c.next = add i32 %lc.c, %threads
+br label %lc.loop
+lc.done:
+%timing.inference.end.clock = call i64 @recipe.clock()
+%timing.inference.end.base = getelementptr i8, ptr addrspace(1) %contexts, i64 48
+%timing.inference.end.prior = atomicrmw umax ptr addrspace(1) %timing.inference.end.base, i64 %timing.inference.end.clock monotonic
+ret void
+}
+define protected ptx_kernel void @recipe_model_step(ptr addrspace(1) %samples, ptr addrspace(1) %weights, ptr addrspace(1) %values, ptr addrspace(1) %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end, i32 %training) #4 {
+entry:
+%step.valid = icmp ult i32 %begin, 1
+call void @llvm.assume(i1 %step.valid)
+%rows.valid = icmp ule i32 %rows, 1
+%rows.nonzero = icmp ne i32 %rows, 0
+%rows.bounded = and i1 %rows.valid, %rows.nonzero
+call void @llvm.assume(i1 %rows.bounded)
+%step.end = add nuw i32 %begin, 1
+call void @recipe_model_inference_forward_body(ptr addrspace(1) %samples, ptr addrspace(1) %weights, ptr addrspace(1) %values, ptr addrspace(1) %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %step.end)
+ret void
+}
+define protected ptx_kernel void @recipe_model_forward(ptr addrspace(1) %samples, ptr addrspace(1) %weights, ptr addrspace(1) %values, ptr addrspace(1) %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end, i32 %training) #4 {
+entry:
+call void @recipe_model_inference_forward_body(ptr addrspace(1) %samples, ptr addrspace(1) %weights, ptr addrspace(1) %values, ptr addrspace(1) %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end)
+ret void
+}
+
+
+
+

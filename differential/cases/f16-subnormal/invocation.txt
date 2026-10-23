@@ -1,0 +1,5 @@
+HOME=/home/nate
+reference_mask=unset
+reference_device=nv4
+assembly_mask=4
+expected_UUID=906e6ede6cded0dd5110d1bb8bf2458d

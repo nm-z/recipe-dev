@@ -1,0 +1,4 @@
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-dyadic/weights.bin: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-dyadic/weights.gguf: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-dyadic/input.bin: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-dyadic/shape.txt: OK

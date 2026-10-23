@@ -1,0 +1,4 @@
+b6ef3d29fbc37268cc15babaa1b7e76ddf833023df7ea9a90e64296ca098264b  /home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-real/weights.bin
+89134cab4983f55111abe97be783e64ba3487ec89396dc33060b329b4a738cf7  /home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-real/weights.gguf
+2c3578b2b352ea41e67c1c2052a2eb4f3379a127d8fee6896683632abaf119ce  /home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-real/input.bin
+3d40d6880a600e3813da91f05547ed47ffaa1c48e74f2d766c537944b836a432  /home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-real/shape.txt

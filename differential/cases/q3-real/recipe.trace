@@ -1,0 +1,26 @@
+bind block 0 layer, node 0 Contraction, input 5120x1, output 3x1, offset=0 count=15360, source=-1 tensor weights [5120, 3]
+native schedule block=512 waves=16 registers=4 shared=6825 contractions=[Some(NativeContractionTiles { forward: Tile { m: 2, n: 4, k: 1024 }, gradient: Tile { m: 512, n: 4, k: 1 }, previous: Tile { m: 2, n: 44, k: 3 }, gradient_shape: Tile { m: 5120, n: 3, k: 1 }, parameters: 15360 })] attention=[None]
+layout node 0 slot 0 bytes 12 last 0 retained true source -1 second -2
+precision node 0 block 0 layer, node 0 Contraction, input 5120x1, output 3x1, offset=0 count=15360, source=-1 fp32 kv fp32 device=nv4 stored_formats=q3k:15360 stored_bytes=6720 packed=true shard_rows=0:0:0 shard_terms=0:0:0 run_key=q3k
+native artifact key=recipe-native-d7dd11a145db10bf target=sm_52 arithmetic=fp32 loss=none rows=1 cache=miss path=/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/artifact.cubin
+native source key=recipe-native-d7dd11a145db10bf path=/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.ll
+native compiler key=recipe-native-d7dd11a145db10bf role=NVIDIA LLVM IR compiler command="/usr/bin/clang" "-target" "nvptx64-nvidia-cuda" "-march=sm_52" "-Xclang" "-target-feature" "-Xclang" "+ptx71" "-O2" "-emit-llvm" "-c" "-x" "ir" "/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.ll" "-Xclang" "-mlink-builtin-bitcode" "-Xclang" "/opt/cuda/nvvm/libdevice/libdevice.10.bc" "-o" "/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.bc"
+native compiler key=recipe-native-d7dd11a145db10bf role=NVIDIA PTX code generator command="/usr/bin/llc" "-mtriple=nvptx64-nvidia-cuda" "-mcpu=sm_52" "-mattr=+ptx71" "-O2" "-o" "/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.cubin" "/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.bc"
+native compiler key=recipe-native-d7dd11a145db10bf role=NVIDIA PTX assembler command="/opt/cuda-11.4/bin/ptxas" "-arch=sm_52" "-O3" "-c" "-o" "/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.o.cubin" "/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.ptx"
+native compiler key=recipe-native-d7dd11a145db10bf role=NVIDIA linker command="/opt/cuda-11.4/bin/nvlink" "-arch=sm_52" "/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.o.cubin" "-o" "/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/.recipe-native-3450816-0.cubin"
+native load key=recipe-native-d7dd11a145db10bf path=/home/nate/.cache/recipe/native/recipe-native-d7dd11a145db10bf/artifact.cubin entrypoints=recipe_model_forward
+route layer fp32 -> generic IR
+allocate 20480 bytes on nv4 at 0xf04760000, 1501298688 free after
+allocate 6740 bytes on nv4 at 0xf04765000, 1501298688 free after
+allocate 20 bytes on nv4 at 0xf04766c00, 1501298688 free after
+allocate 3944 bytes on nv4 at 0xf04766e00, 1501298688 free after
+native tape device=nv4 mode=inference rows=1 values=20 contexts=3944 weights=6740 adjoints=1
+allocate 1 bytes on nv4 at 0xf04767e00, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04768000, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04768200, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04768400, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04768600, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04768800, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04768a00, 1501298688 free after
+allocate 24 bytes on nv4 at 0xf04768c00, 1501298688 free after
+clocks window 0..1 ticks device=archy:nv4

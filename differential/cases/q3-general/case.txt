@@ -1,0 +1,9 @@
+format=q3
+source=/home/nate/codex/asm-port/recipe-predict/matvec34-b5994e74ed6f-nv4/fixtures/q3_k-7x256.weights.bin
+input_mode=general
+rows=7
+cols=256
+GGUF_type=11
+GGUF_payload_offset=96
+used_weight_bytes=770
+original_weight_bytes=7810

@@ -1,0 +1,13 @@
+fixture=q5-dyadic format=q5 rows=7 cols=256 payload_equal=1
+fixture=q5-general format=q5 rows=7 cols=256 payload_equal=1
+fixture=q5-real format=q5 rows=3 cols=6144 payload_equal=1
+fixture=q3-dyadic format=q3 rows=7 cols=256 payload_equal=1
+fixture=q3-general format=q3 rows=7 cols=256 payload_equal=1
+fixture=q3-real format=q3 rows=3 cols=5120 payload_equal=1
+fixture=f16-dyadic format=f16 rows=33 cols=257 payload_equal=1
+fixture=f16-general format=f16 rows=33 cols=257 payload_equal=1
+fixture=f16-subnormal format=f16 rows=17 cols=257 payload_equal=1
+fixture=bf16-dyadic format=bf16 rows=33 cols=257 payload_equal=1
+fixture=bf16-general format=bf16 rows=33 cols=257 payload_equal=1
+fixture=bf16-subnormal format=bf16 rows=17 cols=257 payload_equal=1
+fixture=bf16-real format=bf16 rows=3 cols=2560 payload_equal=1

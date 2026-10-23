@@ -1,0 +1,4 @@
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q5-general/weights.bin: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q5-general/weights.gguf: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q5-general/input.bin: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q5-general/shape.txt: OK

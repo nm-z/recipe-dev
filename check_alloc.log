@@ -1,0 +1,5 @@
+init_allocation_failures=6 retained_allocations=0 error=-12
+init_rejected_repetitions=64 retained_allocations=0 error=-22
+encode_rejected_repetitions=128 allocation_failures=2 retained_allocations=0
+decode_rejected_repetitions=128 allocation_failures=1 retained_allocations=0
+other_live_allocation=preserved final_allocations=0 final_bytes=0

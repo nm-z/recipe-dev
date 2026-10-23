@@ -1,0 +1,13 @@
+{
+  "results": [
+    {
+      "failures": [],
+      "file": "/home/nate/codex/asm-port/m04-fuse/m04-56-review.md",
+      "sha256": "b03c19066ee114043875cc9aee71626f115dc7c824de74ee3ef357ec9f4332c7",
+      "status": "PASS"
+    }
+  ],
+  "rules": "/home/nate/ceo-orders/anti-slop-rules.md",
+  "rulesSha256": "ad28a6444c72d9da8c3fcc3fc99004fc2538d071fcd09dfac7ee82e3259d9d52",
+  "rulesSourceChanged": false
+}

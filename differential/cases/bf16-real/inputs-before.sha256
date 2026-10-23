@@ -1,0 +1,4 @@
+843e7b4440f1aa1c65e475b1f238ecedd1a7276704f0f06ddc6d95fd5ce8ab32  /home/nate/codex/asm-port/recipe-fuse/differential/cases/bf16-real/weights.bin
+fd75811f8eaf9a5a11d9d59d8542cf58cb6217d3ff9e5912794c9ffb2c496bdf  /home/nate/codex/asm-port/recipe-fuse/differential/cases/bf16-real/weights.gguf
+fd490c11e8a6fad902baca906fa175d9a2a84911ee8115f8971f2d9bafca7b4e  /home/nate/codex/asm-port/recipe-fuse/differential/cases/bf16-real/input.bin
+8bb37882c4e81c86810f2b992f7d7c1f7ef45a74ac1c8bbbda7406277ffa62e7  /home/nate/codex/asm-port/recipe-fuse/differential/cases/bf16-real/shape.txt

@@ -1,0 +1,347 @@
+--- /home/nate/codex/asm-port/tokenizer/review-fixes/bpe-before.s	2026-10-01 03:56:07.171238567 -0700
++++ /home/nate/codex/asm-port/tokenizer/review-fixes/bpe.s	2026-10-01 03:33:00.788850673 -0700
+@@ -241,6 +241,83 @@
+ 	xor eax,eax
+ .Lbc_done:
+ 	ret
++.Lbp_flag:
++	sub rsp,8
++	call .Lbp_meta
++	add rsp,8
++	cmp rax,-2
++	je .Lflag_missing
++	test rax,rax
++	js .Lflag_done
++	cmp eax,7
++	jne .Lflag_bad
++	cmp rdx,1
++	jne .Lflag_bad
++	movzx eax,byte ptr [rcx]
++	cmp eax,1
++	ja .Lflag_bad
++.Lflag_done:
++	ret
++.Lflag_missing:
++	xor eax,eax
++	ret
++.Lflag_bad:
++	mov rax,-22
++	ret
++.Lbp_special_id:
++	push rbx
++	mov rbx,rdi
++	call .Lbp_meta
++	test rax,rax
++	js .Lid_done
++	cmp rdx,1
++	jne .Lid_bad
++	cmp eax,0
++	je .Lid_u8
++	cmp eax,1
++	je .Lid_i8
++	cmp eax,2
++	je .Lid_u16
++	cmp eax,3
++	je .Lid_i16
++	cmp eax,4
++	je .Lid_u32
++	cmp eax,5
++	je .Lid_i32
++	cmp eax,10
++	je .Lid_64
++	cmp eax,11
++	je .Lid_64
++	jmp .Lid_bad
++.Lid_u8:
++	movzx eax,byte ptr [rcx]
++	jmp .Lid_range
++.Lid_i8:
++	movsx rax,byte ptr [rcx]
++	jmp .Lid_range
++.Lid_u16:
++	movzx eax,word ptr [rcx]
++	jmp .Lid_range
++.Lid_i16:
++	movsx rax,word ptr [rcx]
++	jmp .Lid_range
++.Lid_u32:
++	mov eax,dword ptr [rcx]
++	jmp .Lid_range
++.Lid_i32:
++	movsxd rax,dword ptr [rcx]
++	jmp .Lid_range
++.Lid_64:
++	mov rax,qword ptr [rcx]
++.Lid_range:
++	cmp rax,qword ptr [rbx+BP_COUNT]
++	jae .Lid_bad
++.Lid_done:
++	pop rbx
++	ret
++.Lid_bad:
++	mov rax,-22
++	jmp .Lid_done
+ 	.globl bpe_init
+ 	.type bpe_init,@function
+ bpe_init:
+@@ -250,12 +327,13 @@
+ 	push r14
+ 	push r15
+ 	sub rsp,48
++	xor r12d,r12d
+ 	mov r13,rdi
+ 	mov r14,rsi
+ 	mov edi,BP_CTXSIZE
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Linit_return
++	js .Linit_fail
+ 	mov r12,rax
+ 	mov rdi,rax
+ 	xor eax,eax
+@@ -280,7 +358,7 @@
+ 	shl rdi,4
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Linit_return
++	js .Linit_fail
+ 	mov qword ptr [r12+BP_TOKENS],rax
+ 	mov r14,rax
+ 	xor r15d,r15d
+@@ -320,7 +398,7 @@
+ 	shl rdi,4
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Linit_return
++	js .Linit_fail
+ 	mov qword ptr [r12+BP_THASH],rax
+ 	mov rdi,rax
+ 	mov rcx,rbx
+@@ -354,7 +432,7 @@
+ 	shl rdi,2
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Linit_return
++	js .Linit_fail
+ 	mov qword ptr [r12+BP_SPECIAL],rax
+ 	mov rbx,qword ptr [r12+BP_TYPES]
+ 	test rbx,rbx
+@@ -431,7 +509,7 @@
+ 	shl rdi,4
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Linit_return
++	js .Linit_fail
+ 	mov qword ptr [r12+BP_MHASH],rax
+ 	mov rdi,rax
+ 	mov rcx,rbx
+@@ -441,7 +519,7 @@
+ 	mov rdi,qword ptr [r12+BP_MAXLEN]
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Linit_return
++	js .Linit_fail
+ 	mov qword ptr [r12+BP_SCRATCH],rax
+ 	mov r13,qword ptr [r12+BP_MERGES]
+ 	xor r15d,r15d
+@@ -519,42 +597,56 @@
+ .Linit_flags:
+ 	mov rdi,r12
+ 	lea rsi,[rip+.Lbp_abos]
+-	call .Lbp_meta
+-	cmp eax,7
+-	jne .Linit_eosflag
+-	cmp byte ptr [rcx],0
+-	je .Linit_eosflag
+-	or dword ptr [r12+BP_FLAGS],1
++	call .Lbp_flag
++	test rax,rax
++	js .Linit_fail
++	mov dword ptr [r12+BP_FLAGS],eax
+ .Linit_eosflag:
+ 	mov rdi,r12
+ 	lea rsi,[rip+.Lbp_aeos]
+-	call .Lbp_meta
+-	cmp eax,7
+-	jne .Linit_bosid
+-	cmp byte ptr [rcx],0
+-	je .Linit_bosid
+-	or dword ptr [r12+BP_FLAGS],2
++	call .Lbp_flag
++	test rax,rax
++	js .Linit_fail
++	shl eax,1
++	or dword ptr [r12+BP_FLAGS],eax
+ .Linit_bosid:
++	mov dword ptr [r12+BP_BOS],-1
++	mov dword ptr [r12+BP_EOS],-1
+ 	mov rdi,r12
+ 	lea rsi,[rip+.Lbp_bos]
+-	call .Lbp_meta
++	call .Lbp_special_id
++	cmp rax,-2
++	je .Linit_bos_missing
+ 	test rax,rax
+-	js .Linit_eosid
+-	mov eax,dword ptr [rcx]
++	js .Linit_fail
+ 	mov dword ptr [r12+BP_BOS],eax
++	jmp .Linit_eosid
++.Linit_bos_missing:
++	test dword ptr [r12+BP_FLAGS],1
++	jnz .Linit_bad
+ .Linit_eosid:
+ 	mov rdi,r12
+ 	lea rsi,[rip+.Lbp_eos]
+-	call .Lbp_meta
++	call .Lbp_special_id
++	cmp rax,-2
++	je .Linit_eos_missing
+ 	test rax,rax
+-	js .Linit_done
+-	mov eax,dword ptr [rcx]
++	js .Linit_fail
+ 	mov dword ptr [r12+BP_EOS],eax
++	jmp .Linit_done
++.Linit_eos_missing:
++	test dword ptr [r12+BP_FLAGS],2
++	jnz .Linit_bad
+ .Linit_done:
+ 	mov rax,r12
+ 	jmp .Linit_return
+ .Linit_bad:
+ 	mov rax,-22
++.Linit_fail:
++	mov rbx,rax
++	mov rdi,r12
++	call bpe_destroy
++	mov rax,rbx
+ .Linit_return:
+ 	add rsp,48
+ 	pop r15
+@@ -563,6 +655,30 @@
+ 	pop r12
+ 	pop rbx
+ 	ret
++	.globl bpe_destroy
++	.type bpe_destroy,@function
++bpe_destroy:
++	push rbx
++	mov rbx,rdi
++	test rbx,rbx
++	jz .Ldestroy_done
++	mov rdi,qword ptr [rbx+BP_TOKENS]
++	call heap_free
++	mov rdi,qword ptr [rbx+BP_THASH]
++	call heap_free
++	mov rdi,qword ptr [rbx+BP_MHASH]
++	call heap_free
++	mov rdi,qword ptr [rbx+BP_SPECIAL]
++	call heap_free
++	mov rdi,qword ptr [rbx+BP_SCRATCH]
++	call heap_free
++	mov rdi,rbx
++	call heap_free
++.Ldestroy_done:
++	xor eax,eax
++	pop rbx
++	ret
++	.size bpe_destroy,.-bpe_destroy
+ .Lbp_emit_utf8:
+ 	cmp eax,128
+ 	jae .Leu_two
+@@ -1041,6 +1157,8 @@
+ 	push r14
+ 	push r15
+ 	sub rsp,48
++	xor r14d,r14d
++	mov qword ptr [rsp],0
+ 	mov rbx,rdi
+ 	mov r12,rsi
+ 	mov r13,rsi
+@@ -1052,13 +1170,13 @@
+ 	jc .Lencode_bad
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Lencode_return
++	js .Lencode_fail
+ 	mov r14,rax
+ 	mov rdi,qword ptr [rsp+24]
+ 	shl rdi,2
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Lencode_return
++	js .Lencode_fail
+ 	mov qword ptr [rsp],rax
+ 	xor r15d,r15d
+ 	test dword ptr [rbx+BP_FLAGS],1
+@@ -1086,7 +1204,7 @@
+ 	mov rsi,r13
+ 	call .Lbp_utf8
+ 	test rax,rax
+-	js .Lencode_return
++	js .Lencode_fail
+ 	add qword ptr [rsp+8],rdx
+ 	mov rsi,qword ptr [rsp+8]
+ 	cmp rsi,r13
+@@ -1103,7 +1221,7 @@
+ 	mov rsi,qword ptr [rsp+8]
+ 	call .Lbp_word
+ 	test rax,rax
+-	js .Lencode_return
++	js .Lencode_fail
+ 	mov qword ptr [rsp+16],rax
+ 	mov rdi,rbx
+ 	lea rsi,[r14+r15*4]
+@@ -1128,6 +1246,13 @@
+ 	jmp .Lencode_return
+ .Lencode_bad:
+ 	mov rax,-22
++.Lencode_fail:
++	mov r13,rax
++	mov rdi,qword ptr [rsp]
++	call heap_free
++	mov rdi,r14
++	call heap_free
++	mov rax,r13
+ .Lencode_return:
+ 	add rsp,48
+ 	pop r15
+@@ -1146,6 +1271,7 @@
+ 	push r14
+ 	push r15
+ 	sub rsp,48
++	xor r15d,r15d
+ 	mov r12,rdi
+ 	mov r13,rsi
+ 	mov r14,rdx
+@@ -1166,7 +1292,7 @@
+ .Ldecode_alloc:
+ 	call heap_alloc
+ 	test rax,rax
+-	js .Ldecode_return
++	js .Ldecode_fail
+ 	mov r15,rax
+ 	mov rbx,rax
+ 	mov qword ptr [rsp+16],0
+@@ -1189,7 +1315,7 @@
+ 	jae .Ldecode_next_token
+ 	call .Lbp_utf8
+ 	test rax,rax
+-	js .Ldecode_return
++	js .Ldecode_fail
+ 	mov qword ptr [rsp+24],rdx
+ 	cmp eax,33
+ 	jb .Ldecode_literal
+@@ -1245,6 +1371,11 @@
+ 	jmp .Ldecode_return
+ .Ldecode_bad:
+ 	mov rax,-22
++.Ldecode_fail:
++	mov r12,rax
++	mov rdi,r15
++	call heap_free
++	mov rax,r12
+ .Ldecode_return:
+ 	add rsp,48
+ 	pop r15

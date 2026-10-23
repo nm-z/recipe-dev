@@ -1,0 +1,4 @@
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-real/weights.bin: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-real/weights.gguf: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-real/input.bin: OK
+/home/nate/codex/asm-port/recipe-fuse/differential/cases/q3-real/shape.txt: OK

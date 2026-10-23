@@ -1,0 +1,19 @@
+{
+  "results": [
+    {
+      "failures": [
+        {
+          "element": "Unclassified text; not data, a required standard label, or the literal ask: recipe asm and Source File SHA output text init allocation failures retained",
+          "example": "Core definition: only data, required standard labels, and the literal ask; reader-directed explanations fail.",
+          "rule": "CORE"
+        }
+      ],
+      "file": "/home/nate/codex/asm-port/tokenizer/review-fixes/review.md",
+      "sha256": "aa8c2d073f09fe5d650728a167a9ee7152c27c3be0cef9ac84e3835bc19d721d",
+      "status": "FAIL"
+    }
+  ],
+  "rules": "/home/nate/ceo-orders/anti-slop-rules.md",
+  "rulesSha256": "ad28a6444c72d9da8c3fcc3fc99004fc2538d071fcd09dfac7ee82e3259d9d52",
+  "rulesSourceChanged": false
+}

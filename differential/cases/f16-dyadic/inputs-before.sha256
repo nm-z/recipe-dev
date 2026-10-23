@@ -1,0 +1,4 @@
+855f65cf0b2379eb9890b9890f9a4cc846ed7e3fdd91a0b49af49ff66fb70347  /home/nate/codex/asm-port/recipe-fuse/differential/cases/f16-dyadic/weights.bin
+bf16d7561491e17613c13f1cdde5cdc472ff6be4f0ac7c8ed1e675655ffc43ad  /home/nate/codex/asm-port/recipe-fuse/differential/cases/f16-dyadic/weights.gguf
+87c1d63b9470cfc7217e4c58deec8d1fc299a26d49aa06962514e671889be7ae  /home/nate/codex/asm-port/recipe-fuse/differential/cases/f16-dyadic/input.bin
+67e862830aaa871f08e9e98bccd74c44f3b33bf82709db02cce756cac45172a4  /home/nate/codex/asm-port/recipe-fuse/differential/cases/f16-dyadic/shape.txt

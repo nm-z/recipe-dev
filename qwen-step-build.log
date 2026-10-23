@@ -1,0 +1,9 @@
+as --64 -o build/gguf.o src/gguf.s
+as --64 -o build/ptx_iq4.o src/ptx_iq4.s
+as --64 -o build/ptx_q6.o src/ptx_q6.s
+as --64 -o build/qwen.o src/qwen.s
+as --64 -o build/qwen_model.o src/qwen_model.s
+as --64 -o build/qwen_step.o src/qwen_step.s
+as --64 -o build/qwen_weights.o src/qwen_weights.s
+as --64 -o build/weights.o src/weights.s
+ld -o recipe -dynamic-linker /lib64/ld-linux-x86-64.so.2 build/args.o build/bpe.o build/bpe_unicode.o build/cuda.o build/cuda_runtime.o build/elf.o build/fmt.o build/gguf.o build/heap.o build/main.o build/ptx.o build/ptx_attention.o build/ptx_iq4.o build/ptx_q4.o build/ptx_q6.o build/ptx_transformer.o build/qwen.o build/qwen_model.o build/qwen_step.o build/qwen_weights.o build/rope.o build/sys.o build/weights.o -lc

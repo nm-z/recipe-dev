@@ -1,0 +1,44 @@
+	.intel_syntax noprefix
+	.globl _start
+
+	.section .rodata
+version:
+	.ascii "recipe-asm 0.0.0\n"
+	.set version_length, . - version
+bpe_command:
+	.asciz "tokenize"
+
+	.text
+_start:
+	mov r12, qword ptr [rsp]
+	lea r13, [rsp + 8]
+	mov rdi, rsp
+	and rsp, -16
+	xor ebp, ebp
+	cld
+	call args_init
+	cmp r12, 2
+	jb .bpe_not_command
+	mov rdi, qword ptr [r13 + 8]
+	lea rsi, [rip + bpe_command]
+	xor ecx, ecx
+.bpe_command_compare:
+	mov al, byte ptr [rdi + rcx]
+	cmp al, byte ptr [rsi + rcx]
+	jne .bpe_not_command
+	test al, al
+	jz .bpe_command_run
+	inc rcx
+	jmp .bpe_command_compare
+.bpe_command_run:
+	lea rdi, [r13 + 16]
+	lea rsi, [r12 - 2]
+	call bpe_main
+	mov edi, eax
+	call sys_exit_group
+.bpe_not_command:
+	lea rdi, [rip + version]
+	mov esi, version_length
+	call args_dispatch
+	mov edi, eax
+	call sys_exit_group

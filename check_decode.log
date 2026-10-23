@@ -1,0 +1,5 @@
+model_open=0
+prefill_position=40
+ids=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+decode_tokens=24 generation_seconds=1.717847901 tok_s=13.970969 position=63
+model_close=0

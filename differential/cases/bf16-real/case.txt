@@ -1,0 +1,9 @@
+format=bf16
+source=/home/nate/codex/asm-port/recipe-predict/matvec34-b5994e74ed6f-nv4/fixtures/bf16-real.weights.bin
+input_mode=saved
+rows=3
+cols=2560
+GGUF_type=30
+GGUF_payload_offset=96
+used_weight_bytes=15360
+original_weight_bytes=343040

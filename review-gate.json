@@ -1,0 +1,13 @@
+{
+  "results": [
+    {
+      "failures": [],
+      "file": "/home/nate/codex/asm-port/tokenizer/review-fixes/review.md",
+      "sha256": "5e9b58bf9093c3dea78883243646c8ca25853dc52af47d045c329272512aa4d2",
+      "status": "PASS"
+    }
+  ],
+  "rules": "/home/nate/ceo-orders/anti-slop-rules.md",
+  "rulesSha256": "ad28a6444c72d9da8c3fcc3fc99004fc2538d071fcd09dfac7ee82e3259d9d52",
+  "rulesSourceChanged": false
+}

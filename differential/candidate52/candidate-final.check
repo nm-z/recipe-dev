@@ -1,0 +1,4 @@
+src/ptx_f16.s: OK
+tests/check_f16.rs: OK
+build/ptx_f16.o: OK
+build/check-f16: OK

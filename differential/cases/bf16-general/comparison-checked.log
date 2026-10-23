@@ -1,0 +1,4 @@
+index=0 reference=2.021495104e-1 actual=2.021498680e-1 reference_bits=3e4f0048 actual_bits=3e4f0060 relative_error=1.769125574e-6
+index=14 reference=-1.321748495e-1 actual=-1.321746111e-1 reference_bits=be0758d8 actual_bits=be0758c8 relative_error=1.803811996e-6
+index=27 reference=-1.768813133e-1 actual=-1.768817902e-1 reference_bits=be352060 actual_bits=be352080 relative_error=2.695802904e-6
+format=bf16 rows=33 cols=257 values=33 mismatches=3 bit_mismatches=27 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=2.695802904e-6

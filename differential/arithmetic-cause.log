@@ -1,0 +1,3 @@
+model=strided_fma_butterfly values=33 reference_bit_mismatches=27 assembly_bit_mismatches=0
+model=strided_mul_add_butterfly values=33 reference_bit_mismatches=0 assembly_bit_mismatches=27
+model=consecutive_fma_ordered values=33 reference_bit_mismatches=28 assembly_bit_mismatches=31
