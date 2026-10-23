@@ -1,0 +1,4 @@
+model blocks=1 tensors=30/1224 build_seconds=0.024
+placed load_seconds=16.531
+prefill_seconds=0.049 tg=27.253 tok/s
+text="所谓udelonisоне"

@@ -1,0 +1,2 @@
+model blocks=12 tensors=315/1224 build_seconds=0.025
+==1313292== NVPROF is profiling process 1313292, command: /home/nate/codex/flashnext/probe-target/release/recipe-script-1313249

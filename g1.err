@@ -1,0 +1,4 @@
+model blocks=1 tensors=30/1224 build_seconds=0.024
+placed load_seconds=6.153
+prefill_seconds=6.994 tg=545.778 tok/s
+text="所谓"

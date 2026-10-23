@@ -1,0 +1,5 @@
+import fs from "fs";const t=fs.readFileSync(process.argv[2],"utf8").split("\n");
+let nodes=[];for(const l of t){const m=l.match(/^precision node (\d+) block (\d+) (\S+), node (\d+) (\S+), input (\S+), output (\S+),.*format (\S+)/);if(m&&nodes.length===+m[1])nodes.push({op:m[5],fmt:m[8]});}
+const agg=w=>{const ls=t.filter(l=>l.startsWith("clocks window "+w+" "));const g=ls.length>6?ls.slice(ls.length-6):ls;let off=0;const by={};for(const l of g){const ticks=[...l.matchAll(/n(\d+):(\d+)/g)].map(m=>[+m[1],+m[2]]);for(const[i,v] of ticks){const n=nodes[off+i];const k=n.op+(/Contr|Expert/.test(n.op)?"/"+n.fmt:"");by[k]=(by[k]||0)+v;}off+=ticks.length+1;}return by;};
+const a=agg(process.argv[3]),b=agg(process.argv[4]);const keys=[...new Set([...Object.keys(a),...Object.keys(b)])].sort((x,y)=>(b[y]||0)-(a[y]||0)-((b[x]||0)-(a[x]||0)));
+let ta=0,tb=0;for(const k of keys){ta+=a[k]||0;tb+=b[k]||0;console.log(k.padEnd(22),((a[k]||0)/1e6).toFixed(1).padStart(7),((b[k]||0)/1e6).toFixed(1).padStart(7),"ms");}console.log("total",(ta/1e6).toFixed(1),(tb/1e6).toFixed(1));

@@ -1,0 +1,32 @@
+| model                          |       size |     params | backend    | ngl |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | --------------: | -------------------: |
+[New LWP 203877]
+[New LWP 203876]
+[New LWP 203875]
+[New LWP 203874]
+[New LWP 203873]
+[New LWP 203872]
+[New LWP 203871]
+[New LWP 203870]
+[New LWP 203869]
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/usr/lib/libthread_db.so.1".
+0x00007f94226a0952 in ?? () from /usr/lib/libc.so.6
+#0  0x00007f94226a0952 in ?? () from /usr/lib/libc.so.6
+#1  0x00007f942270550b in wait4 () from /usr/lib/libc.so.6
+#2  0x00007f942294e85b in ggml_print_backtrace () from /home/nate/codex/qwen-topkfix-bin/libggml-base.so.0
+#3  0x00007f942294e9be in ggml_abort () from /home/nate/codex/qwen-topkfix-bin/libggml-base.so.0
+#4  0x00007f9419a62cf2 in ggml_cuda_error(char const*, char const*, char const*, int, char const*) () from /home/nate/codex/qwen-topkfix-bin/libggml-cuda.so.0
+#5  0x00007f9419a70f19 in void ggml_cuda_mul_mat_cublas_impl<(ggml_type)30>(ggml_backend_cuda_context&, ggml_tensor const*, ggml_tensor const*, ggml_tensor*) () from /home/nate/codex/qwen-topkfix-bin/libggml-cuda.so.0
+#6  0x00007f9419a77828 in ggml_backend_cuda_graph_compute(ggml_backend*, ggml_cgraph*) () from /home/nate/codex/qwen-topkfix-bin/libggml-cuda.so.0
+#7  0x00007f942296de07 in ggml_backend_sched_graph_compute_async () from /home/nate/codex/qwen-topkfix-bin/libggml-base.so.0
+#8  0x00007f9421cf4f89 in llama_context::graph_compute(ggml_cgraph*, bool) () from /home/nate/codex/qwen-topkfix-bin/libllama.so.0
+#9  0x00007f9421cf7e2e in llama_context::process_ubatch(llama_ubatch const&, llm_graph_type, llama_memory_context_i*, ggml_status&) () from /home/nate/codex/qwen-topkfix-bin/libllama.so.0
+#10 0x00007f9421cff1cf in llama_context::decode(llama_batch const&) () from /home/nate/codex/qwen-topkfix-bin/libllama.so.0
+#11 0x00007f9421d004cc in llama_decode () from /home/nate/codex/qwen-topkfix-bin/libllama.so.0
+#12 0x00007f9422d4e61a in test_prompt(llama_context*, int, int, int) () from /home/nate/codex/qwen-topkfix-bin/libllama-bench-impl.so
+#13 0x00007f9422d5b01c in llama_bench(int, char**) () from /home/nate/codex/qwen-topkfix-bin/libllama-bench-impl.so
+#14 0x00007f9422627781 in ?? () from /usr/lib/libc.so.6
+#15 0x00007f94226278b9 in __libc_start_main () from /usr/lib/libc.so.6
+#16 0x000055de2a20b295 in _start ()
+[Inferior 1 (process 203867) detached]

@@ -1,0 +1,8 @@
+WARNING: Ignored open failure for pid 2181055
+Error:
+Failure to open event 'cpu-clock' on PMU 'software' which will be removed.
+The sys_perf_event_open() syscall failed for event (cpu-clock): No such process
+"dmesg | grep -i perf" may provide additional information.
+
+Error:
+Failure to open any events for recording.

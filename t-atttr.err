@@ -1,0 +1,4 @@
+split=[19, 17, 19, 18, 26, 1] prompt=" \n = Robert Boulter = \n \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 200"
+draft=1 prefill_seconds=3.179 generation_seconds=2.524 tok_s=4.75 drafted=7 accepted=3
+ids=[15, 641, 1216, 9434, 303, 279, 17557, 18986, 24164, 561, 997, 372]
+text="0 . He appeared in the BBC drama documentary The Reck"

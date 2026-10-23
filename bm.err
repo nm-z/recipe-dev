@@ -1,0 +1,4 @@
+model blocks=12 tensors=315/1224 build_seconds=0.024
+placed load_seconds=10.164 split=[19, 8]
+prefill_seconds=0.176 tg=6.327 tok/s
+text="orbusakmackewanugiritallum购aghernownRESTRICTândiaehujordtof"

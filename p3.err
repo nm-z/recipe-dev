@@ -1,0 +1,5 @@
+model blocks=48 tensors=1224/1224 build_seconds=0.031
+
+thread 'main' (204888) panicked at recipe.rs:14836:113:
+total 467.979 GiB  available 7.746 GiB  model size 466.398 GiB  buffer size 1.582 GiB  n-gram table 26.822 GiB (28800138240 bytes) in RAM, outside allocation total; gathered rows included in buffer size
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

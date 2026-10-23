@@ -1,0 +1,329 @@
+precision node 0 block 0 embed, node 0 Gather, input 1x256, output 2560x256, offset=0 count=0, source=-1 fp32 kv fp32
+precision node 1 block 1 hyper, node 1 Expand, input 2560x256, output 10240x256, offset=0 count=0, source=0 fp32 kv fp32
+precision node 2 block 1 hyper, node 2 Normalize, input 10240x256, output 10240x256, offset=0 count=10240, source=1 fp32 kv fp32
+precision node 3 block 1 hyper, node 3 Contraction, input 10240x256, output 320x256, offset=10240 count=3276800, source=2 fp32 kv fp32
+precision node 4 block 1 hyper, node 4 Elementwise, input 320x256, output 320x256, offset=10240 count=0, source=3 fp32 kv fp32
+precision node 5 block 1 hyper, node 5 Elementwise, input 320x256, output 320x256, offset=10240 count=0, source=4 fp32 kv fp32
+precision node 6 block 1 hyper, node 6 Contraction, input 320x256, output 10240x256, offset=10240 count=3276800, source=5 fp32 kv fp32
+precision node 7 block 1 hyper, node 7 Elementwise, input 10240x256, output 10240x256, offset=10240 count=0, source=6 fp32 kv fp32
+precision node 8 block 1 hyper, node 8 Contraction, input 10240x256, output 4x256, offset=10240 count=40960, source=2 fp32 kv fp32
+precision node 9 block 1 hyper, node 9 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=8 fp32 kv fp32
+precision node 10 block 1 hyper, node 10 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=9 fp32 kv fp32
+precision node 11 block 1 hyper, node 11 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=10 fp32 kv fp32
+precision node 12 block 1 hyper, node 12 Read, input 10240x256, output 2560x256, offset=51200 count=0, source=2 fp32 kv fp32
+precision node 13 block 1 delta, node 13 Contraction, input 2560x256, output 96x256, offset=51200 count=245856, source=12 fp32 kv fp32
+precision node 14 block 1 delta, node 14 Contraction, input 2560x256, output 10240x256, offset=297056 count=26214400, source=12 fp32 kv fp32
+precision node 15 block 1 delta, node 15 Dconv, input 10240x256, output 10240x256, offset=297056 count=40960, source=14 fp32 kv fp32
+precision node 16 block 1 delta, node 16 Elementwise, input 10240x256, output 10240x256, offset=338016 count=0, source=15 fp32 kv fp32
+precision node 17 block 1 delta, node 17 Normalize, input 10240x256, output 10240x256, offset=338016 count=0, source=16 fp32 kv fp32
+precision node 18 block 1 delta, node 18 Delta, input 10240x256, output 6144x256, offset=338016 count=48, source=17 fp32 kv fp32
+precision node 19 block 1 delta, node 19 Normalize, input 6144x256, output 6144x256, offset=338064 count=6144, source=18 fp32 kv fp32
+precision node 20 block 1 delta, node 20 Contraction, input 2560x256, output 6144x256, offset=344208 count=15728640, source=12 fp32 kv fp32
+precision node 21 block 1 delta, node 21 Elementwise, input 6144x256, output 6144x256, offset=344208 count=0, source=20 fp32 kv fp32
+precision node 22 block 1 delta, node 22 Elementwise, input 6144x256, output 6144x256, offset=344208 count=0, source=19 fp32 kv fp32
+precision node 23 block 1 delta, node 23 Contraction, input 6144x256, output 2560x256, offset=344208 count=15728640, source=22 fp32 kv fp32
+precision node 24 block 1 hyper, node 24 Outer, input 2560x256, output 10240x256, offset=344208 count=0, source=23 fp32 kv fp32
+precision node 25 block 1 hyper, node 25 Elementwise, input 10240x256, output 10240x256, offset=344208 count=0, source=24 fp32 kv fp32
+precision node 26 block 2 hyper, node 26 Normalize, input 10240x256, output 10240x256, offset=344208 count=10240, source=25 fp32 kv fp32
+precision node 27 block 2 hyper, node 27 Contraction, input 10240x256, output 320x256, offset=354448 count=3276800, source=26 fp32 kv fp32
+precision node 28 block 2 hyper, node 28 Elementwise, input 320x256, output 320x256, offset=354448 count=0, source=27 fp32 kv fp32
+precision node 29 block 2 hyper, node 29 Elementwise, input 320x256, output 320x256, offset=354448 count=0, source=28 fp32 kv fp32
+precision node 30 block 2 hyper, node 30 Contraction, input 320x256, output 10240x256, offset=354448 count=3276800, source=29 fp32 kv fp32
+precision node 31 block 2 hyper, node 31 Elementwise, input 10240x256, output 10240x256, offset=354448 count=0, source=30 fp32 kv fp32
+precision node 32 block 2 hyper, node 32 Contraction, input 10240x256, output 4x256, offset=354448 count=40960, source=26 fp32 kv fp32
+precision node 33 block 2 hyper, node 33 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=32 fp32 kv fp32
+precision node 34 block 2 hyper, node 34 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=33 fp32 kv fp32
+precision node 35 block 2 hyper, node 35 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=34 fp32 kv fp32
+precision node 36 block 2 hyper, node 36 Read, input 10240x256, output 2560x256, offset=395408 count=0, source=26 fp32 kv fp32
+precision node 37 block 2 moe, node 37 Contraction, input 2560x256, output 512x256, offset=395408 count=1310720, source=36 fp32 kv fp32
+precision node 38 block 2 moe, node 38 TopK, input 512x256, output 512x256, offset=1706128 count=0, source=37 fp32 kv fp32
+precision node 39 block 2 moe, node 39 ExpertIn, input 2560x256, output 6400x256, offset=1706128 count=838860800, source=36 fp32 kv fp32
+precision node 40 block 2 moe, node 40 ExpertIn, input 2560x256, output 6400x256, offset=1706128 count=838860800, source=36 fp32 kv fp32
+precision node 41 block 2 moe, node 41 Elementwise, input 6400x256, output 6400x256, offset=1706128 count=0, source=39 fp32 kv fp32
+precision node 42 block 2 moe, node 42 Elementwise, input 6400x256, output 6400x256, offset=1706128 count=0, source=41 fp32 kv fp32
+precision node 43 block 2 moe, node 43 ExpertOut, input 6400x256, output 2560x256, offset=1706128 count=838860800, source=42 fp32 kv fp32
+precision node 44 block 2 moe, node 44 Contraction, input 2560x256, output 1x256, offset=1706128 count=2560, source=36 fp32 kv fp32
+precision node 45 block 2 moe, node 45 Elementwise, input 1x256, output 1x256, offset=1708688 count=0, source=44 fp32 kv fp32
+precision node 46 block 2 moe, node 46 ExpertIn, input 2560x256, output 640x256, offset=1708688 count=1638400, source=36 fp32 kv fp32
+precision node 47 block 2 moe, node 47 ExpertIn, input 2560x256, output 640x256, offset=1708688 count=1638400, source=36 fp32 kv fp32
+precision node 48 block 2 moe, node 48 Elementwise, input 640x256, output 640x256, offset=1708688 count=0, source=46 fp32 kv fp32
+precision node 49 block 2 moe, node 49 Elementwise, input 640x256, output 640x256, offset=1708688 count=0, source=48 fp32 kv fp32
+precision node 50 block 2 moe, node 50 ExpertOut, input 640x256, output 2560x256, offset=1708688 count=1638400, source=49 fp32 kv fp32
+precision node 51 block 2 moe, node 51 Elementwise, input 2560x256, output 2560x256, offset=1708688 count=0, source=43 fp32 kv fp32
+precision node 52 block 2 hyper, node 52 Outer, input 2560x256, output 10240x256, offset=1708688 count=0, source=51 fp32 kv fp32
+precision node 53 block 2 hyper, node 53 Elementwise, input 10240x256, output 10240x256, offset=1708688 count=0, source=52 fp32 kv fp32
+precision node 54 block 3 layer, node 54 Normalize, input 10240x256, output 10240x256, offset=1708688 count=10240, source=53 fp32 kv fp32
+precision node 55 block 3 layer, node 55 Contraction, input 10240x256, output 320x256, offset=1718928 count=3276800, source=54 fp32 kv fp32
+precision node 56 block 3 layer, node 56 Elementwise, input 320x256, output 320x256, offset=1718928 count=0, source=55 fp32 kv fp32
+precision node 57 block 3 layer, node 57 Elementwise, input 320x256, output 320x256, offset=1718928 count=0, source=56 fp32 kv fp32
+precision node 58 block 3 layer, node 58 Contraction, input 320x256, output 10240x256, offset=1718928 count=3276800, source=57 fp32 kv fp32
+precision node 59 block 3 layer, node 59 Elementwise, input 10240x256, output 10240x256, offset=1718928 count=0, source=58 fp32 kv fp32
+precision node 60 block 3 layer, node 60 Read, input 10240x256, output 2560x256, offset=1718928 count=0, source=54 fp32 kv fp32
+precision node 61 block 3 layer, node 61 Contraction, input 2560x256, output 248320x256, offset=1718928 count=635699200, source=60 fp32 kv fp32
+layout node 0 slot 0 bytes 2621440 last 1 retained false source -1 second -2
+layout node 1 slot 2621440 bytes 10485760 last 25 retained false source 0 second -2
+layout node 2 slot 13107208 bytes 10485760 last 12 retained false source 1 second -2
+layout node 3 slot 23601160 bytes 327680 last 4 retained false source 2 second -2
+layout node 4 slot 23928848 bytes 327680 last 5 retained false source 3 second -2
+layout node 5 slot 24256536 bytes 327680 last 6 retained false source 4 second -2
+layout node 6 slot 24584224 bytes 10485760 last 7 retained false source 5 second -2
+layout node 7 slot 35069992 bytes 10485760 last 12 retained false source 6 second -2
+layout node 8 slot 45555760 bytes 4096 last 9 retained false source 2 second -2
+layout node 9 slot 45559864 bytes 4096 last 10 retained false source 8 second -2
+layout node 10 slot 45563968 bytes 4096 last 11 retained false source 9 second -2
+layout node 11 slot 45568072 bytes 4096 last 24 retained false source 10 second -2
+layout node 12 slot 45572176 bytes 2621440 last 20 retained false source 2 second 7
+layout node 13 slot 48193624 bytes 98304 last 18 retained true source 12 second -2
+layout node 14 slot 48291936 bytes 10485760 last 15 retained true source 12 second -2
+layout node 15 slot 58777704 bytes 10485760 last 16 retained false source 14 second -2
+layout node 16 slot 69263472 bytes 10485760 last 17 retained false source 15 second -2
+layout node 17 slot 79749240 bytes 10485760 last 18 retained true source 16 second -2
+layout node 18 slot 90300536 bytes 6291456 last 19 retained false source 17 second 13
+layout node 19 slot 96591992 bytes 6291456 last 22 retained false source 18 second -2
+layout node 20 slot 102981752 bytes 6291456 last 21 retained false source 12 second -2
+layout node 21 slot 109273216 bytes 6291456 last 22 retained false source 20 second -2
+layout node 22 slot 115564680 bytes 6291456 last 23 retained false source 19 second 21
+layout node 23 slot 121856144 bytes 2621440 last 24 retained false source 22 second -2
+layout node 24 slot 124477592 bytes 10485760 last 25 retained false source 23 second 11
+layout node 25 slot 134963360 bytes 10485760 last 53 retained false source 24 second 1
+layout node 26 slot 145449128 bytes 10485760 last 36 retained false source 25 second -2
+layout node 27 slot 155934888 bytes 327680 last 28 retained false source 26 second -2
+layout node 28 slot 156262576 bytes 327680 last 29 retained false source 27 second -2
+layout node 29 slot 156590264 bytes 327680 last 30 retained false source 28 second -2
+layout node 30 slot 156917952 bytes 10485760 last 31 retained false source 29 second -2
+layout node 31 slot 167403720 bytes 10485760 last 36 retained false source 30 second -2
+layout node 32 slot 177889488 bytes 4096 last 33 retained false source 26 second -2
+layout node 33 slot 177893592 bytes 4096 last 34 retained false source 32 second -2
+layout node 34 slot 177897696 bytes 4096 last 35 retained false source 33 second -2
+layout node 35 slot 177901800 bytes 4096 last 52 retained false source 34 second -2
+layout node 36 slot 177905904 bytes 2621440 last 47 retained false source 26 second 31
+layout node 37 slot 180527352 bytes 524288 last 38 retained false source 36 second -2
+layout node 38 slot 181051648 bytes 524288 last 43 retained false source 37 second -2
+layout node 39 slot 181575944 bytes 6553600 last 41 retained false source 36 second 38
+layout node 40 slot 188129544 bytes 6553600 last 42 retained false source 36 second 38
+layout node 41 slot 194683144 bytes 6553600 last 42 retained false source 39 second -2
+layout node 42 slot 201236744 bytes 6553600 last 43 retained false source 41 second 40
+layout node 43 slot 188129544 bytes 2621440 last 51 retained false source 42 second 38
+layout node 44 slot 23592968 bytes 1024 last 45 retained false source 36 second -2
+layout node 45 slot 23593992 bytes 1024 last 50 retained false source 44 second -2
+layout node 46 slot 190750984 bytes 655360 last 48 retained false source 36 second 45
+layout node 47 slot 191406344 bytes 655360 last 49 retained false source 36 second 45
+layout node 48 slot 192061704 bytes 655360 last 49 retained false source 46 second -2
+layout node 49 slot 190750984 bytes 655360 last 50 retained false source 48 second 47
+layout node 50 slot 191406344 bytes 2621440 last 51 retained false source 49 second 45
+layout node 51 slot 194027784 bytes 2621440 last 52 retained false source 43 second 50
+layout node 52 slot 196649224 bytes 10485760 last 53 retained false source 51 second 35
+layout node 53 slot 207134984 bytes 10485760 last 54 retained false source 52 second 25
+layout node 54 slot 188129544 bytes 10485760 last 60 retained false source 53 second -2
+layout node 55 slot 198615304 bytes 327680 last 56 retained false source 54 second -2
+layout node 56 slot 198942984 bytes 327680 last 57 retained false source 55 second -2
+layout node 57 slot 198615304 bytes 327680 last 58 retained false source 56 second -2
+layout node 58 slot 217620776 bytes 10485760 last 59 retained false source 57 second -2
+layout node 59 slot 228106544 bytes 10485760 last 60 retained false source 58 second -2
+layout node 60 slot 238592312 bytes 2621440 last 61 retained false source 54 second 59
+layout node 61 slot 241213760 bytes 254279680 last 61 retained true source 60 second -2
+layout node 0 slot 0 bytes 2621440 last 1 retained false source -1 second -2
+layout node 1 slot 2621440 bytes 10485760 last 25 retained false source 0 second -2
+layout node 2 slot 13107208 bytes 10485760 last 12 retained false source 1 second -2
+layout node 3 slot 23601160 bytes 327680 last 4 retained false source 2 second -2
+layout node 4 slot 23928848 bytes 327680 last 5 retained false source 3 second -2
+layout node 5 slot 24256536 bytes 327680 last 6 retained false source 4 second -2
+layout node 6 slot 24584224 bytes 10485760 last 7 retained false source 5 second -2
+layout node 7 slot 35069992 bytes 10485760 last 12 retained false source 6 second -2
+layout node 8 slot 45555760 bytes 4096 last 9 retained false source 2 second -2
+layout node 9 slot 45559864 bytes 4096 last 10 retained false source 8 second -2
+layout node 10 slot 45563968 bytes 4096 last 11 retained false source 9 second -2
+layout node 11 slot 45568072 bytes 4096 last 24 retained false source 10 second -2
+layout node 12 slot 45572176 bytes 2621440 last 20 retained false source 2 second 7
+layout node 13 slot 48193624 bytes 98304 last 18 retained true source 12 second -2
+layout node 14 slot 48291936 bytes 10485760 last 15 retained true source 12 second -2
+layout node 15 slot 58777704 bytes 10485760 last 16 retained false source 14 second -2
+layout node 16 slot 69263472 bytes 10485760 last 17 retained false source 15 second -2
+layout node 17 slot 79749240 bytes 10485760 last 18 retained true source 16 second -2
+layout node 18 slot 90300536 bytes 6291456 last 19 retained false source 17 second 13
+layout node 19 slot 96591992 bytes 6291456 last 22 retained false source 18 second -2
+layout node 20 slot 102981752 bytes 6291456 last 21 retained false source 12 second -2
+layout node 21 slot 109273216 bytes 6291456 last 22 retained false source 20 second -2
+layout node 22 slot 115564680 bytes 6291456 last 23 retained false source 19 second 21
+layout node 23 slot 121856144 bytes 2621440 last 24 retained false source 22 second -2
+layout node 24 slot 124477592 bytes 10485760 last 25 retained false source 23 second 11
+layout node 25 slot 134963360 bytes 10485760 last 53 retained false source 24 second 1
+layout node 26 slot 145449128 bytes 10485760 last 36 retained false source 25 second -2
+layout node 27 slot 155934888 bytes 327680 last 28 retained false source 26 second -2
+layout node 28 slot 156262576 bytes 327680 last 29 retained false source 27 second -2
+layout node 29 slot 156590264 bytes 327680 last 30 retained false source 28 second -2
+layout node 30 slot 156917952 bytes 10485760 last 31 retained false source 29 second -2
+layout node 31 slot 167403720 bytes 10485760 last 36 retained false source 30 second -2
+layout node 32 slot 177889488 bytes 4096 last 33 retained false source 26 second -2
+layout node 33 slot 177893592 bytes 4096 last 34 retained false source 32 second -2
+layout node 34 slot 177897696 bytes 4096 last 35 retained false source 33 second -2
+layout node 35 slot 177901800 bytes 4096 last 52 retained false source 34 second -2
+layout node 36 slot 177905904 bytes 2621440 last 47 retained false source 26 second 31
+layout node 37 slot 180527352 bytes 524288 last 38 retained false source 36 second -2
+layout node 38 slot 181051648 bytes 524288 last 43 retained false source 37 second -2
+layout node 39 slot 181575944 bytes 6553600 last 41 retained false source 36 second 38
+layout node 40 slot 188129544 bytes 6553600 last 42 retained false source 36 second 38
+layout node 41 slot 194683144 bytes 6553600 last 42 retained false source 39 second -2
+layout node 42 slot 201236744 bytes 6553600 last 43 retained false source 41 second 40
+layout node 43 slot 188129544 bytes 2621440 last 51 retained false source 42 second 38
+layout node 44 slot 23592968 bytes 1024 last 45 retained false source 36 second -2
+layout node 45 slot 23593992 bytes 1024 last 50 retained false source 44 second -2
+layout node 46 slot 190750984 bytes 655360 last 48 retained false source 36 second 45
+layout node 47 slot 191406344 bytes 655360 last 49 retained false source 36 second 45
+layout node 48 slot 192061704 bytes 655360 last 49 retained false source 46 second -2
+layout node 49 slot 190750984 bytes 655360 last 50 retained false source 48 second 47
+layout node 50 slot 191406344 bytes 2621440 last 51 retained false source 49 second 45
+layout node 51 slot 194027784 bytes 2621440 last 52 retained false source 43 second 50
+layout node 52 slot 196649224 bytes 10485760 last 53 retained false source 51 second 35
+layout node 53 slot 207134984 bytes 10485760 last 54 retained false source 52 second 25
+layout node 54 slot 188129544 bytes 10485760 last 60 retained false source 53 second -2
+layout node 55 slot 198615304 bytes 327680 last 56 retained false source 54 second -2
+layout node 56 slot 198942984 bytes 327680 last 57 retained false source 55 second -2
+layout node 57 slot 198615304 bytes 327680 last 58 retained false source 56 second -2
+layout node 58 slot 217620776 bytes 10485760 last 59 retained false source 57 second -2
+layout node 59 slot 228106544 bytes 10485760 last 60 retained false source 58 second -2
+layout node 60 slot 238592312 bytes 2621440 last 61 retained false source 54 second 59
+layout node 61 slot 241213760 bytes 254279680 last 61 retained true source 60 second -2
+native schedule block=64 waves=2 registers=64 shared=6144 contractions=[None, None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 10240, n: 320, k: 256 }, parameters: 3276800 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 320, n: 10240, k: 256 }, parameters: 3276800 }), None, Some(NativeContractionTiles { forward: Tile { m: 88, n: 8, k: 64 }, gradient: Tile { m: 88, n: 8, k: 64 }, previous: Tile { m: 64, n: 64, k: 4 }, gradient_shape: Tile { m: 10240, n: 4, k: 256 }, parameters: 40960 }), None, None, None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 2560, n: 96, k: 256 }, parameters: 245856 }), Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 2560, n: 10240, k: 256 }, parameters: 26214400 }), None, None, None, None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 2560, n: 6144, k: 256 }, parameters: 15728640 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 6144, n: 2560, k: 256 }, parameters: 15728640 }), None, None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 10240, n: 320, k: 256 }, parameters: 3276800 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 320, n: 10240, k: 256 }, parameters: 3276800 }), None, Some(NativeContractionTiles { forward: Tile { m: 88, n: 8, k: 64 }, gradient: Tile { m: 88, n: 8, k: 64 }, previous: Tile { m: 64, n: 64, k: 4 }, gradient_shape: Tile { m: 10240, n: 4, k: 256 }, parameters: 40960 }), None, None, None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 2560, n: 512, k: 256 }, parameters: 1310720 }), None, None, None, None, None, None, Some(NativeContractionTiles { forward: Tile { m: 88, n: 8, k: 64 }, gradient: Tile { m: 88, n: 8, k: 64 }, previous: Tile { m: 64, n: 64, k: 1 }, gradient_shape: Tile { m: 2560, n: 1, k: 256 }, parameters: 2560 }), None, None, None, None, None, None, None, None, None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 10240, n: 320, k: 256 }, parameters: 3276800 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 320, n: 10240, k: 256 }, parameters: 3276800 }), None, None, Some(NativeContractionTiles { forward: Tile { m: 32, n: 64, k: 64 }, gradient: Tile { m: 32, n: 64, k: 64 }, previous: Tile { m: 32, n: 64, k: 64 }, gradient_shape: Tile { m: 2560, n: 248320, k: 256 }, parameters: 635699200 })] attention=[None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None]
+layout node 0 slot 0 bytes 2621440 last 1 retained false source -1 second -2
+layout node 1 slot 2621440 bytes 10485760 last 25 retained false source 0 second -2
+layout node 2 slot 13107208 bytes 10485760 last 12 retained false source 1 second -2
+layout node 3 slot 23601160 bytes 327680 last 4 retained false source 2 second -2
+layout node 4 slot 23928848 bytes 327680 last 5 retained false source 3 second -2
+layout node 5 slot 24256536 bytes 327680 last 6 retained false source 4 second -2
+layout node 6 slot 24584224 bytes 10485760 last 7 retained false source 5 second -2
+layout node 7 slot 35069992 bytes 10485760 last 12 retained false source 6 second -2
+layout node 8 slot 45555760 bytes 4096 last 9 retained false source 2 second -2
+layout node 9 slot 45559864 bytes 4096 last 10 retained false source 8 second -2
+layout node 10 slot 45563968 bytes 4096 last 11 retained false source 9 second -2
+layout node 11 slot 45568072 bytes 4096 last 24 retained false source 10 second -2
+layout node 12 slot 45572176 bytes 2621440 last 20 retained false source 2 second 7
+layout node 13 slot 48193624 bytes 98304 last 18 retained true source 12 second -2
+layout node 14 slot 48291936 bytes 10485760 last 15 retained true source 12 second -2
+layout node 15 slot 58777704 bytes 10485760 last 16 retained false source 14 second -2
+layout node 16 slot 69263472 bytes 10485760 last 17 retained false source 15 second -2
+layout node 17 slot 79749240 bytes 10485760 last 18 retained true source 16 second -2
+layout node 18 slot 90300536 bytes 6291456 last 19 retained false source 17 second 13
+layout node 19 slot 96591992 bytes 6291456 last 22 retained false source 18 second -2
+layout node 20 slot 102981752 bytes 6291456 last 21 retained false source 12 second -2
+layout node 21 slot 109273216 bytes 6291456 last 22 retained false source 20 second -2
+layout node 22 slot 115564680 bytes 6291456 last 23 retained false source 19 second 21
+layout node 23 slot 121856144 bytes 2621440 last 24 retained false source 22 second -2
+layout node 24 slot 124477592 bytes 10485760 last 25 retained false source 23 second 11
+layout node 25 slot 134963360 bytes 10485760 last 53 retained false source 24 second 1
+layout node 26 slot 145449128 bytes 10485760 last 36 retained false source 25 second -2
+layout node 27 slot 155934888 bytes 327680 last 28 retained false source 26 second -2
+layout node 28 slot 156262576 bytes 327680 last 29 retained false source 27 second -2
+layout node 29 slot 156590264 bytes 327680 last 30 retained false source 28 second -2
+layout node 30 slot 156917952 bytes 10485760 last 31 retained false source 29 second -2
+layout node 31 slot 167403720 bytes 10485760 last 36 retained false source 30 second -2
+layout node 32 slot 177889488 bytes 4096 last 33 retained false source 26 second -2
+layout node 33 slot 177893592 bytes 4096 last 34 retained false source 32 second -2
+layout node 34 slot 177897696 bytes 4096 last 35 retained false source 33 second -2
+layout node 35 slot 177901800 bytes 4096 last 52 retained false source 34 second -2
+layout node 36 slot 177905904 bytes 2621440 last 47 retained false source 26 second 31
+layout node 37 slot 180527352 bytes 524288 last 38 retained false source 36 second -2
+layout node 38 slot 181051648 bytes 524288 last 43 retained false source 37 second -2
+layout node 39 slot 181575944 bytes 6553600 last 41 retained false source 36 second 38
+layout node 40 slot 188129544 bytes 6553600 last 42 retained false source 36 second 38
+layout node 41 slot 194683144 bytes 6553600 last 42 retained false source 39 second -2
+layout node 42 slot 201236744 bytes 6553600 last 43 retained false source 41 second 40
+layout node 43 slot 188129544 bytes 2621440 last 51 retained false source 42 second 38
+layout node 44 slot 23592968 bytes 1024 last 45 retained false source 36 second -2
+layout node 45 slot 23593992 bytes 1024 last 50 retained false source 44 second -2
+layout node 46 slot 190750984 bytes 655360 last 48 retained false source 36 second 45
+layout node 47 slot 191406344 bytes 655360 last 49 retained false source 36 second 45
+layout node 48 slot 192061704 bytes 655360 last 49 retained false source 46 second -2
+layout node 49 slot 190750984 bytes 655360 last 50 retained false source 48 second 47
+layout node 50 slot 191406344 bytes 2621440 last 51 retained false source 49 second 45
+layout node 51 slot 194027784 bytes 2621440 last 52 retained false source 43 second 50
+layout node 52 slot 196649224 bytes 10485760 last 53 retained false source 51 second 35
+layout node 53 slot 207134984 bytes 10485760 last 54 retained false source 52 second 25
+layout node 54 slot 188129544 bytes 10485760 last 60 retained false source 53 second -2
+layout node 55 slot 198615304 bytes 327680 last 56 retained false source 54 second -2
+layout node 56 slot 198942984 bytes 327680 last 57 retained false source 55 second -2
+layout node 57 slot 198615304 bytes 327680 last 58 retained false source 56 second -2
+layout node 58 slot 217620776 bytes 10485760 last 59 retained false source 57 second -2
+layout node 59 slot 228106544 bytes 10485760 last 60 retained false source 58 second -2
+layout node 60 slot 238592312 bytes 2621440 last 61 retained false source 54 second 59
+layout node 61 slot 241213760 bytes 254279680 last 61 retained true source 60 second -2
+native artifact key=recipe-native-6b3a73555227f5ed target=sm_52 arithmetic=fp32 loss=none rows=1 cache=miss path=/home/nate/.cache/recipe/native/recipe-native-6b3a73555227f5ed/artifact.ptx
+native source key=recipe-native-6b3a73555227f5ed path=/home/nate/.cache/recipe/native/recipe-native-6b3a73555227f5ed/.recipe-native-96577-0.ll
+native compiler key=recipe-native-6b3a73555227f5ed role=NVIDIA LLVM IR compiler command="/usr/bin/clang" "-target" "nvptx64-nvidia-cuda" "-march=sm_52" "-Xclang" "-target-feature" "-Xclang" "+ptx71" "-O2" "-emit-llvm" "-c" "-x" "ir" "/home/nate/.cache/recipe/native/recipe-native-6b3a73555227f5ed/.recipe-native-96577-0.ll" "-Xclang" "-mlink-builtin-bitcode" "-Xclang" "/opt/cuda/nvvm/libdevice/libdevice.10.bc" "-o" "/home/nate/.cache/recipe/native/recipe-native-6b3a73555227f5ed/.recipe-native-96577-0.bc"
+native compiler key=recipe-native-6b3a73555227f5ed role=NVIDIA PTX code generator command="/usr/bin/llc" "-mtriple=nvptx64-nvidia-cuda" "-mcpu=sm_52" "-mattr=+ptx71" "-O2" "-o" "/home/nate/.cache/recipe/native/recipe-native-6b3a73555227f5ed/.recipe-native-96577-0.ptx" "/home/nate/.cache/recipe/native/recipe-native-6b3a73555227f5ed/.recipe-native-96577-0.bc"
+native load key=recipe-native-6b3a73555227f5ed path=/home/nate/.cache/recipe/native/recipe-native-6b3a73555227f5ed/artifact.ptx entrypoints=recipe_model_forward,recipe_model_load
+route embed fp32 -> generic IR
+route hyper fp32 -> generic IR
+route delta fp32 -> generic IR
+route moe fp32 -> generic IR
+route layer fp32 -> generic IR
+allocate 1024 bytes on nv0 at 0xf04760000, 8447852544 free after
+allocate 1249868368 bytes on nv0 at 0xf04860000, 7197949952 free after
+allocate 3481600 bytes on nv0 at 0xf4f060000, 7194411008 free after
+load write node 55 bytes 3481600
+load dispatch node 55 bytes 3481600 threads 1024
+load synced node 55
+load node 55 Q8_0 wrote [0.0031385421752929688, 0.0005230903625488281, 0.011507987976074219, 0.03138542175292969, 0.015169620513916016, 0.012031078338623047, -0.032431602478027344, 0.027200698852539063] machine [0.0031385421752929688, 0.0005230903625488281, 0.011507987976074219, 0.03138542175292969, 0.015169620513916016, 0.012031078338623047, -0.032431602478027344, 0.027200698852539063] bytes [00, b0, 4d, 3b, 00, 20, 09, 3a, 00, 8c, 3c, 3c, 00, 8e, 00, 3d] offset 866073152
+load write node 58 bytes 3481600
+load dispatch node 58 bytes 3481600 threads 1024
+load synced node 58
+load node 58 Q8_0 wrote [-0.0059967041015625, -0.02098846435546875, -0.09294891357421875, 0.1019439697265625, 0.05696868896484375, -0.17690277099609375, -0.13492584228515625, -0.11093902587890625] machine [-0.0059967041015625, -0.02098846435546875, -0.09294891357421875, 0.1019439697265625, 0.05696868896484375, -0.17690277099609375, -0.13492584228515625, -0.11093902587890625] bytes [00, 80, c4, bb, 00, f0, ab, bc, 00, 5c, be, bd, 00, c8, d0, 3d] offset 879180352
+allocate 495493444 bytes on nv0 at 0xf4f060000, 6702366720 free after
+allocate 360776984 bytes on nv0 at 0xf6c900000, 6341525504 free after
+native tape device=nv0 mode=inference rows=1 values=495493444 contexts=360776984 weights=1249868368 adjoints=1
+allocate 1 bytes on nv0 at 0xf04760400, 6341525504 free after
+allocate 1 bytes on nv0 at 0xf04760600, 6341525504 free after
+allocate 4 bytes on nv0 at 0xf04760800, 6341525504 free after
+allocate 1 bytes on nv0 at 0xf04760a00, 6341525504 free after
+allocate 4 bytes on nv0 at 0xf04760c00, 6341525504 free after
+allocate 4 bytes on nv0 at 0xf04760e00, 6341525504 free after
+allocate 1 bytes on nv0 at 0xf04761000, 6341525504 free after
+allocate 24 bytes on nv0 at 0xf04761200, 6341525504 free after
+clocks window 0..1 ticks n0:14336 n1:26624 n2:68608 n3:121856 n4:22528 n5:19456 n6:176128 n7:35840 n8:289792 n9:19456 n10:15360 n11:21504 n12:25600 n13:87040 n14:1285120 n15:25600 n16:25600 n17:56320 n18:4344954880 n19:37888 n20:549888 n21:22528 n22:19456 n23:356352 n24:19456 n25:49152 n26:67584 n27:91136 n28:11264 n29:20480 n30:131072 n31:29696 n32:225280 n33:16384 n34:21504 n35:18432 n36:24576 n37:186368 n38:4496384 n39:4595712 n40:4639744 n41:24576 n42:21504 n43:3819520 n44:66560 n45:15360 n46:2151424 n47:3591168 n48:18432 n49:18432 n50:224256 n51:21504 n52:21504 n53:34816 n54:54272 n55:553984 n56:23552 n57:19456 n58:486400 n59:30720 n60:22528
+values node 0 block 0 embed, node 0 Gather, input 1x256, output 2560x256, offset=0 count=0, source=-1 2560x1 first [0.013004183769226074, 0.013004183769226074, -0.0012276172637939453] last [-0.012063264846801758, 0.007798910140991211, -0.01702880859375] sum 1.418383240699768
+values node 1 block 1 hyper, node 1 Expand, input 2560x256, output 10240x256, offset=0 count=0, source=0 10240x1 first [0.013004183769226074, 0.013004183769226074, -0.0012276172637939453] last [-0.012063264846801758, 0.007798910140991211, -0.01702880859375] sum 5.673532962799072
+values node 2 block 1 hyper, node 2 Normalize, input 10240x256, output 10240x256, offset=0 count=10240, source=1 10240x1 first [1.686475157737732, 0.6826897859573364, -0.1409268081188202] last [-0.16637377440929413, 0.05551523715257645, -2.0834126472473145] sum 708.3817360516041
+values node 3 block 1 hyper, node 3 Contraction, input 10240x256, output 320x256, offset=10240 count=3276800, source=2 320x1 first [-23.55704116821289, -33.4765739440918, -35.674766540527344] last [-76.25445556640625, -33.92884063720703, -8.937578201293945] sum -5882.968201577663
+values node 4 block 1 hyper, node 4 Elementwise, input 320x256, output 320x256, offset=10240 count=0, source=3 320x1 first [-5.889260292053223, -8.36914348602295, -8.918691635131836] last [-19.063613891601563, -8.482210159301758, -2.2343945503234863] sum -1470.7420503944159
+values node 5 block 1 hyper, node 5 Elementwise, input 320x256, output 320x256, offset=10240 count=0, source=4 320x1 first [-0.016262391582131386, -0.001940486952662468, -0.001193697564303875] last [-0.0, -0.00175638182554394, -0.2160751074552536] sum 30.55301342153905
+values node 6 block 1 hyper, node 6 Contraction, input 320x256, output 10240x256, offset=10240 count=3276800, source=5 10240x1 first [4.01273250579834, 3.1362926959991455, 4.319854259490967] last [-0.13402575254440308, -1.4511821269989014, 4.599582195281982] sum 39606.202547194436
+values node 7 block 1 hyper, node 7 Elementwise, input 10240x256, output 10240x256, offset=10240 count=0, source=6 10240x1 first [0.9822373390197754, 0.9583652019500732, 0.9868727922439575] last [0.46654361486434937, 0.18981969356536865, 0.990044116973877] sum 9238.98303091526
+values node 8 block 1 hyper, node 8 Contraction, input 10240x256, output 4x256, offset=10240 count=40960, source=2 4x1 first [-14.835127830505371, -15.47198486328125, -8.556283950805664] last [-15.47198486328125, -8.556283950805664, -14.701909065246582] sum -53.56530570983887
+values node 9 block 1 hyper, node 9 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=8 4x1 first [-3.7087819576263428, -3.8679962158203125, -2.139070987701416] last [-3.8679962158203125, -2.139070987701416, -3.6754772663116455] sum -13.391326427459717
+values node 10 block 1 hyper, node 10 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=9 4x1 first [0.023921102285385132, 0.020472317934036255, 0.10535693168640137] last [0.020472317934036255, 0.10535693168640137, 0.024711191654205322] sum 0.17446154356002808
+values node 11 block 1 hyper, node 11 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=10 4x1 first [0.047842204570770264, 0.04094463586807251, 0.21071386337280273] last [0.04094463586807251, 0.21071386337280273, 0.049422383308410645] sum 0.34892308712005615
+values node 12 block 1 hyper, node 12 Read, input 10240x256, output 2560x256, offset=51200 count=0, source=2 2560x1 first [1.3946924209594727, 1.2193406820297241, -0.11124351620674133] last [-1.1378672122955322, 0.6645475625991821, -1.8300743103027344] sum 151.68552219195408
+values node 13 block 1 delta, node 13 Contraction, input 2560x256, output 96x256, offset=51200 count=245856, source=12 96x1 first [-3.4468817710876465, -0.10889660567045212, -4.094850540161133] last [1.8796790838241577, 4.784046173095703, -0.8140836954116821] sum -23.1052043735981
+values node 14 block 1 delta, node 14 Contraction, input 2560x256, output 10240x256, offset=297056 count=26214400, source=12 10240x1 first [2.400562286376953, 1.1958941221237183, 1.3674976825714111] last [0.29550236463546753, -3.8814773559570313, 1.809596061706543] sum -38.38369181007147
+values node 15 block 1 delta, node 15 Dconv, input 10240x256, output 10240x256, offset=297056 count=40960, source=14 10240x1 first [-0.035311006009578705, 0.047882478684186935, -0.06343372911214828] last [-0.000231086669373326, 0.005626531317830086, -0.008780693635344505] sum 85.67987807657724
+values node 16 block 1 delta, node 16 Elementwise, input 10240x256, output 10240x256, offset=338016 count=0, source=15 10240x1 first [-0.01734381914138794, 0.02451431192457676, -0.03071124292910099] last [-0.00011552999058039859, 0.002821180038154125, -0.004371071700006723] sum 88.0188324448279
+values node 17 block 1 delta, node 17 Normalize, input 10240x256, output 10240x256, offset=338016 count=0, source=16 10240x1 first [-0.007473420351743698, 0.010563172399997711, -0.013233418576419353] last [-0.00011552999058039859, 0.002821180038154125, -0.004371071700006723] sum 94.61259554210169
+values node 18 block 1 delta, node 18 Delta, input 10240x256, output 6144x256, offset=338016 count=48, source=17 6144x1 first [4.7252837248379365e-5, -6.5095882746391e-5, 0.0005804607062600553] last [-7.857232048991136e-6, 0.00019186935969628394, -0.0002972780494019389] sum 6.958365634899865
+values node 19 block 1 delta, node 19 Normalize, input 6144x256, output 6144x256, offset=338064 count=6144, source=18 6144x1 first [0.014343022368848324, -0.018847104161977768, 0.1694151610136032] last [-0.002425974467769265, 0.05947607383131981, -0.09287935495376587] sum 642.2144625765122
+values node 20 block 1 delta, node 20 Contraction, input 2560x256, output 6144x256, offset=344208 count=15728640, source=12 6144x1 first [0.03353288769721985, 0.8073126673698425, 0.3890880346298218] last [-3.5281198024749756, -1.5016028881072998, 1.4730395078659058] sum -3758.708662174642
+values node 21 block 1 delta, node 21 Elementwise, input 6144x256, output 6144x256, offset=344208 count=0, source=20 6144x1 first [0.5083824396133423, 0.691536545753479, 0.5960631370544434] last [0.028522640466690063, 0.1821865737438202, 0.8135189414024353] sum 2640.3625767230988
+values node 22 block 1 delta, node 22 Elementwise, input 6144x256, output 6144x256, offset=344208 count=0, source=19 6144x1 first [0.007291740737855434, -0.013033461757004261, 0.10098212957382202] last [-6.919520092196763e-5, 0.010835741646587849, -0.0755591168999672] sum -12.128410753642697
+values node 23 block 1 delta, node 23 Contraction, input 6144x256, output 2560x256, offset=344208 count=15728640, source=22 2560x1 first [-0.5693090558052063, 0.07135464251041412, -0.42738598585128784] last [0.2746696174144745, 0.07932545989751816, 0.022611767053604126] sum -29.477811549790204
+values node 24 block 1 hyper, node 24 Outer, input 2560x256, output 10240x256, offset=344208 count=0, source=23 10240x1 first [-0.027236999943852425, 0.003413763362914324, -0.02044708840548992] last [0.013574827462434769, 0.003920453134924173, 0.001117527368478477] sum -10.285488992898536
+values node 25 block 1 hyper, node 25 Elementwise, input 10240x256, output 10240x256, offset=344208 count=0, source=24 10240x1 first [-0.01423281617462635, 0.01641794666647911, -0.021674705669283867] last [0.0015115626156330109, 0.011719362810254097, -0.0159112811088562] sum -4.611956010121503
+values node 26 block 2 hyper, node 26 Normalize, input 10240x256, output 10240x256, offset=344208 count=10240, source=25 10240x1 first [-0.9539972543716431, 0.7135297656059265, -0.5818175077438354] last [0.0011222825851291418, -0.040605686604976654, -0.2126442939043045] sum -79.96480871615586
+values node 27 block 2 hyper, node 27 Contraction, input 10240x256, output 320x256, offset=354448 count=3276800, source=26 320x1 first [2.5356388092041016, -3.1681809425354004, -7.197083473205566] last [-28.804075241088867, -1.0005614757537842, -11.016778945922852] sum -4391.1814123392105
+values node 28 block 2 hyper, node 28 Elementwise, input 320x256, output 320x256, offset=354448 count=0, source=27 320x1 first [0.6339097023010254, -0.7920452356338501, -1.7992708683013916] last [-7.201018810272217, -0.25014036893844604, -2.754194736480713] sum -1097.7953530848026
+values node 29 block 2 hyper, node 29 Elementwise, input 320x256, output 320x256, offset=354448 count=0, source=28 320x1 first [0.41418102383613586, -0.24690400063991547, -0.2553882300853729] last [-0.005366679280996323, -0.1095086932182312, -0.16483907401561737] sum 84.05368193646223
+values node 30 block 2 hyper, node 30 Contraction, input 320x256, output 10240x256, offset=354448 count=3276800, source=29 10240x1 first [-6.455532550811768, -1.4686979055404663, -1.1637024879455566] last [-1.5685718059539795, 1.3627815246582031, -0.8893876671791077] sum -5303.525763399899
+values node 31 block 2 hyper, node 31 Elementwise, input 10240x256, output 10240x256, offset=354448 count=0, source=30 10240x1 first [0.0015693306922912598, 0.18714061379432678, 0.2379951775074005] last [0.17242008447647095, 0.7962113618850708, 0.2912362217903137] sum 4297.67755612731
+values node 32 block 2 hyper, node 32 Contraction, input 10240x256, output 4x256, offset=354448 count=40960, source=26 4x1 first [-27.945396423339844, -9.504638671875, 0.06672703474760056] last [-9.504638671875, 0.06672703474760056, -9.359323501586914] sum -46.74263156205416
+values node 33 block 2 hyper, node 33 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=32 4x1 first [-6.986349105834961, -2.37615966796875, 0.01668175868690014] last [-2.37615966796875, 0.01668175868690014, -2.3398308753967285] sum -11.68565789051354
+values node 34 block 2 hyper, node 34 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=33 4x1 first [0.0009235739707946777, 0.08500880002975464, 0.5041703581809998] last [0.08500880002975464, 0.5041703581809998, 0.08787748217582703] sum 0.6779802143573761
+values node 35 block 2 hyper, node 35 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=34 4x1 first [0.0018471479415893555, 0.17001760005950928, 1.0083407163619995] last [0.17001760005950928, 1.0083407163619995, 0.17575496435165405] sum 1.3559604287147522
+values node 36 block 2 hyper, node 36 Read, input 10240x256, output 2560x256, offset=395408 count=0, source=26 2560x1 first [-0.13343895971775055, 0.29300278425216675, -0.8227341175079346] last [0.39092740416526794, 0.09436134248971939, -0.14798317849636078] sum -34.645484231081355
+values node 37 block 2 moe, node 37 Contraction, input 2560x256, output 512x256, offset=395408 count=1310720, source=36 512x1 first [-4.241215705871582, -7.168201446533203, -3.5060958862304688] last [-4.757821083068848, -4.762094497680664, -4.956151485443115] sum -2431.0815732479095
+values node 38 block 2 moe, node 38 TopK, input 512x256, output 512x256, offset=1706128 count=0, source=37 512x1 first [0.0, 0.0, 0.0] last [0.0, 0.0, 0.0] sum 1.0000000149011612
+values node 39 block 2 moe, node 39 ExpertIn, input 2560x256, output 6400x256, offset=1706128 count=838860800, source=36 6400x1 first [-0.4416986405849457, 0.2623114585876465, 0.2441774159669876] last [0.1641426682472229, -0.46920761466026306, -0.5159472823143005] sum -1103.2203440436278
+values node 58 block 3 layer, node 58 Contraction, input 320x256, output 10240x256, offset=1718928 count=3276800, source=57 10240x1 first [-0.2692606449127197, 9.857892990112305, 6.8846893310546875] last [4.256643772125244, 2.5785675048828125, -9.37919807434082] sum 28262.856889605522
+values node 59 block 3 layer, node 59 Elementwise, input 10240x256, output 10240x256, offset=1718928 count=0, source=58 10240x1 first [0.43308860063552856, 0.9999476671218872, 0.9989777207374573] last [0.9860281944274902, 0.9294694066047668, 8.445978164672852e-5] sum 6474.178280025721
+values node 60 block 3 layer, node 60 Read, input 10240x256, output 2560x256, offset=1718928 count=0, source=54 2560x1 first [-3.0045180320739746, 2.708655834197998, -3.3533878326416016] last [0.07203830033540726, 2.33683443069458, -0.41185250878334045] sum 11.898918403659536
+values node 61 block 3 layer, node 61 Contraction, input 2560x256, output 248320x256, offset=1718928 count=635699200, source=60 248320x1 first [1.403640866279602, -1.0159931182861328, -3.0506770610809326] last [0.08467462658882141, 0.45894289016723633, -0.04580971598625183] sum -
+logits step 0 first [1.403640866279602, -1.0159931182861328, -3.0506770610809326] last [0.08467462658882141, 0.45894289016723633, -0.04580971598625183] sum -29164.398806370795 argmax 100662 = 6.536369323730469
+clocks window 1..2 ticks n0:26624 n1:22528 n2:66560 n3:86016 n4:23552 n5:17408 n6:137216 n7:27648 n8:219136 n9:18432 n10:15360 n11:23552 n12:25600 n13:61440 n14:931840 n15:22528 n16:26624 n17:52224 n18:4249373696 n19:44032 n20:551936 n21:22528 n22:21504 n23:352256 n24:20480 n25:45056 n26:67584 n27:93184 n28:23552 n29:26624 n30:130048 n31:26624 n32:227328 n33:12288 n34:28672 n35:16384 n36:31744 n37:189440 n38:1822720 n39:5204992 n40:4653056 n41:26624 n42:21504 n43:3814400 n44:73728 n45:13312 n46:2134016 n47:3987456 n48:22528 n49:19456 n50:226304 n51:19456 n52:27648 n53:36864 n54:69632 n55:545792 n56:18432 n57:26624 n58:486400 n59:30720 n60:30720
+logits step 1 first [-0.17731523513793945, -1.311854600906372, -2.833554983139038] last [-0.6130329966545105, -0.19000306725502014, 0.1486196368932724] sum 34373.157742746174 argmax 201699 = 6.319322109222412

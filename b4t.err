@@ -1,0 +1,4 @@
+model blocks=4 tensors=113/1224 build_seconds=0.020
+placed load_seconds=3.354 split=[11]
+prefill_seconds=0.186 tg=49.117 tok/s
+text=" i "

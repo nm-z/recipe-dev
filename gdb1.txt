@@ -1,0 +1,37 @@
+[New LWP 99926]
+[New LWP 99925]
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/usr/lib/libthread_db.so.1".
+0x000055bc57c99624 in <recipe::NativeTape>::output ()
+
+Thread 3 (Thread 0x7f00839466c0 (LWP 99925) "cuda-EvtHandlr"):
+#0  0x00007f116b4a0952 in ?? () from /usr/lib/libc.so.6
+#1  0x00007f116b511365 in poll () from /usr/lib/libc.so.6
+#2  0x00007f1169226781 in ?? () from /usr/lib/libcuda.so.1
+#3  0x00007f116928a5fa in ?? () from /usr/lib/libcuda.so.1
+#4  0x00007f1169254d26 in ?? () from /usr/lib/libcuda.so.1
+#5  0x00007f116b4980a2 in ?? () from /usr/lib/libc.so.6
+#6  0x00007f116b52080c in ?? () from /usr/lib/libc.so.6
+
+Thread 2 (Thread 0x7f00831456c0 (LWP 99926) "cuda-EvtHandlr"):
+#0  0x00007f116b4a0952 in ?? () from /usr/lib/libc.so.6
+#1  0x00007f116b511365 in poll () from /usr/lib/libc.so.6
+#2  0x00007f1169226781 in ?? () from /usr/lib/libcuda.so.1
+#3  0x00007f116928a5fa in ?? () from /usr/lib/libcuda.so.1
+#4  0x00007f1169254d26 in ?? () from /usr/lib/libcuda.so.1
+#5  0x00007f116b4980a2 in ?? () from /usr/lib/libc.so.6
+#6  0x00007f116b52080c in ?? () from /usr/lib/libc.so.6
+
+Thread 1 (Thread 0x7f116b76fc00 (LWP 99921) "recipe-script-9"):
+#0  0x000055bc57c99624 in <recipe::NativeTape>::output ()
+#1  0x000055bc57c7eb87 in <recipe::Placed>::forward_window ()
+#2  0x000055bc57c7ee27 in <recipe::Placed>::run_window_observed ()
+#3  0x000055bc57c7fab6 in <recipe::Placed>::decode ()
+#4  0x000055bc57c0e53a in flashnext_probe1::main ()
+#5  0x000055bc57c0fb83 in <fn() as core::ops::function::FnOnce<()>>::call_once ()
+#6  0x000055bc57c0db46 in std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()> ()
+#7  0x000055bc57c0dcb9 in std::rt::lang_start::<()>::{closure#0} ()
+#8  0x000055bc57df5857 in std::rt::lang_start_internal ()
+#9  0x000055bc57c0da51 in std::rt::lang_start::<()> ()
+#10 0x000055bc57c0fbe5 in main ()
+[Inferior 1 (process 99921) detached]

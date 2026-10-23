@@ -1,0 +1,6 @@
+warning: Cargo.toml: unused manifest key: architecture
+warning: Cargo.toml: unused manifest key: encoding
+warning: Cargo.toml: unused manifest key: precision
+warning: `recipe` (manifest) generated 3 warnings
+   Compiling recipe v0.1.0 (/home/nate/codex/flashnext/barrier-b-src)
+    Finished `release` profile [optimized] target(s) in 2m 14s

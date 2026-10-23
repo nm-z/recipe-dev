@@ -1,0 +1,5 @@
+model blocks=48 tensors=1224/1224 build_seconds=0.026
+placed load_seconds=805.565 split=[19, 18, 18, 18, 17, 9]
+ids=[760, 6511, 314, 9338, 369]
+prefill_seconds=11.675 tg=0.328 tok/s
+text=" Paris.\nThe capital of France is Paris.\nThe capital of France is"

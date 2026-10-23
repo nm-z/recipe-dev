@@ -1,0 +1,4 @@
+model blocks=1 tensors=30/1224 build_seconds=0.019
+placed load_seconds=11.813
+prefill_seconds=0.047 tg=24.338 tok/s
+text="所谓udelonisонеexpirationDisabuszeverka"

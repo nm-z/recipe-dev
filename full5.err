@@ -1,0 +1,4 @@
+model blocks=48 tensors=1224/1224 build_seconds=0.360
+placed load_seconds=673.147 split=[19, 18, 18, 18, 17, 9]
+prefill_seconds=12.582 tg=0.306 tok/s
+text=" feminist of ofatotoIPvofofov-to内nofsetsetset"

@@ -1,0 +1,232 @@
+0 precision node 0 block 0 embed, node 0 Gather, input 1x256, output 2560x256, offset=0 count=0, source=-1 fp32 kv fp32
+1 precision node 1 block 1 hyper, node 1 Expand, input 2560x256, output 10240x256, offset=0 count=0, source=0 fp32 kv fp32
+2 precision node 2 block 1 hyper, node 2 Normalize, input 10240x256, output 10240x256, offset=0 count=10240, source=1 fp32 kv fp32
+3 precision node 3 block 1 hyper, node 3 Contraction, input 10240x256, output 320x256, offset=10240 count=3276800, source=2 fp32 kv fp32
+4 precision node 4 block 1 hyper, node 4 Elementwise, input 320x256, output 320x256, offset=10240 count=0, source=3 fp32 kv fp32
+5 precision node 5 block 1 hyper, node 5 Elementwise, input 320x256, output 320x256, offset=10240 count=0, source=4 fp32 kv fp32
+6 precision node 6 block 1 hyper, node 6 Contraction, input 320x256, output 10240x256, offset=10240 count=3276800, source=5 fp32 kv fp32
+7 precision node 7 block 1 hyper, node 7 Elementwise, input 10240x256, output 10240x256, offset=10240 count=0, source=6 fp32 kv fp32
+8 precision node 8 block 1 hyper, node 8 Contraction, input 10240x256, output 4x256, offset=10240 count=40960, source=2 fp32 kv fp32
+9 precision node 9 block 1 hyper, node 9 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=8 fp32 kv fp32
+10 precision node 10 block 1 hyper, node 10 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=9 fp32 kv fp32
+11 precision node 11 block 1 hyper, node 11 Elementwise, input 4x256, output 4x256, offset=51200 count=0, source=10 fp32 kv fp32
+12 precision node 12 block 1 hyper, node 12 Read, input 10240x256, output 2560x256, offset=51200 count=0, source=2 fp32 kv fp32
+13 precision node 13 block 1 delta, node 13 Contraction, input 2560x256, output 96x256, offset=51200 count=245856, source=12 fp32 kv fp32
+14 precision node 14 block 1 delta, node 14 Contraction, input 2560x256, output 10240x256, offset=297056 count=26214400, source=12 fp32 kv f
+15 precision node 15 block 1 delta, node 15 Dconv, input 10240x256, output 10240x256, offset=297056 count=40960, source=14 fp32 kv fp32
+16 precision node 16 block 1 delta, node 16 Elementwise, input 10240x256, output 10240x256, offset=338016 count=0, source=15 fp32 kv fp32
+17 precision node 17 block 1 delta, node 17 Normalize, input 10240x256, output 10240x256, offset=338016 count=0, source=16 fp32 kv fp32
+18 precision node 18 block 1 delta, node 18 Delta, input 10240x256, output 6144x256, offset=338016 count=48, source=17 fp32 kv fp32
+19 precision node 19 block 1 delta, node 19 Normalize, input 6144x256, output 6144x256, offset=338064 count=6144, source=18 fp32 kv fp32
+20 precision node 20 block 1 delta, node 20 Contraction, input 2560x256, output 6144x256, offset=344208 count=15728640, source=12 fp32 kv fp
+21 precision node 21 block 1 delta, node 21 Elementwise, input 6144x256, output 6144x256, offset=344208 count=0, source=20 fp32 kv fp32
+22 precision node 22 block 1 delta, node 22 Elementwise, input 6144x256, output 6144x256, offset=344208 count=0, source=19 fp32 kv fp32
+23 precision node 23 block 1 delta, node 23 Contraction, input 6144x256, output 2560x256, offset=344208 count=15728640, source=22 fp32 kv fp
+24 precision node 24 block 1 hyper, node 24 Outer, input 2560x256, output 10240x256, offset=344208 count=0, source=23 fp32 kv fp32
+25 precision node 25 block 1 hyper, node 25 Elementwise, input 10240x256, output 10240x256, offset=344208 count=0, source=24 fp32 kv fp32
+26 precision node 26 block 2 hyper, node 26 Normalize, input 10240x256, output 10240x256, offset=344208 count=10240, source=25 fp32 kv fp32
+27 precision node 27 block 2 hyper, node 27 Contraction, input 10240x256, output 320x256, offset=354448 count=3276800, source=26 fp32 kv fp3
+28 precision node 28 block 2 hyper, node 28 Elementwise, input 320x256, output 320x256, offset=354448 count=0, source=27 fp32 kv fp32
+29 precision node 29 block 2 hyper, node 29 Elementwise, input 320x256, output 320x256, offset=354448 count=0, source=28 fp32 kv fp32
+30 precision node 30 block 2 hyper, node 30 Contraction, input 320x256, output 10240x256, offset=354448 count=3276800, source=29 fp32 kv fp3
+31 precision node 31 block 2 hyper, node 31 Elementwise, input 10240x256, output 10240x256, offset=354448 count=0, source=30 fp32 kv fp32
+32 precision node 32 block 2 hyper, node 32 Contraction, input 10240x256, output 4x256, offset=354448 count=40960, source=26 fp32 kv fp32
+33 precision node 33 block 2 hyper, node 33 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=32 fp32 kv fp32
+34 precision node 34 block 2 hyper, node 34 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=33 fp32 kv fp32
+35 precision node 35 block 2 hyper, node 35 Elementwise, input 4x256, output 4x256, offset=395408 count=0, source=34 fp32 kv fp32
+36 precision node 36 block 2 hyper, node 36 Read, input 10240x256, output 2560x256, offset=395408 count=0, source=26 fp32 kv fp32
+37 precision node 37 block 2 moe, node 37 Contraction, input 2560x256, output 512x256, offset=395408 count=1310720, source=36 fp32 kv fp32
+38 precision node 38 block 2 moe, node 38 TopK, input 512x256, output 512x256, offset=1706128 count=0, source=37 fp32 kv fp32
+39 precision node 39 block 2 moe, node 39 ExpertIn, input 2560x256, output 6400x256, offset=1706128 count=838860800, source=36 fp32 kv fp32
+40 precision node 40 block 2 moe, node 40 ExpertIn, input 2560x256, output 6400x256, offset=1706128 count=838860800, source=36 fp32 kv fp32
+41 precision node 41 block 2 moe, node 41 Elementwise, input 6400x256, output 6400x256, offset=1706128 count=0, source=39 fp32 kv fp32
+42 precision node 42 block 2 moe, node 42 Elementwise, input 6400x256, output 6400x256, offset=1706128 count=0, source=41 fp32 kv fp32
+43 precision node 43 block 2 moe, node 43 ExpertOut, input 6400x256, output 2560x256, offset=1706128 count=838860800, source=42 fp32 kv fp32
+44 precision node 44 block 2 moe, node 44 Contraction, input 2560x256, output 1x256, offset=1706128 count=2560, source=36 fp32 kv fp32
+45 precision node 45 block 2 moe, node 45 Elementwise, input 1x256, output 1x256, offset=1708688 count=0, source=44 fp32 kv fp32
+46 precision node 46 block 2 moe, node 46 ExpertIn, input 2560x256, output 640x256, offset=1708688 count=1638400, source=36 fp32 kv fp32
+47 precision node 47 block 2 moe, node 47 ExpertIn, input 2560x256, output 640x256, offset=1708688 count=1638400, source=36 fp32 kv fp32
+48 precision node 48 block 2 moe, node 48 Elementwise, input 640x256, output 640x256, offset=1708688 count=0, source=46 fp32 kv fp32
+49 precision node 49 block 2 moe, node 49 Elementwise, input 640x256, output 640x256, offset=1708688 count=0, source=48 fp32 kv fp32
+50 precision node 50 block 2 moe, node 50 ExpertOut, input 640x256, output 2560x256, offset=1708688 count=1638400, source=49 fp32 kv fp32
+51 precision node 51 block 2 moe, node 51 Elementwise, input 2560x256, output 2560x256, offset=1708688 count=0, source=43 fp32 kv fp32
+52 precision node 52 block 2 hyper, node 52 Outer, input 2560x256, output 10240x256, offset=1708688 count=0, source=51 fp32 kv fp32
+53 precision node 53 block 2 hyper, node 53 Elementwise, input 10240x256, output 10240x256, offset=1708688 count=0, source=52 fp32 kv fp32
+54 precision node 54 block 3 ple, node 54 Lookup, input 1x256, output 2560x256, offset=1708688 count=0, source=-2 fp32 kv fp32
+55 precision node 55 block 3 ple, node 55 Contraction, input 2560x256, output 10240x256, offset=1708688 count=26214400, source=54 fp32 kv fp
+56 precision node 56 block 3 ple, node 56 Normalize, input 10240x256, output 10240x256, offset=1708688 count=10240, source=55 fp32 kv fp32
+57 precision node 57 block 3 ple, node 57 Normalize, input 10240x256, output 10240x256, offset=1718928 count=10240, source=53 fp32 kv fp32
+58 precision node 58 block 3 ple, node 58 Elementwise, input 10240x256, output 10240x256, offset=1729168 count=0, source=56 fp32 kv fp32
+59 precision node 59 block 3 ple, node 59 Fold, input 10240x256, output 4x256, offset=1729168 count=0, source=58 fp32 kv fp32
+60 precision node 60 block 3 ple, node 60 Elementwise, input 4x256, output 4x256, offset=1729168 count=0, source=59 fp32 kv fp32
+61 precision node 61 block 3 ple, node 61 Contraction, input 2560x256, output 2560x256, offset=1729168 count=6553600, source=54 fp32 kv fp32
+62 precision node 62 block 3 ple, node 62 Outer, input 2560x256, output 10240x256, offset=1729168 count=0, source=61 fp32 kv fp32
+63 precision node 63 block 3 ple, node 63 Normalize, input 10240x256, output 10240x256, offset=1729168 count=10240, source=62 fp32 kv fp32
+64 precision node 64 block 3 ple, node 64 Dconv, input 10240x256, output 10240x256, offset=1739408 count=40960, source=63 fp32 kv fp32
+65 precision node 65 block 3 ple, node 65 Elementwise, input 10240x256, output 10240x256, offset=1780368 count=0, source=64 fp32 kv fp32
+66 precision node 66 block 3 ple, node 66 Elementwise, input 10240x256, output 10240x256, offset=1780368 count=0, source=62 fp32 kv fp32
+67 precision node 67 block 3 ple, node 67 Elementwise, input 10240x256, output 10240x256, offset=1780368 count=0, source=53 fp32 kv fp32
+68 precision node 68 block 4 hyper, node 68 Normalize, input 10240x256, output 10240x256, offset=1780368 count=10240, source=67 fp32 kv fp32
+69 precision node 69 block 4 hyper, node 69 Contraction, input 10240x256, output 320x256, offset=1790608 count=3276800, source=68 fp32 kv fp
+70 precision node 70 block 4 hyper, node 70 Elementwise, input 320x256, output 320x256, offset=1790608 count=0, source=69 fp32 kv fp32
+71 precision node 71 block 4 hyper, node 71 Elementwise, input 320x256, output 320x256, offset=1790608 count=0, source=70 fp32 kv fp32
+72 precision node 72 block 4 hyper, node 72 Contraction, input 320x256, output 10240x256, offset=1790608 count=3276800, source=71 fp32 kv fp
+73 precision node 73 block 4 hyper, node 73 Elementwise, input 10240x256, output 10240x256, offset=1790608 count=0, source=72 fp32 kv fp32
+74 precision node 74 block 4 hyper, node 74 Contraction, input 10240x256, output 4x256, offset=1790608 count=40960, source=68 fp32 kv fp32
+75 precision node 75 block 4 hyper, node 75 Elementwise, input 4x256, output 4x256, offset=1831568 count=0, source=74 fp32 kv fp32
+76 precision node 76 block 4 hyper, node 76 Elementwise, input 4x256, output 4x256, offset=1831568 count=0, source=75 fp32 kv fp32
+77 precision node 77 block 4 hyper, node 77 Elementwise, input 4x256, output 4x256, offset=1831568 count=0, source=76 fp32 kv fp32
+78 precision node 78 block 4 hyper, node 78 Read, input 10240x256, output 2560x256, offset=1831568 count=0, source=68 fp32 kv fp32
+79 precision node 79 block 4 delta, node 79 Contraction, input 2560x256, output 96x256, offset=1831568 count=245856, source=78 fp32 kv fp32
+80 precision node 80 block 4 delta, node 80 Contraction, input 2560x256, output 10240x256, offset=2077424 count=26214400, source=78 fp32 kv 
+81 precision node 81 block 4 delta, node 81 Dconv, input 10240x256, output 10240x256, offset=2077424 count=40960, source=80 fp32 kv fp32
+82 precision node 82 block 4 delta, node 82 Elementwise, input 10240x256, output 10240x256, offset=2118384 count=0, source=81 fp32 kv fp32
+83 precision node 83 block 4 delta, node 83 Normalize, input 10240x256, output 10240x256, offset=2118384 count=0, source=82 fp32 kv fp32
+84 precision node 84 block 4 delta, node 84 Delta, input 10240x256, output 6144x256, offset=2118384 count=48, source=83 fp32 kv fp32
+85 precision node 85 block 4 delta, node 85 Normalize, input 6144x256, output 6144x256, offset=2118432 count=6144, source=84 fp32 kv fp32
+86 precision node 86 block 4 delta, node 86 Contraction, input 2560x256, output 6144x256, offset=2124576 count=15728640, source=78 fp32 kv f
+87 precision node 87 block 4 delta, node 87 Elementwise, input 6144x256, output 6144x256, offset=2124576 count=0, source=86 fp32 kv fp32
+88 precision node 88 block 4 delta, node 88 Elementwise, input 6144x256, output 6144x256, offset=2124576 count=0, source=85 fp32 kv fp32
+89 precision node 89 block 4 delta, node 89 Contraction, input 6144x256, output 2560x256, offset=2124576 count=15728640, source=88 fp32 kv f
+90 precision node 90 block 4 hyper, node 90 Outer, input 2560x256, output 10240x256, offset=2124576 count=0, source=89 fp32 kv fp32
+91 precision node 91 block 4 hyper, node 91 Elementwise, input 10240x256, output 10240x256, offset=2124576 count=0, source=90 fp32 kv fp32
+92 precision node 92 block 5 hyper, node 92 Normalize, input 10240x256, output 10240x256, offset=2124576 count=10240, source=91 fp32 kv fp32
+93 precision node 93 block 5 hyper, node 93 Contraction, input 10240x256, output 320x256, offset=2134816 count=3276800, source=92 fp32 kv fp
+94 precision node 94 block 5 hyper, node 94 Elementwise, input 320x256, output 320x256, offset=2134816 count=0, source=93 fp32 kv fp32
+95 precision node 95 block 5 hyper, node 95 Elementwise, input 320x256, output 320x256, offset=2134816 count=0, source=94 fp32 kv fp32
+96 precision node 96 block 5 hyper, node 96 Contraction, input 320x256, output 10240x256, offset=2134816 count=3276800, source=95 fp32 kv fp
+97 precision node 97 block 5 hyper, node 97 Elementwise, input 10240x256, output 10240x256, offset=2134816 count=0, source=96 fp32 kv fp32
+98 precision node 98 block 5 hyper, node 98 Contraction, input 10240x256, output 4x256, offset=2134816 count=40960, source=92 fp32 kv fp32
+99 precision node 99 block 5 hyper, node 99 Elementwise, input 4x256, output 4x256, offset=2175776 count=0, source=98 fp32 kv fp32
+100 precision node 100 block 5 hyper, node 100 Elementwise, input 4x256, output 4x256, offset=2175776 count=0, source=99 fp32 kv fp32
+101 precision node 101 block 5 hyper, node 101 Elementwise, input 4x256, output 4x256, offset=2175776 count=0, source=100 fp32 kv fp32
+102 precision node 102 block 5 hyper, node 102 Read, input 10240x256, output 2560x256, offset=2175776 count=0, source=92 fp32 kv fp32
+103 precision node 103 block 5 moe, node 103 Contraction, input 2560x256, output 512x256, offset=2175776 count=1310720, source=102 fp32 kv f
+104 precision node 104 block 5 moe, node 104 TopK, input 512x256, output 512x256, offset=3486496 count=0, source=103 fp32 kv fp32
+105 precision node 105 block 5 moe, node 105 ExpertIn, input 2560x256, output 6400x256, offset=3486496 count=838860800, source=102 fp32 kv f
+106 precision node 106 block 5 moe, node 106 ExpertIn, input 2560x256, output 6400x256, offset=3486496 count=838860800, source=102 fp32 kv f
+107 precision node 107 block 5 moe, node 107 Elementwise, input 6400x256, output 6400x256, offset=3486496 count=0, source=105 fp32 kv fp32
+108 precision node 108 block 5 moe, node 108 Elementwise, input 6400x256, output 6400x256, offset=3486496 count=0, source=107 fp32 kv fp32
+109 precision node 109 block 5 moe, node 109 ExpertOut, input 6400x256, output 2560x256, offset=3486496 count=838860800, source=108 fp32 kv 
+110 precision node 110 block 5 moe, node 110 Contraction, input 2560x256, output 1x256, offset=3486496 count=2560, source=102 fp32 kv fp32
+111 precision node 111 block 5 moe, node 111 Elementwise, input 1x256, output 1x256, offset=3489056 count=0, source=110 fp32 kv fp32
+112 precision node 112 block 5 moe, node 112 ExpertIn, input 2560x256, output 640x256, offset=3489056 count=1638400, source=102 fp32 kv fp32
+113 precision node 113 block 5 moe, node 113 ExpertIn, input 2560x256, output 640x256, offset=3489056 count=1638400, source=102 fp32 kv fp32
+114 precision node 114 block 5 moe, node 114 Elementwise, input 640x256, output 640x256, offset=3489056 count=0, source=112 fp32 kv fp32
+115 precision node 115 block 5 moe, node 115 Elementwise, input 640x256, output 640x256, offset=3489056 count=0, source=114 fp32 kv fp32
+116 precision node 116 block 5 moe, node 116 ExpertOut, input 640x256, output 2560x256, offset=3489056 count=1638400, source=115 fp32 kv fp3
+117 precision node 117 block 5 moe, node 117 Elementwise, input 2560x256, output 2560x256, offset=3489056 count=0, source=109 fp32 kv fp32
+118 precision node 118 block 5 hyper, node 118 Outer, input 2560x256, output 10240x256, offset=3489056 count=0, source=117 fp32 kv fp32
+119 precision node 119 block 5 hyper, node 119 Elementwise, input 10240x256, output 10240x256, offset=3489056 count=0, source=118 fp32 kv fp
+120 precision node 120 block 6 hyper, node 120 Normalize, input 10240x256, output 10240x256, offset=3489056 count=10240, source=119 fp32 kv 
+121 precision node 121 block 6 hyper, node 121 Contraction, input 10240x256, output 320x256, offset=3499296 count=3276800, source=120 fp32 k
+122 precision node 122 block 6 hyper, node 122 Elementwise, input 320x256, output 320x256, offset=3499296 count=0, source=121 fp32 kv fp32
+123 precision node 123 block 6 hyper, node 123 Elementwise, input 320x256, output 320x256, offset=3499296 count=0, source=122 fp32 kv fp32
+124 precision node 124 block 6 hyper, node 124 Contraction, input 320x256, output 10240x256, offset=3499296 count=3276800, source=123 fp32 k
+125 precision node 125 block 6 hyper, node 125 Elementwise, input 10240x256, output 10240x256, offset=3499296 count=0, source=124 fp32 kv fp
+126 precision node 126 block 6 hyper, node 126 Contraction, input 10240x256, output 4x256, offset=3499296 count=40960, source=120 fp32 kv fp
+127 precision node 127 block 6 hyper, node 127 Elementwise, input 4x256, output 4x256, offset=3540256 count=0, source=126 fp32 kv fp32
+128 precision node 128 block 6 hyper, node 128 Elementwise, input 4x256, output 4x256, offset=3540256 count=0, source=127 fp32 kv fp32
+129 precision node 129 block 6 hyper, node 129 Elementwise, input 4x256, output 4x256, offset=3540256 count=0, source=128 fp32 kv fp32
+130 precision node 130 block 6 hyper, node 130 Read, input 10240x256, output 2560x256, offset=3540256 count=0, source=120 fp32 kv fp32
+131 precision node 131 block 6 delta, node 131 Contraction, input 2560x256, output 96x256, offset=3540256 count=245856, source=130 fp32 kv f
+132 precision node 132 block 6 delta, node 132 Contraction, input 2560x256, output 10240x256, offset=3786112 count=26214400, source=130 fp32
+133 precision node 133 block 6 delta, node 133 Dconv, input 10240x256, output 10240x256, offset=3786112 count=40960, source=132 fp32 kv fp32
+134 precision node 134 block 6 delta, node 134 Elementwise, input 10240x256, output 10240x256, offset=3827072 count=0, source=133 fp32 kv fp
+135 precision node 135 block 6 delta, node 135 Normalize, input 10240x256, output 10240x256, offset=3827072 count=0, source=134 fp32 kv fp32
+136 precision node 136 block 6 delta, node 136 Delta, input 10240x256, output 6144x256, offset=3827072 count=48, source=135 fp32 kv fp32
+137 precision node 137 block 6 delta, node 137 Normalize, input 6144x256, output 6144x256, offset=3827120 count=6144, source=136 fp32 kv fp3
+138 precision node 138 block 6 delta, node 138 Contraction, input 2560x256, output 6144x256, offset=3833264 count=15728640, source=130 fp32 
+139 precision node 139 block 6 delta, node 139 Elementwise, input 6144x256, output 6144x256, offset=3833264 count=0, source=138 fp32 kv fp32
+140 precision node 140 block 6 delta, node 140 Elementwise, input 6144x256, output 6144x256, offset=3833264 count=0, source=137 fp32 kv fp32
+141 precision node 141 block 6 delta, node 141 Contraction, input 6144x256, output 2560x256, offset=3833264 count=15728640, source=140 fp32 
+142 precision node 142 block 6 hyper, node 142 Outer, input 2560x256, output 10240x256, offset=3833264 count=0, source=141 fp32 kv fp32
+143 precision node 143 block 6 hyper, node 143 Elementwise, input 10240x256, output 10240x256, offset=3833264 count=0, source=142 fp32 kv fp
+144 precision node 144 block 7 hyper, node 144 Normalize, input 10240x256, output 10240x256, offset=3833264 count=10240, source=143 fp32 kv 
+145 precision node 145 block 7 hyper, node 145 Contraction, input 10240x256, output 320x256, offset=3843504 count=3276800, source=144 fp32 k
+146 precision node 146 block 7 hyper, node 146 Elementwise, input 320x256, output 320x256, offset=3843504 count=0, source=145 fp32 kv fp32
+147 precision node 147 block 7 hyper, node 147 Elementwise, input 320x256, output 320x256, offset=3843504 count=0, source=146 fp32 kv fp32
+148 precision node 148 block 7 hyper, node 148 Contraction, input 320x256, output 10240x256, offset=3843504 count=3276800, source=147 fp32 k
+149 precision node 149 block 7 hyper, node 149 Elementwise, input 10240x256, output 10240x256, offset=3843504 count=0, source=148 fp32 kv fp
+150 precision node 150 block 7 hyper, node 150 Contraction, input 10240x256, output 4x256, offset=3843504 count=40960, source=144 fp32 kv fp
+151 precision node 151 block 7 hyper, node 151 Elementwise, input 4x256, output 4x256, offset=3884464 count=0, source=150 fp32 kv fp32
+152 precision node 152 block 7 hyper, node 152 Elementwise, input 4x256, output 4x256, offset=3884464 count=0, source=151 fp32 kv fp32
+153 precision node 153 block 7 hyper, node 153 Elementwise, input 4x256, output 4x256, offset=3884464 count=0, source=152 fp32 kv fp32
+154 precision node 154 block 7 hyper, node 154 Read, input 10240x256, output 2560x256, offset=3884464 count=0, source=144 fp32 kv fp32
+155 precision node 155 block 7 moe, node 155 Contraction, input 2560x256, output 512x256, offset=3884464 count=1310720, source=154 fp32 kv f
+156 precision node 156 block 7 moe, node 156 TopK, input 512x256, output 512x256, offset=5195184 count=0, source=155 fp32 kv fp32
+157 precision node 157 block 7 moe, node 157 ExpertIn, input 2560x256, output 6400x256, offset=5195184 count=838860800, source=154 fp32 kv f
+158 precision node 158 block 7 moe, node 158 ExpertIn, input 2560x256, output 6400x256, offset=5195184 count=838860800, source=154 fp32 kv f
+159 precision node 159 block 7 moe, node 159 Elementwise, input 6400x256, output 6400x256, offset=5195184 count=0, source=157 fp32 kv fp32
+160 precision node 160 block 7 moe, node 160 Elementwise, input 6400x256, output 6400x256, offset=5195184 count=0, source=159 fp32 kv fp32
+161 precision node 161 block 7 moe, node 161 ExpertOut, input 6400x256, output 2560x256, offset=5195184 count=838860800, source=160 fp32 kv 
+162 precision node 162 block 7 moe, node 162 Contraction, input 2560x256, output 1x256, offset=5195184 count=2560, source=154 fp32 kv fp32
+163 precision node 163 block 7 moe, node 163 Elementwise, input 1x256, output 1x256, offset=5197744 count=0, source=162 fp32 kv fp32
+164 precision node 164 block 7 moe, node 164 ExpertIn, input 2560x256, output 640x256, offset=5197744 count=1638400, source=154 fp32 kv fp32
+165 precision node 165 block 7 moe, node 165 ExpertIn, input 2560x256, output 640x256, offset=5197744 count=1638400, source=154 fp32 kv fp32
+166 precision node 166 block 7 moe, node 166 Elementwise, input 640x256, output 640x256, offset=5197744 count=0, source=164 fp32 kv fp32
+167 precision node 167 block 7 moe, node 167 Elementwise, input 640x256, output 640x256, offset=5197744 count=0, source=166 fp32 kv fp32
+168 precision node 168 block 7 moe, node 168 ExpertOut, input 640x256, output 2560x256, offset=5197744 count=1638400, source=167 fp32 kv fp3
+169 precision node 169 block 7 moe, node 169 Elementwise, input 2560x256, output 2560x256, offset=5197744 count=0, source=161 fp32 kv fp32
+170 precision node 170 block 7 hyper, node 170 Outer, input 2560x256, output 10240x256, offset=5197744 count=0, source=169 fp32 kv fp32
+171 precision node 171 block 7 hyper, node 171 Elementwise, input 10240x256, output 10240x256, offset=5197744 count=0, source=170 fp32 kv fp
+172 precision node 172 block 8 hyper, node 172 Normalize, input 10240x256, output 10240x256, offset=5197744 count=10240, source=171 fp32 kv 
+173 precision node 173 block 8 hyper, node 173 Contraction, input 10240x256, output 320x256, offset=5207984 count=3276800, source=172 fp32 k
+174 precision node 174 block 8 hyper, node 174 Elementwise, input 320x256, output 320x256, offset=5207984 count=0, source=173 fp32 kv fp32
+175 precision node 175 block 8 hyper, node 175 Elementwise, input 320x256, output 320x256, offset=5207984 count=0, source=174 fp32 kv fp32
+176 precision node 176 block 8 hyper, node 176 Contraction, input 320x256, output 10240x256, offset=5207984 count=3276800, source=175 fp32 k
+177 precision node 177 block 8 hyper, node 177 Elementwise, input 10240x256, output 10240x256, offset=5207984 count=0, source=176 fp32 kv fp
+178 precision node 178 block 8 hyper, node 178 Contraction, input 10240x256, output 4x256, offset=5207984 count=40960, source=172 fp32 kv fp
+179 precision node 179 block 8 hyper, node 179 Elementwise, input 4x256, output 4x256, offset=5248944 count=0, source=178 fp32 kv fp32
+180 precision node 180 block 8 hyper, node 180 Elementwise, input 4x256, output 4x256, offset=5248944 count=0, source=179 fp32 kv fp32
+181 precision node 181 block 8 hyper, node 181 Elementwise, input 4x256, output 4x256, offset=5248944 count=0, source=180 fp32 kv fp32
+182 precision node 182 block 8 hyper, node 182 Read, input 10240x256, output 2560x256, offset=5248944 count=0, source=172 fp32 kv fp32
+183 precision node 183 block 8 attn, node 183 Contraction, input 2560x256, output 7168x256, offset=5248944 count=18350080, source=182 fp32 k
+184 precision node 184 block 8 attn, node 184 Normalize, input 7168x256, output 7168x256, offset=5248944 count=6656, source=183 fp32 kv fp32
+185 precision node 185 block 8 attn, node 185 Rope, input 7168x256, output 7168x256, offset=5255600 count=0, source=184 fp32 kv fp32
+186 precision node 186 block 8 attn, node 186 Contraction, input 2560x256, output 640x256, offset=5255600 count=1638400, source=182 fp32 kv 
+187 precision node 187 block 8 attn, node 187 Normalize, input 640x256, output 640x256, offset=6894000 count=640, source=186 fp32 kv fp32
+188 precision node 188 block 8 attn, node 188 Rope, input 640x256, output 640x256, offset=6894640 count=0, source=187 fp32 kv fp32
+189 precision node 189 block 8 attn, node 189 Attention, input 7168x256, output 6144x256, offset=6894640 count=0, source=185 fp32 kv fp16
+190 precision node 190 block 8 attn, node 190 Contraction, input 2560x256, output 6144x256, offset=6894640 count=15728640, source=182 fp32 k
+191 precision node 191 block 8 attn, node 191 Elementwise, input 6144x256, output 6144x256, offset=6894640 count=0, source=190 fp32 kv fp32
+192 precision node 192 block 8 attn, node 192 Elementwise, input 6144x256, output 6144x256, offset=6894640 count=0, source=189 fp32 kv fp32
+193 precision node 193 block 8 attn, node 193 Contraction, input 6144x256, output 2560x256, offset=6894640 count=15728640, source=192 fp32 k
+194 precision node 194 block 8 hyper, node 194 Outer, input 2560x256, output 10240x256, offset=6894640 count=0, source=193 fp32 kv fp32
+195 precision node 195 block 8 hyper, node 195 Elementwise, input 10240x256, output 10240x256, offset=6894640 count=0, source=194 fp32 kv fp
+196 precision node 196 block 9 hyper, node 196 Normalize, input 10240x256, output 10240x256, offset=6894640 count=10240, source=195 fp32 kv 
+197 precision node 197 block 9 hyper, node 197 Contraction, input 10240x256, output 320x256, offset=6904880 count=3276800, source=196 fp32 k
+198 precision node 198 block 9 hyper, node 198 Elementwise, input 320x256, output 320x256, offset=6904880 count=0, source=197 fp32 kv fp32
+199 precision node 199 block 9 hyper, node 199 Elementwise, input 320x256, output 320x256, offset=6904880 count=0, source=198 fp32 kv fp32
+200 precision node 200 block 9 hyper, node 200 Contraction, input 320x256, output 10240x256, offset=6904880 count=3276800, source=199 fp32 k
+201 precision node 201 block 9 hyper, node 201 Elementwise, input 10240x256, output 10240x256, offset=6904880 count=0, source=200 fp32 kv fp
+202 precision node 202 block 9 hyper, node 202 Contraction, input 10240x256, output 4x256, offset=6904880 count=40960, source=196 fp32 kv fp
+203 precision node 203 block 9 hyper, node 203 Elementwise, input 4x256, output 4x256, offset=6945840 count=0, source=202 fp32 kv fp32
+204 precision node 204 block 9 hyper, node 204 Elementwise, input 4x256, output 4x256, offset=6945840 count=0, source=203 fp32 kv fp32
+205 precision node 205 block 9 hyper, node 205 Elementwise, input 4x256, output 4x256, offset=6945840 count=0, source=204 fp32 kv fp32
+206 precision node 206 block 9 hyper, node 206 Read, input 10240x256, output 2560x256, offset=6945840 count=0, source=196 fp32 kv fp32
+207 precision node 207 block 9 moe, node 207 Contraction, input 2560x256, output 512x256, offset=6945840 count=1310720, source=206 fp32 kv f
+208 precision node 208 block 9 moe, node 208 TopK, input 512x256, output 512x256, offset=8256560 count=0, source=207 fp32 kv fp32
+209 precision node 209 block 9 moe, node 209 ExpertIn, input 2560x256, output 6400x256, offset=8256560 count=838860800, source=206 fp32 kv f
+210 precision node 210 block 9 moe, node 210 ExpertIn, input 2560x256, output 6400x256, offset=8256560 count=838860800, source=206 fp32 kv f
+211 precision node 211 block 9 moe, node 211 Elementwise, input 6400x256, output 6400x256, offset=8256560 count=0, source=209 fp32 kv fp32
+212 precision node 212 block 9 moe, node 212 Elementwise, input 6400x256, output 6400x256, offset=8256560 count=0, source=211 fp32 kv fp32
+213 precision node 213 block 9 moe, node 213 ExpertOut, input 6400x256, output 2560x256, offset=8256560 count=838860800, source=212 fp32 kv 
+214 precision node 214 block 9 moe, node 214 Contraction, input 2560x256, output 1x256, offset=8256560 count=2560, source=206 fp32 kv fp32
+215 precision node 215 block 9 moe, node 215 Elementwise, input 1x256, output 1x256, offset=8259120 count=0, source=214 fp32 kv fp32
+216 precision node 216 block 9 moe, node 216 ExpertIn, input 2560x256, output 640x256, offset=8259120 count=1638400, source=206 fp32 kv fp32
+217 precision node 217 block 9 moe, node 217 ExpertIn, input 2560x256, output 640x256, offset=8259120 count=1638400, source=206 fp32 kv fp32
+218 precision node 218 block 9 moe, node 218 Elementwise, input 640x256, output 640x256, offset=8259120 count=0, source=216 fp32 kv fp32
+219 precision node 219 block 9 moe, node 219 Elementwise, input 640x256, output 640x256, offset=8259120 count=0, source=218 fp32 kv fp32
+220 precision node 220 block 9 moe, node 220 ExpertOut, input 640x256, output 2560x256, offset=8259120 count=1638400, source=219 fp32 kv fp3
+221 precision node 221 block 9 moe, node 221 Elementwise, input 2560x256, output 2560x256, offset=8259120 count=0, source=213 fp32 kv fp32
+222 precision node 222 block 9 hyper, node 222 Outer, input 2560x256, output 10240x256, offset=8259120 count=0, source=221 fp32 kv fp32
+223 precision node 223 block 9 hyper, node 223 Elementwise, input 10240x256, output 10240x256, offset=8259120 count=0, source=222 fp32 kv fp
+224 precision node 224 block 10 layer, node 224 Normalize, input 10240x256, output 10240x256, offset=8259120 count=10240, source=223 fp32 kv
+225 precision node 225 block 10 layer, node 225 Contraction, input 10240x256, output 320x256, offset=8269360 count=3276800, source=224 fp32 
+226 precision node 226 block 10 layer, node 226 Elementwise, input 320x256, output 320x256, offset=8269360 count=0, source=225 fp32 kv fp32
+227 precision node 227 block 10 layer, node 227 Elementwise, input 320x256, output 320x256, offset=8269360 count=0, source=226 fp32 kv fp32
+228 precision node 228 block 10 layer, node 228 Contraction, input 320x256, output 10240x256, offset=8269360 count=3276800, source=227 fp32 
+229 precision node 229 block 10 layer, node 229 Elementwise, input 10240x256, output 10240x256, offset=8269360 count=0, source=228 fp32 kv f
+230 precision node 230 block 10 layer, node 230 Read, input 10240x256, output 2560x256, offset=8269360 count=0, source=224 fp32 kv fp32
+231 precision node 231 block 10 layer, node 231 Contraction, input 2560x256, output 248320x256, offset=8269360 count=635699200, source=230 f

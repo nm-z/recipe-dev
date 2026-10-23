@@ -1,0 +1,4 @@
+model blocks=2 tensors=62/1224 build_seconds=0.019
+placed load_seconds=13.189
+prefill_seconds=8.848 tg=0.188 tok/s
+text=" neatees"

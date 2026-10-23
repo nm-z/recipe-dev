@@ -1,0 +1,5 @@
+model blocks=48 tensors=1224/1224 build_seconds=0.024
+
+thread 'main' (205286) panicked at recipe.rs:14836:113:
+Nvidia native cubin load failed: 101
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

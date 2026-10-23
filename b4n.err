@@ -1,0 +1,4 @@
+model blocks=4 tensors=113/1224 build_seconds=0.020
+placed load_seconds=28.573
+prefill_seconds=0.200 tg=6.059 tok/s
+text="所谓elin !=/non"

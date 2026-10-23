@@ -1,0 +1,72 @@
+warning: unused variable: `what`
+  --> nvzero.rs:29:23
+   |
+29 | fn check(status: i32, what: &str) {
+   |                       ^^^^
+30 |     assert!(status == 0, "{what} failed: {status}");
+   |                          ------------------------- you might have meant to use string interpolation in this string literal
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+help: string interpolation only works in `format!` invocations
+   |
+30 |     assert!(status == 0, format!("{what} failed: {status}"));
+   |                          ++++++++                         +
+help: if this is intentional, prefix it with an underscore
+   |
+29 | fn check(status: i32, _what: &str) {
+   |                       +
+
+warning: panic message contains unused formatting placeholders
+  --> nvzero.rs:30:24
+   |
+30 |     assert!(status == 0, "{what} failed: {status}");
+   |                           ^^^^^^         ^^^^^^^^
+   |
+   = note: this message is not used as a format string when given without arguments, but will be in Rust 2021
+   = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html>
+   = note: `#[warn(non_fmt_panics)]` (part of `#[warn(rust_2021_compatibility)]`) on by default
+help: add the missing arguments
+   |
+30 |     assert!(status == 0, "{what} failed: {status}", ...);
+   |                                                   +++++
+help: or add a "{}" format string to use the message literally
+   |
+30 |     assert!(status == 0, "{}", "{what} failed: {status}");
+   |                          +++++
+
+warning: panic message contains an unused formatting placeholder
+   --> nvzero.rs:189:52
+    |
+189 |         assert!(status == 0 || status == 704, "peer a->b {status}");
+    |                                                          ^^^^^^^^
+    |
+    = note: this message is not used as a format string when given without arguments, but will be in Rust 2021
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html>
+help: add the missing argument
+    |
+189 |         assert!(status == 0 || status == 704, "peer a->b {status}", ...);
+    |                                                                   +++++
+help: or add a "{}" format string to use the message literally
+    |
+189 |         assert!(status == 0 || status == 704, "{}", "peer a->b {status}");
+    |                                               +++++
+
+warning: panic message contains an unused formatting placeholder
+   --> nvzero.rs:195:52
+    |
+195 |         assert!(status == 0 || status == 704, "peer b->a {status}");
+    |                                                          ^^^^^^^^
+    |
+    = note: this message is not used as a format string when given without arguments, but will be in Rust 2021
+    = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html>
+help: add the missing argument
+    |
+195 |         assert!(status == 0 || status == 704, "peer b->a {status}", ...);
+    |                                                                   +++++
+help: or add a "{}" format string to use the message literally
+    |
+195 |         assert!(status == 0 || status == 704, "{}", "peer b->a {status}");
+    |                                               +++++
+
+warning: 4 warnings emitted
+

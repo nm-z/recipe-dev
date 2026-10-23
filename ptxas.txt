@@ -1,0 +1,33 @@
+ptxas info    : 5016 bytes gmem
+ptxas info    : Compiling entry function 'recipe_model_forward' for 'sm_52'
+ptxas info    : Function properties for recipe_model_forward
+    496 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 247 registers, 372 bytes cmem[0], 12860 bytes cmem[2]
+ptxas info    : Function properties for attention_forward_body_kvf16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for attention_forward_step_body_kvf16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for contraction_forward_body
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for delta_live_body
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for packed_rows_body
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function 'recipe_model_step' for 'sm_52'
+ptxas info    : Function properties for recipe_model_step
+    496 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 210 registers, 372 bytes cmem[0], 12696 bytes cmem[2]
+ptxas info    : Function properties for attention_forward_step_body_kvf16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for contraction_forward_body
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for delta_live_body
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Function properties for packed_rows_body
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function 'recipe_model_load' for 'sm_52'
+ptxas info    : Function properties for recipe_model_load
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 13 registers, 344 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Function properties for recipe_$_model_$_source_$_decode
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads

@@ -1,0 +1,4 @@
+model blocks=12 tensors=315/1224 build_seconds=0.023
+placed load_seconds=73.443 split=[27]
+prefill_seconds=0.865 tg=1.438 tok/s
+text="orbusakfulllus スポンサーサイトibre自卫_http"

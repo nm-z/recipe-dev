@@ -1,0 +1,4 @@
+model blocks=4 tensors=113/1224 build_seconds=0.022
+placed load_seconds=29.042 split=[11]
+prefill_seconds=0.546 tg=2.407 tok/s
+text=" i anitaflux posCallChecknota个赞acquis quietly"

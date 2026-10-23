@@ -1,0 +1,2 @@
+model blocks=2 tensors=62/1224 build_seconds=0.069
+placed load_seconds=10.269

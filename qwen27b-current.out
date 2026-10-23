@@ -1,0 +1,6 @@
+~ The user wants an explanation of how gradient descent updates a weight, in exactly 50 words. I need to count words very carefully.
+
+Let me draft something and count carefully.
+
+Draft 1:
+"Gradient descent updates a weight by computing the gradient of the loss function with respect to that

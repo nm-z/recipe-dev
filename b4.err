@@ -1,0 +1,44 @@
+model blocks=4 tensors=113/1224 build_seconds=0.024
+placed load_seconds=162.292 split=[11]
+probe lookups 3.982 ms
+probe forward nv1 0..1 device 24.018 ms wall 26.351 ms
+probe column 4.497 ms
+probe sample 1.318 ms
+probe lookups 3.644 ms
+probe forward nv1 1..2 device 23.874 ms wall 24.061 ms
+probe column 4.101 ms
+probe sample 1.067 ms
+probe lookups 3.515 ms
+probe forward nv1 2..3 device 23.924 ms wall 24.166 ms
+probe column 4.390 ms
+probe sample 1.095 ms
+probe lookups 3.471 ms
+probe forward nv1 3..4 device 24.186 ms wall 24.241 ms
+probe column 4.533 ms
+probe sample 1.201 ms
+probe lookups 3.496 ms
+probe forward nv1 4..5 device 24.064 ms wall 25.052 ms
+probe column 5.901 ms
+probe sample 1.312 ms
+probe lookups 3.601 ms
+probe forward nv1 5..6 device 23.645 ms wall 25.271 ms
+probe column 5.909 ms
+probe sample 1.161 ms
+probe lookups 3.768 ms
+probe forward nv1 6..7 device 24.026 ms wall 26.346 ms
+probe column 4.213 ms
+probe sample 1.120 ms
+probe lookups 3.403 ms
+probe forward nv1 7..8 device 23.974 ms wall 24.012 ms
+probe column 8.083 ms
+probe sample 1.087 ms
+probe lookups 5.059 ms
+probe forward nv1 8..9 device 24.011 ms wall 25.769 ms
+probe column 4.751 ms
+probe sample 1.312 ms
+probe lookups 3.841 ms
+probe forward nv1 9..10 device 23.931 ms wall 25.890 ms
+probe column 5.783 ms
+probe sample 1.165 ms
+prefill_seconds=0.041 tg=30.379 tok/s
+text=" i anitaflux posehlerotreCloseOperationHIR巨人"

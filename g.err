@@ -1,0 +1,6 @@
+model blocks=4 tensors=113/1224 build_seconds=0.022
+placed load_seconds=4.319 split=[11]
+
+thread 'main' (2181055) panicked at recipe.rs:17478:91:
+decode of 1 prompt ids and 400 steps exceeds the model sequence of 256
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

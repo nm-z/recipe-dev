@@ -1,0 +1,546 @@
+probe residency "recipe_model_forward" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 static 0 dynamic 48128 active 2
+probe dispatch "recipe_model_forward" block 512 groups 13 active 2 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 static 0 dynamic 48128 active 2
+probe dispatch "recipe_model_step" block 512 groups 13 active 2 shared 48128
+probe residency "recipe_model_forward" block 512 registers 124 static 0 dynamic 48128 active 2
+probe dispatch "recipe_model_forward" block 512 groups 13 active 2 shared 48128
+probe residency "recipe_model_step" block 512 registers 124 static 0 dynamic 48128 active 2
+probe dispatch "recipe_model_step" block 512 groups 13 active 2 shared 48128
+probe lookups 104.640 ms
+probe forward nv1 0..40 device 442.893 ms wall 453.645 ms
+probe lookups 0.001 ms
+probe forward nv2 0..40 device 458.981 ms wall 460.042 ms
+probe lookups 0.001 ms
+probe forward nv3 0..40 device 449.764 ms wall 450.824 ms
+probe lookups 0.001 ms
+probe forward nv4 0..40 device 452.789 ms wall 452.945 ms
+probe lookups 0.001 ms
+probe forward nv5 0..40 device 461.566 ms wall 461.749 ms
+probe lookups 0.001 ms
+probe forward nv6 0..40 device 406.547 ms wall 407.735 ms
+probe sample 1.115 ms
+probe lookups 0.002 ms
+probe forward nv7 0..40 device 150.914 ms wall 152.354 ms
+probe lookups 6.542 ms
+probe forward nv1 40..42 device 48.810 ms wall 48.854 ms
+probe lookups 0.001 ms
+probe forward nv2 40..42 device 50.260 ms wall 50.563 ms
+probe lookups 0.001 ms
+probe forward nv3 40..42 device 49.964 ms wall 50.275 ms
+probe lookups 0.000 ms
+probe forward nv4 40..42 device 50.153 ms wall 50.266 ms
+probe lookups 0.000 ms
+probe forward nv5 40..42 device 50.117 ms wall 50.225 ms
+probe lookups 0.000 ms
+probe forward nv6 40..42 device 35.685 ms wall 36.209 ms
+probe lookups 0.001 ms
+probe forward nv7 40..42 device 15.835 ms wall 16.475 ms
+probe lookups 9.971 ms
+probe forward nv1 42..44 device 48.860 ms wall 48.901 ms
+probe lookups 0.001 ms
+probe forward nv2 42..44 device 50.396 ms wall 50.698 ms
+probe lookups 0.001 ms
+probe forward nv3 42..44 device 49.958 ms wall 50.268 ms
+probe lookups 0.001 ms
+probe forward nv4 42..44 device 50.181 ms wall 50.283 ms
+probe lookups 0.000 ms
+probe forward nv5 42..44 device 50.044 ms wall 50.151 ms
+probe lookups 0.000 ms
+probe forward nv6 42..44 device 35.701 ms wall 36.220 ms
+probe lookups 0.001 ms
+probe forward nv7 42..43 device 10.030 ms wall 10.669 ms
+probe lookups 8.274 ms
+probe forward nv1 42..45 device 55.945 ms wall 55.986 ms
+probe lookups 0.001 ms
+probe forward nv2 42..45 device 57.714 ms wall 58.077 ms
+probe lookups 0.001 ms
+probe forward nv3 42..45 device 57.179 ms wall 57.545 ms
+probe lookups 0.000 ms
+probe forward nv4 42..45 device 57.661 ms wall 58.957 ms
+probe lookups 0.000 ms
+probe forward nv5 42..45 device 57.765 ms wall 57.882 ms
+probe lookups 0.000 ms
+probe forward nv6 42..45 device 41.990 ms wall 42.573 ms
+probe lookups 0.001 ms
+probe forward nv7 43..45 device 15.916 ms wall 16.542 ms
+probe lookups 6.386 ms
+probe forward nv1 45..47 device 48.927 ms wall 53.072 ms
+probe lookups 0.001 ms
+probe forward nv2 45..47 device 50.608 ms wall 50.920 ms
+probe lookups 0.001 ms
+probe forward nv3 45..47 device 50.102 ms wall 50.411 ms
+probe lookups 0.001 ms
+probe forward nv4 45..47 device 50.290 ms wall 50.412 ms
+probe lookups 0.000 ms
+probe forward nv5 45..47 device 50.213 ms wall 51.268 ms
+probe lookups 0.000 ms
+probe forward nv6 45..47 device 35.847 ms wall 36.370 ms
+probe lookups 0.001 ms
+probe forward nv7 45..47 device 16.028 ms wall 16.669 ms
+probe lookups 6.752 ms
+probe forward nv1 47..49 device 49.503 ms wall 51.627 ms
+probe lookups 0.001 ms
+probe forward nv2 47..49 device 51.072 ms wall 51.374 ms
+probe lookups 0.000 ms
+probe forward nv3 47..49 device 50.655 ms wall 50.964 ms
+probe lookups 0.000 ms
+probe forward nv4 47..49 device 51.048 ms wall 51.150 ms
+probe lookups 0.001 ms
+probe forward nv5 47..49 device 50.866 ms wall 50.979 ms
+probe lookups 0.000 ms
+probe forward nv6 47..49 device 36.065 ms wall 36.584 ms
+probe lookups 0.001 ms
+probe forward nv7 47..48 device 10.016 ms wall 10.659 ms
+probe lookups 9.621 ms
+probe forward nv1 47..50 device 56.608 ms wall 58.946 ms
+probe lookups 0.001 ms
+probe forward nv2 47..50 device 58.554 ms wall 58.915 ms
+probe lookups 0.001 ms
+probe forward nv3 47..50 device 57.875 ms wall 58.237 ms
+probe lookups 0.000 ms
+probe forward nv4 47..50 device 58.378 ms wall 58.488 ms
+probe lookups 0.001 ms
+probe forward nv5 47..50 device 58.422 ms wall 58.475 ms
+probe lookups 0.001 ms
+probe forward nv6 47..50 device 42.338 ms wall 42.921 ms
+probe lookups 3.693 ms
+probe forward nv1 47..48 device 33.135 ms wall 33.176 ms
+probe lookups 0.000 ms
+probe forward nv2 47..48 device 33.860 ms wall 34.170 ms
+probe lookups 0.001 ms
+probe forward nv3 47..48 device 33.676 ms wall 33.988 ms
+probe lookups 0.000 ms
+probe forward nv4 47..48 device 33.586 ms wall 33.733 ms
+probe lookups 0.000 ms
+probe forward nv5 47..48 device 33.774 ms wall 33.919 ms
+probe lookups 0.000 ms
+probe forward nv6 47..48 device 21.480 ms wall 22.003 ms
+probe lookups 0.001 ms
+probe forward nv7 48..49 device 10.027 ms wall 10.661 ms
+probe lookups 7.716 ms
+probe forward nv1 48..51 device 56.169 ms wall 56.215 ms
+probe lookups 0.001 ms
+probe forward nv2 48..51 device 58.039 ms wall 58.396 ms
+probe lookups 0.001 ms
+probe forward nv3 48..51 device 57.414 ms wall 57.778 ms
+probe lookups 0.000 ms
+probe forward nv4 48..51 device 57.842 ms wall 59.168 ms
+probe lookups 0.001 ms
+probe forward nv5 48..51 device 57.945 ms wall 58.060 ms
+probe lookups 0.000 ms
+probe forward nv6 48..51 device 42.139 ms wall 42.722 ms
+probe lookups 3.570 ms
+probe forward nv1 48..49 device 33.211 ms wall 33.343 ms
+probe lookups 0.000 ms
+probe forward nv2 48..49 device 33.873 ms wall 34.183 ms
+probe lookups 0.001 ms
+probe forward nv3 48..49 device 33.707 ms wall 34.022 ms
+probe lookups 0.000 ms
+probe forward nv4 48..49 device 33.639 ms wall 33.790 ms
+probe lookups 0.000 ms
+probe forward nv5 48..49 device 33.807 ms wall 33.947 ms
+probe lookups 0.000 ms
+probe forward nv6 48..49 device 21.466 ms wall 21.991 ms
+probe lookups 0.001 ms
+probe forward nv7 49..50 device 10.007 ms wall 10.628 ms
+probe lookups 8.375 ms
+probe forward nv1 49..52 device 56.225 ms wall 56.277 ms
+probe lookups 0.001 ms
+probe forward nv2 49..52 device 58.118 ms wall 58.484 ms
+probe lookups 0.001 ms
+probe forward nv3 49..52 device 57.330 ms wall 57.695 ms
+probe lookups 0.000 ms
+probe forward nv4 49..52 device 57.949 ms wall 58.072 ms
+probe lookups 0.001 ms
+probe forward nv5 49..52 device 57.999 ms wall 58.127 ms
+probe lookups 0.001 ms
+probe forward nv6 49..52 device 42.166 ms wall 42.748 ms
+probe lookups 0.001 ms
+probe forward nv7 50..52 device 16.103 ms wall 16.747 ms
+probe lookups 8.200 ms
+probe forward nv1 52..54 device 49.105 ms wall 49.151 ms
+probe lookups 0.001 ms
+probe forward nv2 52..54 device 50.652 ms wall 50.953 ms
+probe lookups 0.000 ms
+probe forward nv3 52..54 device 50.258 ms wall 50.568 ms
+probe lookups 0.000 ms
+probe forward nv4 52..54 device 50.665 ms wall 50.780 ms
+probe lookups 0.000 ms
+probe forward nv5 52..54 device 50.412 ms wall 50.512 ms
+probe lookups 0.000 ms
+probe forward nv6 52..54 device 35.978 ms wall 36.499 ms
+probe lookups 0.001 ms
+probe forward nv7 52..54 device 16.150 ms wall 16.788 ms
+probe lookups 7.793 ms
+probe forward nv1 54..56 device 49.184 ms wall 49.229 ms
+probe lookups 0.001 ms
+probe forward nv2 54..56 device 50.665 ms wall 50.977 ms
+probe lookups 0.001 ms
+probe forward nv3 54..56 device 50.319 ms wall 50.631 ms
+probe lookups 0.001 ms
+probe forward nv4 54..56 device 50.726 ms wall 50.834 ms
+probe lookups 0.001 ms
+probe forward nv5 54..56 device 50.562 ms wall 50.663 ms
+probe lookups 0.000 ms
+probe forward nv6 54..56 device 36.033 ms wall 36.553 ms
+probe lookups 0.001 ms
+probe forward nv7 54..56 device 16.202 ms wall 16.853 ms
+probe lookups 8.959 ms
+probe forward nv1 56..58 device 49.213 ms wall 49.254 ms
+probe lookups 0.001 ms
+probe forward nv2 56..58 device 50.740 ms wall 51.044 ms
+probe lookups 0.001 ms
+probe forward nv3 56..58 device 50.391 ms wall 50.699 ms
+probe lookups 0.001 ms
+probe forward nv4 56..58 device 50.806 ms wall 50.917 ms
+probe lookups 0.001 ms
+probe forward nv5 56..58 device 50.442 ms wall 50.563 ms
+probe lookups 0.001 ms
+probe forward nv6 56..58 device 36.061 ms wall 36.578 ms
+probe lookups 0.002 ms
+probe forward nv7 56..58 device 16.262 ms wall 16.879 ms
+probe lookups 7.277 ms
+probe forward nv1 58..60 device 49.258 ms wall 51.915 ms
+probe lookups 0.001 ms
+probe forward nv2 58..60 device 50.898 ms wall 51.198 ms
+probe lookups 0.001 ms
+probe forward nv3 58..60 device 50.443 ms wall 50.756 ms
+probe lookups 0.001 ms
+probe forward nv4 58..60 device 50.917 ms wall 52.237 ms
+probe lookups 0.001 ms
+probe forward nv5 58..60 device 50.618 ms wall 50.731 ms
+probe lookups 0.001 ms
+probe forward nv6 58..60 device 36.104 ms wall 36.628 ms
+probe lookups 0.001 ms
+probe forward nv7 58..60 device 16.304 ms wall 16.943 ms
+probe lookups 6.245 ms
+probe forward nv1 60..62 device 49.368 ms wall 51.470 ms
+probe lookups 0.001 ms
+probe forward nv2 60..62 device 50.926 ms wall 51.228 ms
+probe lookups 0.001 ms
+probe forward nv3 60..62 device 50.414 ms wall 50.724 ms
+probe lookups 0.000 ms
+probe forward nv4 60..62 device 50.989 ms wall 51.099 ms
+probe lookups 0.001 ms
+probe forward nv5 60..62 device 50.675 ms wall 50.777 ms
+probe lookups 0.000 ms
+probe forward nv6 60..62 device 36.177 ms wall 36.702 ms
+probe lookups 0.001 ms
+probe forward nv7 60..62 device 16.353 ms wall 16.996 ms
+probe lookups 10.965 ms
+probe forward nv1 62..64 device 49.395 ms wall 49.438 ms
+probe lookups 0.001 ms
+probe forward nv2 62..64 device 51.063 ms wall 51.373 ms
+probe lookups 0.000 ms
+probe forward nv3 62..64 device 50.589 ms wall 50.900 ms
+probe lookups 0.001 ms
+probe forward nv4 62..64 device 51.112 ms wall 51.213 ms
+probe lookups 0.000 ms
+probe forward nv5 62..64 device 50.673 ms wall 52.066 ms
+probe lookups 0.001 ms
+probe forward nv6 62..64 device 36.235 ms wall 36.761 ms
+probe lookups 0.002 ms
+probe forward nv7 62..64 device 16.408 ms wall 17.039 ms
+probe lookups 6.102 ms
+probe forward nv1 64..66 device 49.527 ms wall 49.567 ms
+probe lookups 0.001 ms
+probe forward nv2 64..66 device 51.065 ms wall 51.369 ms
+probe lookups 0.001 ms
+probe forward nv3 64..66 device 50.627 ms wall 50.931 ms
+probe lookups 0.001 ms
+probe forward nv4 64..66 device 51.249 ms wall 51.358 ms
+probe lookups 0.000 ms
+probe forward nv5 64..66 device 50.801 ms wall 50.921 ms
+probe lookups 0.000 ms
+probe forward nv6 64..66 device 36.311 ms wall 36.832 ms
+probe lookups 0.001 ms
+probe forward nv7 64..65 device 10.003 ms wall 10.636 ms
+probe lookups 8.625 ms
+probe forward nv1 64..67 device 56.631 ms wall 56.698 ms
+probe lookups 0.001 ms
+probe forward nv2 64..67 device 58.443 ms wall 58.801 ms
+probe lookups 0.000 ms
+probe forward nv3 64..67 device 57.894 ms wall 58.256 ms
+probe lookups 0.000 ms
+probe forward nv4 64..67 device 58.608 ms wall 58.951 ms
+probe lookups 0.001 ms
+probe forward nv5 64..67 device 58.470 ms wall 58.597 ms
+probe lookups 0.000 ms
+probe forward nv6 64..67 device 42.574 ms wall 43.158 ms
+probe lookups 3.767 ms
+probe forward nv1 64..65 device 33.176 ms wall 33.216 ms
+probe lookups 0.000 ms
+probe forward nv2 64..65 device 33.850 ms wall 34.161 ms
+probe lookups 0.001 ms
+probe forward nv3 64..65 device 33.675 ms wall 33.987 ms
+probe lookups 0.000 ms
+probe forward nv4 64..65 device 33.654 ms wall 33.811 ms
+probe lookups 0.000 ms
+probe forward nv5 64..65 device 33.818 ms wall 33.964 ms
+probe lookups 0.000 ms
+probe forward nv6 64..65 device 21.481 ms wall 22.006 ms
+probe lookups 0.001 ms
+probe forward nv7 65..66 device 10.022 ms wall 10.651 ms
+probe lookups 9.131 ms
+probe forward nv1 65..68 device 56.681 ms wall 56.727 ms
+probe lookups 0.001 ms
+probe forward nv2 65..68 device 58.478 ms wall 58.857 ms
+probe lookups 0.001 ms
+probe forward nv3 65..68 device 57.847 ms wall 58.222 ms
+probe lookups 0.001 ms
+probe forward nv4 65..68 device 58.681 ms wall 58.802 ms
+probe lookups 0.001 ms
+probe forward nv5 65..68 device 58.447 ms wall 58.560 ms
+probe lookups 0.000 ms
+probe forward nv6 65..68 device 42.645 ms wall 43.230 ms
+probe lookups 3.937 ms
+probe forward nv1 65..66 device 33.202 ms wall 33.248 ms
+probe lookups 0.001 ms
+probe forward nv2 65..66 device 33.863 ms wall 34.170 ms
+probe lookups 0.000 ms
+probe forward nv3 65..66 device 33.631 ms wall 33.939 ms
+probe lookups 0.000 ms
+probe forward nv4 65..66 device 33.667 ms wall 33.818 ms
+probe lookups 0.000 ms
+probe forward nv5 65..66 device 33.832 ms wall 33.970 ms
+probe lookups 0.001 ms
+probe forward nv6 65..66 device 21.459 ms wall 21.982 ms
+probe lookups 0.001 ms
+probe forward nv7 66..67 device 10.011 ms wall 10.662 ms
+probe lookups 8.982 ms
+probe forward nv1 66..69 device 56.827 ms wall 56.870 ms
+probe lookups 0.001 ms
+probe forward nv2 66..69 device 58.572 ms wall 58.933 ms
+probe lookups 0.001 ms
+probe forward nv3 66..69 device 57.947 ms wall 58.308 ms
+probe lookups 0.000 ms
+probe forward nv4 66..69 device 58.727 ms wall 58.855 ms
+probe lookups 0.001 ms
+probe forward nv5 66..69 device 58.483 ms wall 58.601 ms
+probe lookups 0.001 ms
+probe forward nv6 66..69 device 42.685 ms wall 43.271 ms
+probe lookups 3.842 ms
+probe forward nv1 66..67 device 33.215 ms wall 33.257 ms
+probe lookups 0.000 ms
+probe forward nv2 66..67 device 33.858 ms wall 34.167 ms
+probe lookups 0.000 ms
+probe forward nv3 66..67 device 33.734 ms wall 34.043 ms
+probe lookups 0.000 ms
+probe forward nv4 66..67 device 33.607 ms wall 34.154 ms
+probe lookups 0.000 ms
+probe forward nv5 66..67 device 33.842 ms wall 33.987 ms
+probe lookups 0.000 ms
+probe forward nv6 66..67 device 21.479 ms wall 22.003 ms
+probe lookups 0.001 ms
+probe forward nv7 67..68 device 10.019 ms wall 10.649 ms
+probe lookups 7.734 ms
+probe forward nv1 67..70 device 56.820 ms wall 58.074 ms
+probe lookups 0.001 ms
+probe forward nv2 67..70 device 58.565 ms wall 58.924 ms
+probe lookups 0.001 ms
+probe forward nv3 67..70 device 57.851 ms wall 58.210 ms
+probe lookups 0.000 ms
+probe forward nv4 67..70 device 58.789 ms wall 59.763 ms
+probe lookups 0.000 ms
+probe forward nv5 67..70 device 58.499 ms wall 58.607 ms
+probe lookups 0.000 ms
+probe forward nv6 67..70 device 42.711 ms wall 43.291 ms
+probe lookups 4.057 ms
+probe forward nv1 67..68 device 33.207 ms wall 33.260 ms
+probe lookups 0.000 ms
+probe forward nv2 67..68 device 33.835 ms wall 34.140 ms
+probe lookups 0.000 ms
+probe forward nv3 67..68 device 33.696 ms wall 34.003 ms
+probe lookups 0.000 ms
+probe forward nv4 67..68 device 33.657 ms wall 33.812 ms
+probe lookups 0.000 ms
+probe forward nv5 67..68 device 33.755 ms wall 33.894 ms
+probe lookups 0.000 ms
+probe forward nv6 67..68 device 21.468 ms wall 21.992 ms
+probe lookups 0.001 ms
+probe forward nv7 68..69 device 10.010 ms wall 10.652 ms
+probe lookups 8.209 ms
+probe forward nv1 68..71 device 56.778 ms wall 58.932 ms
+probe lookups 0.001 ms
+probe forward nv2 68..71 device 58.531 ms wall 58.900 ms
+probe lookups 0.001 ms
+probe forward nv3 68..71 device 58.046 ms wall 58.409 ms
+probe lookups 0.001 ms
+probe forward nv4 68..71 device 58.858 ms wall 58.974 ms
+probe lookups 0.001 ms
+probe forward nv5 68..71 device 58.566 ms wall 58.686 ms
+probe lookups 0.001 ms
+probe forward nv6 68..71 device 42.771 ms wall 43.354 ms
+probe lookups 4.077 ms
+probe forward nv1 68..69 device 33.219 ms wall 33.257 ms
+probe lookups 0.000 ms
+probe forward nv2 68..69 device 33.837 ms wall 34.146 ms
+probe lookups 0.000 ms
+probe forward nv3 68..69 device 33.678 ms wall 33.991 ms
+probe lookups 0.001 ms
+probe forward nv4 68..69 device 33.709 ms wall 33.870 ms
+probe lookups 0.000 ms
+probe forward nv5 68..69 device 33.836 ms wall 33.982 ms
+probe lookups 0.000 ms
+probe forward nv6 68..69 device 21.465 ms wall 21.989 ms
+probe lookups 0.001 ms
+probe forward nv7 69..70 device 10.028 ms wall 10.672 ms
+probe lookups 8.011 ms
+probe forward nv1 69..72 device 56.826 ms wall 56.872 ms
+probe lookups 0.000 ms
+probe forward nv2 69..72 device 58.595 ms wall 58.957 ms
+probe lookups 0.000 ms
+probe forward nv3 69..72 device 58.143 ms wall 58.506 ms
+probe lookups 0.000 ms
+probe forward nv4 69..72 device 58.973 ms wall 59.092 ms
+probe lookups 0.000 ms
+probe forward nv5 69..72 device 58.522 ms wall 58.639 ms
+probe lookups 0.001 ms
+probe forward nv6 69..72 device 42.786 ms wall 43.367 ms
+probe lookups 0.001 ms
+probe forward nv7 70..72 device 16.626 ms wall 17.261 ms
+probe lookups 5.912 ms
+probe forward nv1 72..74 device 49.679 ms wall 49.721 ms
+probe lookups 0.001 ms
+probe forward nv2 72..74 device 51.336 ms wall 51.638 ms
+probe lookups 0.001 ms
+probe forward nv3 72..74 device 50.910 ms wall 51.218 ms
+probe lookups 0.000 ms
+probe forward nv4 72..74 device 51.535 ms wall 51.745 ms
+probe lookups 0.000 ms
+probe forward nv5 72..74 device 51.014 ms wall 51.124 ms
+probe lookups 0.000 ms
+probe forward nv6 72..74 device 36.503 ms wall 37.026 ms
+probe lookups 0.001 ms
+probe forward nv7 72..74 device 16.685 ms wall 17.323 ms
+probe lookups 6.098 ms
+probe forward nv1 74..76 device 49.747 ms wall 51.244 ms
+probe lookups 0.001 ms
+probe forward nv2 74..76 device 51.250 ms wall 51.552 ms
+probe lookups 0.001 ms
+probe forward nv3 74..76 device 50.931 ms wall 51.234 ms
+probe lookups 0.001 ms
+probe forward nv4 74..76 device 51.643 ms wall 51.751 ms
+probe lookups 0.000 ms
+probe forward nv5 74..76 device 51.061 ms wall 51.176 ms
+probe lookups 0.000 ms
+probe forward nv6 74..76 device 36.510 ms wall 37.031 ms
+probe lookups 0.001 ms
+probe forward nv7 74..76 device 16.741 ms wall 17.380 ms
+probe lookups 6.245 ms
+probe forward nv1 76..78 device 49.733 ms wall 52.210 ms
+probe lookups 0.000 ms
+probe forward nv2 76..78 device 51.421 ms wall 51.732 ms
+probe lookups 0.001 ms
+probe forward nv3 76..78 device 50.950 ms wall 51.254 ms
+probe lookups 0.000 ms
+probe forward nv4 76..78 device 51.729 ms wall 51.839 ms
+probe lookups 0.001 ms
+probe forward nv5 76..78 device 51.173 ms wall 51.281 ms
+probe lookups 0.000 ms
+probe forward nv6 76..78 device 36.584 ms wall 37.107 ms
+probe lookups 0.001 ms
+probe forward nv7 76..77 device 10.025 ms wall 10.666 ms
+probe lookups 7.397 ms
+probe forward nv1 76..79 device 57.133 ms wall 57.178 ms
+probe lookups 0.001 ms
+probe forward nv2 76..79 device 58.801 ms wall 59.161 ms
+probe lookups 0.000 ms
+probe forward nv3 76..79 device 58.260 ms wall 58.620 ms
+probe lookups 0.001 ms
+probe forward nv4 76..79 device 59.265 ms wall 59.382 ms
+probe lookups 0.000 ms
+probe forward nv5 76..79 device 58.835 ms wall 58.960 ms
+probe lookups 0.000 ms
+probe forward nv6 76..79 device 42.995 ms wall 43.576 ms
+probe lookups 0.001 ms
+probe forward nv7 77..79 device 16.914 ms wall 17.556 ms
+probe lookups 5.521 ms
+probe forward nv1 79..81 device 50.440 ms wall 50.741 ms
+probe lookups 0.001 ms
+probe forward nv2 79..81 device 52.070 ms wall 52.373 ms
+probe lookups 0.000 ms
+probe forward nv3 79..81 device 51.622 ms wall 51.931 ms
+probe lookups 0.000 ms
+probe forward nv4 79..81 device 52.480 ms wall 52.597 ms
+probe lookups 0.000 ms
+probe forward nv5 79..81 device 51.874 ms wall 51.983 ms
+probe lookups 0.000 ms
+probe forward nv6 79..81 device 36.872 ms wall 37.390 ms
+probe lookups 0.001 ms
+probe forward nv7 79..81 device 16.951 ms wall 17.601 ms
+probe lookups 5.731 ms
+probe forward nv1 81..83 device 49.951 ms wall 49.992 ms
+probe lookups 0.001 ms
+probe forward nv2 81..83 device 51.561 ms wall 51.864 ms
+probe lookups 0.001 ms
+probe forward nv3 81..83 device 51.194 ms wall 51.498 ms
+probe lookups 0.001 ms
+probe forward nv4 81..83 device 51.890 ms wall 51.999 ms
+probe lookups 0.000 ms
+probe forward nv5 81..83 device 51.339 ms wall 51.452 ms
+probe lookups 0.000 ms
+probe forward nv6 81..83 device 36.735 ms wall 37.258 ms
+probe lookups 0.001 ms
+probe forward nv7 81..83 device 16.930 ms wall 17.560 ms
+probe lookups 5.628 ms
+probe forward nv1 83..85 device 50.041 ms wall 50.077 ms
+probe lookups 0.001 ms
+probe forward nv2 83..85 device 51.555 ms wall 51.858 ms
+probe lookups 0.000 ms
+probe forward nv3 83..85 device 51.122 ms wall 51.432 ms
+probe lookups 0.001 ms
+probe forward nv4 83..85 device 52.019 ms wall 52.123 ms
+probe lookups 0.000 ms
+probe forward nv5 83..85 device 51.297 ms wall 51.407 ms
+probe lookups 0.000 ms
+probe forward nv6 83..85 device 36.776 ms wall 37.300 ms
+probe lookups 0.001 ms
+probe forward nv7 83..85 device 16.989 ms wall 17.628 ms
+probe lookups 5.748 ms
+probe forward nv1 85..87 device 50.073 ms wall 51.570 ms
+probe lookups 0.001 ms
+probe forward nv2 85..87 device 51.647 ms wall 51.958 ms
+probe lookups 0.000 ms
+probe forward nv3 85..87 device 51.247 ms wall 51.556 ms
+probe lookups 0.000 ms
+probe forward nv4 85..87 device 52.115 ms wall 52.238 ms
+probe lookups 0.001 ms
+probe forward nv5 85..87 device 51.498 ms wall 51.594 ms
+probe lookups 0.000 ms
+probe forward nv6 85..87 device 36.885 ms wall 36.939 ms
+probe lookups 6.522 ms
+probe forward nv1 85..87 device 50.022 ms wall 52.889 ms
+probe lookups 0.001 ms
+probe forward nv2 85..87 device 51.649 ms wall 51.950 ms
+probe lookups 0.000 ms
+probe forward nv3 85..87 device 51.314 ms wall 51.624 ms
+probe lookups 0.001 ms
+probe forward nv4 85..87 device 52.089 ms wall 52.206 ms
+probe lookups 0.000 ms
+probe forward nv5 85..87 device 51.432 ms wall 51.545 ms
+probe lookups 0.000 ms
+probe forward nv6 85..87 device 36.883 ms wall 37.408 ms
+probe sample 1.128 ms
+draft=1 prefill_seconds=2.905 generation_seconds=12.711 tok_s=3.78 drafted=29 accepted=17
+ids=[15, 641, 1216, 9434, 303, 279, 17557, 18986, 24164, 561, 997, 372, 19141, 303, 220, 16, 24, 24, 24, 321, 383, 279, 8435, 53, 18986, 561, 5971, 353, 3194, 220, 303, 220, 17, 15, 16, 15, 641, 695, 283, 39138, 283, 30858, 8137, 211388, 455, 369, 279, 4292]

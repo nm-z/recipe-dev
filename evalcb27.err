@@ -1,0 +1,10 @@
+0.13.690.586 I cmn          init: llama threadpool init, n_threads = 6
+0.13.704.714 I 
+0.13.704.793 I system_info: n_threads = 6 (n_threads_batch = 6) / 12 | CUDA : ARCHS = 370,520 | USE_GRAPHS = 1 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | 
+0.13.704.796 I 
+0.13.704.859 I number of input tokens = 5
+0.13.704.861 I   760
+0.13.704.861 I   6511
+0.13.704.862 I   314
+0.13.704.862 I   9338
+0.13.704.862 I   369

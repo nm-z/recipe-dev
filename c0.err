@@ -1,0 +1,5 @@
+model blocks=1 tensors=30/1224 build_seconds=0.021
+placed load_seconds=5.205 split=[4]
+ids=[760, 6511, 314, 9338, 369]
+prefill_seconds=1.261 tg=560.827 tok/s
+text="olation"

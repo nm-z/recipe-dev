@@ -1,0 +1,268 @@
+probe residency "recipe_model_forward" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 124 static 0 dynamic 27300 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 27300
+probe residency "recipe_model_step" block 512 registers 124 static 0 dynamic 27300 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 27300
+split=[129, 1] prompt=" \n = Robert Boulter = \n \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 200"
+probe lookups 0.002 ms
+probe forward nv1 0..40 device 4380.630 ms wall 4381.241 ms
+probe hop nv1 0..40 forward 4381.326 ms
+probe hop move 21.263 ms
+probe lookups 0.001 ms
+probe forward nv2 0..40 device 172.574 ms wall 179.356 ms
+probe hop nv2 0..40 forward 179.420 ms
+probe sample 9.266 ms
+probe lookups 0.001 ms
+probe forward nv1 40..41 device 250.356 ms wall 250.820 ms
+probe hop nv1 40..41 forward 250.912 ms
+probe hop move 2.568 ms
+probe lookups 0.001 ms
+probe forward nv2 40..41 device 8.137 ms wall 8.340 ms
+probe hop nv2 40..41 forward 8.414 ms
+probe sample 2.707 ms
+probe lookups 0.002 ms
+probe forward nv1 41..42 device 250.622 ms wall 252.674 ms
+probe hop nv1 41..42 forward 252.739 ms
+probe hop move 0.717 ms
+probe lookups 0.001 ms
+probe forward nv2 41..42 device 8.082 ms wall 8.267 ms
+probe hop nv2 41..42 forward 8.326 ms
+probe sample 2.023 ms
+probe lookups 0.001 ms
+probe forward nv1 42..43 device 250.467 ms wall 252.520 ms
+probe hop nv1 42..43 forward 252.577 ms
+probe hop move 0.638 ms
+probe lookups 0.001 ms
+probe forward nv2 42..43 device 8.073 ms wall 11.151 ms
+probe hop nv2 42..43 forward 11.205 ms
+probe sample 2.108 ms
+probe lookups 0.001 ms
+probe forward nv1 43..44 device 250.528 ms wall 254.003 ms
+probe hop nv1 43..44 forward 254.076 ms
+probe hop move 0.636 ms
+probe lookups 0.001 ms
+probe forward nv2 43..44 device 8.092 ms wall 8.276 ms
+probe hop nv2 43..44 forward 8.339 ms
+probe sample 2.145 ms
+probe lookups 0.001 ms
+probe forward nv1 44..45 device 250.474 ms wall 252.236 ms
+probe hop nv1 44..45 forward 252.326 ms
+probe hop move 0.666 ms
+probe lookups 0.001 ms
+probe forward nv2 44..45 device 8.096 ms wall 8.284 ms
+probe hop nv2 44..45 forward 8.340 ms
+probe sample 1.941 ms
+probe lookups 0.002 ms
+probe forward nv1 45..46 device 250.627 ms wall 254.303 ms
+probe hop nv1 45..46 forward 254.366 ms
+probe hop move 0.699 ms
+probe lookups 0.001 ms
+probe forward nv2 45..46 device 8.100 ms wall 8.284 ms
+probe hop nv2 45..46 forward 8.345 ms
+probe sample 2.411 ms
+probe lookups 0.001 ms
+probe forward nv1 46..47 device 250.482 ms wall 252.197 ms
+probe hop nv1 46..47 forward 252.252 ms
+probe hop move 0.695 ms
+probe lookups 0.001 ms
+probe forward nv2 46..47 device 8.090 ms wall 8.272 ms
+probe hop nv2 46..47 forward 8.329 ms
+probe sample 2.040 ms
+probe lookups 0.002 ms
+probe forward nv1 47..48 device 250.562 ms wall 253.778 ms
+probe hop nv1 47..48 forward 253.845 ms
+probe hop move 2.563 ms
+probe lookups 0.001 ms
+probe forward nv2 47..48 device 8.100 ms wall 8.277 ms
+probe hop nv2 47..48 forward 8.332 ms
+probe sample 1.988 ms
+probe lookups 0.002 ms
+probe forward nv1 48..49 device 250.568 ms wall 252.333 ms
+probe hop nv1 48..49 forward 252.392 ms
+probe hop move 0.680 ms
+probe lookups 0.001 ms
+probe forward nv2 48..49 device 8.092 ms wall 8.284 ms
+probe hop nv2 48..49 forward 8.340 ms
+probe sample 1.943 ms
+probe lookups 0.002 ms
+probe forward nv1 49..50 device 250.642 ms wall 253.274 ms
+probe hop nv1 49..50 forward 253.337 ms
+probe hop move 0.680 ms
+probe lookups 0.001 ms
+probe forward nv2 49..50 device 8.086 ms wall 8.262 ms
+probe hop nv2 49..50 forward 8.305 ms
+probe sample 2.000 ms
+probe lookups 0.001 ms
+probe forward nv1 50..51 device 250.596 ms wall 253.859 ms
+probe hop nv1 50..51 forward 253.917 ms
+probe hop move 2.698 ms
+probe lookups 0.001 ms
+probe forward nv2 50..51 device 8.108 ms wall 8.293 ms
+probe hop nv2 50..51 forward 8.348 ms
+probe sample 2.019 ms
+probe lookups 0.001 ms
+probe forward nv1 51..52 device 250.682 ms wall 253.542 ms
+probe hop nv1 51..52 forward 253.600 ms
+probe hop move 0.710 ms
+probe lookups 0.001 ms
+probe forward nv2 51..52 device 8.084 ms wall 8.274 ms
+probe hop nv2 51..52 forward 8.336 ms
+probe sample 1.991 ms
+probe lookups 0.001 ms
+probe forward nv1 52..53 device 250.566 ms wall 252.732 ms
+probe hop nv1 52..53 forward 252.789 ms
+probe hop move 4.800 ms
+probe lookups 0.001 ms
+probe forward nv2 52..53 device 8.093 ms wall 8.269 ms
+probe hop nv2 52..53 forward 8.326 ms
+probe sample 1.891 ms
+probe lookups 0.002 ms
+probe forward nv1 53..54 device 250.743 ms wall 254.248 ms
+probe hop nv1 53..54 forward 254.313 ms
+probe hop move 6.934 ms
+probe lookups 0.001 ms
+probe forward nv2 53..54 device 8.089 ms wall 8.255 ms
+probe hop nv2 53..54 forward 8.311 ms
+probe sample 1.816 ms
+probe lookups 0.001 ms
+probe forward nv1 54..55 device 250.462 ms wall 252.974 ms
+probe hop nv1 54..55 forward 253.037 ms
+probe hop move 0.680 ms
+probe lookups 0.001 ms
+probe forward nv2 54..55 device 8.082 ms wall 8.273 ms
+probe hop nv2 54..55 forward 8.334 ms
+probe sample 2.233 ms
+probe lookups 0.001 ms
+probe forward nv1 55..56 device 250.653 ms wall 251.687 ms
+probe hop nv1 55..56 forward 251.751 ms
+probe hop move 0.651 ms
+probe lookups 0.002 ms
+probe forward nv2 55..56 device 8.097 ms wall 8.249 ms
+probe hop nv2 55..56 forward 8.322 ms
+probe sample 2.309 ms
+probe lookups 0.001 ms
+probe forward nv1 56..57 device 250.508 ms wall 252.581 ms
+probe hop nv1 56..57 forward 252.637 ms
+probe hop move 0.445 ms
+probe lookups 0.001 ms
+probe forward nv2 56..57 device 8.072 ms wall 8.244 ms
+probe hop nv2 56..57 forward 8.289 ms
+probe sample 2.023 ms
+probe lookups 0.001 ms
+probe forward nv1 57..58 device 250.665 ms wall 255.778 ms
+probe hop nv1 57..58 forward 255.840 ms
+probe hop move 0.662 ms
+probe lookups 0.001 ms
+probe forward nv2 57..58 device 8.102 ms wall 8.294 ms
+probe hop nv2 57..58 forward 8.350 ms
+probe sample 1.948 ms
+probe lookups 0.001 ms
+probe forward nv1 58..59 device 250.668 ms wall 252.865 ms
+probe hop nv1 58..59 forward 252.935 ms
+probe hop move 0.668 ms
+probe lookups 0.003 ms
+probe forward nv2 58..59 device 8.083 ms wall 8.246 ms
+probe hop nv2 58..59 forward 8.309 ms
+probe sample 1.947 ms
+probe lookups 0.001 ms
+probe forward nv1 59..60 device 250.720 ms wall 252.954 ms
+probe hop nv1 59..60 forward 253.013 ms
+probe hop move 0.662 ms
+probe lookups 0.001 ms
+probe forward nv2 59..60 device 8.091 ms wall 8.285 ms
+probe hop nv2 59..60 forward 8.342 ms
+probe sample 2.067 ms
+probe lookups 0.001 ms
+probe forward nv1 60..61 device 250.675 ms wall 251.629 ms
+probe hop nv1 60..61 forward 251.688 ms
+probe hop move 0.684 ms
+probe lookups 0.001 ms
+probe forward nv2 60..61 device 8.105 ms wall 8.294 ms
+probe hop nv2 60..61 forward 8.349 ms
+probe sample 2.046 ms
+probe lookups 0.002 ms
+probe forward nv1 61..62 device 250.702 ms wall 252.438 ms
+probe hop nv1 61..62 forward 252.502 ms
+probe hop move 0.698 ms
+probe lookups 0.001 ms
+probe forward nv2 61..62 device 8.083 ms wall 8.282 ms
+probe hop nv2 61..62 forward 8.360 ms
+probe sample 2.003 ms
+probe lookups 0.002 ms
+probe forward nv1 62..63 device 250.650 ms wall 253.843 ms
+probe hop nv1 62..63 forward 253.920 ms
+probe hop move 2.797 ms
+probe lookups 0.001 ms
+probe forward nv2 62..63 device 8.095 ms wall 8.264 ms
+probe hop nv2 62..63 forward 8.329 ms
+probe sample 1.383 ms
+probe lookups 0.001 ms
+probe forward nv1 63..64 device 250.804 ms wall 252.966 ms
+probe hop nv1 63..64 forward 253.023 ms
+probe hop move 4.544 ms
+probe lookups 0.001 ms
+probe forward nv2 63..64 device 8.074 ms wall 10.094 ms
+probe hop nv2 63..64 forward 10.188 ms
+probe sample 8.105 ms
+probe lookups 0.001 ms
+probe forward nv1 64..65 device 250.573 ms wall 250.835 ms
+probe hop nv1 64..65 forward 250.910 ms
+probe hop move 0.579 ms
+probe lookups 0.001 ms
+probe forward nv2 64..65 device 8.091 ms wall 8.258 ms
+probe hop nv2 64..65 forward 8.317 ms
+probe sample 1.369 ms
+probe lookups 0.001 ms
+probe forward nv1 65..66 device 250.765 ms wall 251.650 ms
+probe hop nv1 65..66 forward 251.705 ms
+probe hop move 0.671 ms
+probe lookups 0.001 ms
+probe forward nv2 65..66 device 8.084 ms wall 8.263 ms
+probe hop nv2 65..66 forward 8.324 ms
+probe sample 2.022 ms
+probe lookups 0.002 ms
+probe forward nv1 66..67 device 250.772 ms wall 252.376 ms
+probe hop nv1 66..67 forward 252.439 ms
+probe hop move 0.674 ms
+probe lookups 0.001 ms
+probe forward nv2 66..67 device 8.074 ms wall 8.252 ms
+probe hop nv2 66..67 forward 8.307 ms
+probe sample 1.967 ms
+probe lookups 0.001 ms
+probe forward nv1 67..68 device 250.799 ms wall 251.589 ms
+probe hop nv1 67..68 forward 251.656 ms
+probe hop move 0.766 ms
+probe lookups 0.001 ms
+probe forward nv2 67..68 device 8.108 ms wall 8.295 ms
+probe hop nv2 67..68 forward 8.359 ms
+probe sample 2.260 ms
+probe lookups 0.001 ms
+probe forward nv1 68..69 device 250.635 ms wall 251.490 ms
+probe hop nv1 68..69 forward 251.554 ms
+probe hop move 0.696 ms
+probe lookups 0.001 ms
+probe forward nv2 68..69 device 8.089 ms wall 8.267 ms
+probe hop nv2 68..69 forward 8.323 ms
+probe sample 1.762 ms
+probe lookups 0.001 ms
+probe forward nv1 69..70 device 250.851 ms wall 253.426 ms
+probe hop nv1 69..70 forward 253.488 ms
+probe hop move 0.674 ms
+probe lookups 0.001 ms
+probe forward nv2 69..70 device 8.092 ms wall 8.270 ms
+probe hop nv2 69..70 forward 8.327 ms
+probe sample 1.872 ms
+probe lookups 0.002 ms
+probe forward nv1 70..71 device 250.678 ms wall 252.725 ms
+probe hop nv1 70..71 forward 252.803 ms
+probe hop move 0.672 ms
+probe lookups 0.001 ms
+probe forward nv2 70..71 device 8.104 ms wall 8.296 ms
+probe hop nv2 70..71 forward 8.349 ms
+probe sample 2.002 ms
+draft=0 prefill_seconds=4.618 generation_seconds=8.538 tok_s=3.75 drafted=0 accepted=0
+ids=[17, 641, 1216, 369, 1786, 3750, 364, 780, 3364, 430, 279, 37755, 757, 2832, 641, 3629, 462, 12488, 303, 279, 220, 16, 24, 24, 20, 4383, 561, 351, 26617, 3914, 641, 1216]
+text="2 . He is best known for his role as the villainous Dr . John Harker in the 1995 film The Crying Game . He"

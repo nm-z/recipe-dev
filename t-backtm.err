@@ -1,0 +1,255 @@
+probe residency "recipe_model_forward" block 512 registers 128 local 784 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 local 784 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 local 792 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 local 792 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 local 792 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 local 792 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 local 792 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 local 792 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_forward" block 512 registers 128 local 792 static 0 dynamic 48128 active 2
+probe dispatch "recipe_model_forward" block 512 groups 13 active 2 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 local 792 static 0 dynamic 48128 active 2
+probe dispatch "recipe_model_step" block 512 groups 13 active 2 shared 48128
+probe residency "recipe_model_forward" block 512 registers 127 local 304 static 0 dynamic 23040 active 2
+probe dispatch "recipe_model_forward" block 512 groups 13 active 2 shared 23040
+probe residency "recipe_model_step" block 512 registers 127 local 304 static 0 dynamic 23040 active 2
+probe dispatch "recipe_model_step" block 512 groups 13 active 2 shared 23040
+probe residency "recipe_model_forward" block 512 registers 128 local 648 static 0 dynamic 48128 active 2
+probe dispatch "recipe_model_forward" block 512 groups 13 active 2 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 local 648 static 0 dynamic 48128 active 2
+probe dispatch "recipe_model_step" block 512 groups 13 active 2 shared 48128
+split=[19, 18, 18, 18, 26, 1] prompt=" \n = Robert Boulter = \n \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 200"
+probe lookups 108.022 ms
+probe forward nv2 0..40 device 317.243 ms wall 322.686 ms
+probe hop nv2 0..40 forward 430.922 ms
+probe hop move 18.193 ms
+probe lookups 0.001 ms
+probe forward nv3 0..40 device 330.648 ms wall 331.703 ms
+probe hop nv3 0..40 forward 331.739 ms
+probe hop move 17.997 ms
+probe lookups 0.001 ms
+probe forward nv4 0..40 device 330.441 ms wall 330.646 ms
+probe hop nv4 0..40 forward 330.683 ms
+probe hop move 18.373 ms
+probe lookups 0.001 ms
+probe forward nv5 0..40 device 324.921 ms wall 325.095 ms
+probe hop nv5 0..40 forward 325.131 ms
+probe hop move 17.367 ms
+probe lookups 0.001 ms
+probe forward nv6 0..40 device 906.893 ms wall 908.057 ms
+probe hop nv6 0..40 forward 908.095 ms
+probe hop move 4.598 ms
+probe lookups 0.000 ms
+probe forward nv7 0..40 device 73.570 ms wall 73.895 ms
+probe hop nv7 0..40 forward 73.926 ms
+probe sample 1.144 ms
+probe lookups 0.002 ms
+probe forward nv7 0..40 device 143.304 ms wall 144.763 ms
+probe lookups 6.523 ms
+probe forward nv2 40..42 device 35.701 ms wall 35.744 ms
+probe hop nv2 40..42 forward 42.321 ms
+probe hop move 1.430 ms
+probe lookups 0.000 ms
+probe forward nv3 40..42 device 36.615 ms wall 36.913 ms
+probe hop nv3 40..42 forward 36.948 ms
+probe hop move 1.190 ms
+probe lookups 0.000 ms
+probe forward nv4 40..42 device 36.340 ms wall 36.461 ms
+probe hop nv4 40..42 forward 36.492 ms
+probe hop move 1.006 ms
+probe lookups 0.000 ms
+probe forward nv5 40..42 device 36.460 ms wall 36.576 ms
+probe hop nv5 40..42 forward 36.609 ms
+probe hop move 1.017 ms
+probe lookups 0.000 ms
+probe forward nv6 40..42 device 79.486 ms wall 80.014 ms
+probe hop nv6 40..42 forward 80.037 ms
+probe hop move 0.408 ms
+probe lookups 0.000 ms
+probe forward nv7 40..42 device 6.981 ms wall 7.126 ms
+probe hop nv7 40..42 forward 7.147 ms
+probe lookups 0.001 ms
+probe forward nv7 40..42 device 14.688 ms wall 15.325 ms
+probe lookups 6.361 ms
+probe forward nv2 42..44 device 35.714 ms wall 35.752 ms
+probe hop nv2 42..44 forward 42.152 ms
+probe hop move 1.123 ms
+probe lookups 0.000 ms
+probe forward nv3 42..44 device 36.656 ms wall 36.958 ms
+probe hop nv3 42..44 forward 36.979 ms
+probe hop move 1.208 ms
+probe lookups 0.000 ms
+probe forward nv4 42..44 device 36.431 ms wall 36.560 ms
+probe hop nv4 42..44 forward 36.580 ms
+probe hop move 0.995 ms
+probe lookups 0.000 ms
+probe forward nv5 42..44 device 36.419 ms wall 36.535 ms
+probe hop nv5 42..44 forward 36.556 ms
+probe hop move 1.031 ms
+probe lookups 0.000 ms
+probe forward nv6 42..44 device 79.553 ms wall 80.076 ms
+probe hop nv6 42..44 forward 80.097 ms
+probe hop move 0.361 ms
+probe lookups 0.000 ms
+probe forward nv7 42..44 device 6.970 ms wall 7.114 ms
+probe hop nv7 42..44 forward 7.134 ms
+probe lookups 0.001 ms
+probe forward nv7 42..43 device 9.486 ms wall 10.121 ms
+probe lookups 8.200 ms
+probe forward nv2 43..45 device 36.438 ms wall 36.477 ms
+probe hop nv2 43..45 forward 44.714 ms
+probe hop move 1.366 ms
+probe lookups 0.000 ms
+probe forward nv3 43..45 device 37.049 ms wall 37.354 ms
+probe hop nv3 43..45 forward 37.377 ms
+probe hop move 1.108 ms
+probe lookups 0.000 ms
+probe forward nv4 43..45 device 36.925 ms wall 37.040 ms
+probe hop nv4 43..45 forward 37.062 ms
+probe hop move 1.125 ms
+probe lookups 0.000 ms
+probe forward nv5 43..45 device 36.948 ms wall 37.072 ms
+probe hop nv5 43..45 forward 37.093 ms
+probe hop move 1.030 ms
+probe lookups 0.000 ms
+probe forward nv6 43..45 device 80.229 ms wall 80.751 ms
+probe hop nv6 43..45 forward 80.772 ms
+probe hop move 0.361 ms
+probe lookups 0.000 ms
+probe forward nv7 43..45 device 7.017 ms wall 7.162 ms
+probe hop nv7 43..45 forward 7.181 ms
+probe lookups 0.001 ms
+probe forward nv7 43..45 device 14.831 ms wall 15.468 ms
+probe lookups 6.943 ms
+probe forward nv2 45..47 device 35.885 ms wall 35.926 ms
+probe hop nv2 45..47 forward 42.907 ms
+probe hop move 1.119 ms
+probe lookups 0.000 ms
+probe forward nv3 45..47 device 36.690 ms wall 36.992 ms
+probe hop nv3 45..47 forward 37.014 ms
+probe hop move 1.178 ms
+probe lookups 0.000 ms
+probe forward nv4 45..47 device 36.483 ms wall 36.606 ms
+probe hop nv4 45..47 forward 36.628 ms
+probe hop move 1.004 ms
+probe lookups 0.000 ms
+probe forward nv5 45..47 device 36.485 ms wall 36.617 ms
+probe hop nv5 45..47 forward 36.639 ms
+probe hop move 1.031 ms
+probe lookups 0.000 ms
+probe forward nv6 45..47 device 79.895 ms wall 80.419 ms
+probe hop nv6 45..47 forward 80.441 ms
+probe hop move 0.362 ms
+probe lookups 0.000 ms
+probe forward nv7 45..47 device 6.973 ms wall 7.119 ms
+probe hop nv7 45..47 forward 7.138 ms
+probe lookups 0.001 ms
+probe forward nv7 45..47 device 14.825 ms wall 15.460 ms
+probe lookups 6.235 ms
+probe forward nv2 47..49 device 36.452 ms wall 36.490 ms
+probe hop nv2 47..49 forward 42.762 ms
+probe hop move 1.123 ms
+probe lookups 0.000 ms
+probe forward nv3 47..49 device 37.196 ms wall 37.499 ms
+probe hop nv3 47..49 forward 37.521 ms
+probe hop move 1.116 ms
+probe lookups 0.000 ms
+probe forward nv4 47..49 device 37.043 ms wall 37.171 ms
+probe hop nv4 47..49 forward 37.192 ms
+probe hop move 1.070 ms
+probe lookups 0.000 ms
+probe forward nv5 47..49 device 37.274 ms wall 37.407 ms
+probe hop nv5 47..49 forward 37.428 ms
+probe hop move 1.022 ms
+probe lookups 0.000 ms
+probe forward nv6 47..49 device 80.466 ms wall 80.993 ms
+probe hop nv6 47..49 forward 81.018 ms
+probe hop move 0.370 ms
+probe lookups 0.000 ms
+probe forward nv7 47..49 device 7.018 ms wall 7.161 ms
+probe hop nv7 47..49 forward 7.180 ms
+probe lookups 0.001 ms
+probe forward nv7 47..48 device 9.479 ms wall 10.110 ms
+probe lookups 6.082 ms
+probe forward nv2 48..50 device 36.006 ms wall 36.038 ms
+probe hop nv2 48..50 forward 42.154 ms
+probe hop move 1.120 ms
+probe lookups 0.000 ms
+probe forward nv3 48..50 device 36.656 ms wall 36.956 ms
+probe hop nv3 48..50 forward 36.980 ms
+probe hop move 1.217 ms
+probe lookups 0.000 ms
+probe forward nv4 48..50 device 36.488 ms wall 36.603 ms
+probe hop nv4 48..50 forward 36.624 ms
+probe hop move 1.050 ms
+probe lookups 0.000 ms
+probe forward nv5 48..50 device 36.823 ms wall 36.949 ms
+probe hop nv5 48..50 forward 36.970 ms
+probe hop move 1.019 ms
+probe lookups 0.000 ms
+probe forward nv6 48..50 device 80.027 ms wall 80.552 ms
+probe hop nv6 48..50 forward 80.574 ms
+probe hop move 0.362 ms
+probe lookups 0.000 ms
+probe forward nv7 48..50 device 6.978 ms wall 7.125 ms
+probe hop nv7 48..50 forward 7.144 ms
+probe lookups 0.001 ms
+probe forward nv7 48..49 device 9.480 ms wall 10.114 ms
+probe lookups 6.069 ms
+probe forward nv2 49..51 device 35.889 ms wall 35.925 ms
+probe hop nv2 49..51 forward 42.028 ms
+probe hop move 1.115 ms
+probe lookups 0.000 ms
+probe forward nv3 49..51 device 36.731 ms wall 37.032 ms
+probe hop nv3 49..51 forward 37.054 ms
+probe hop move 1.201 ms
+probe lookups 0.000 ms
+probe forward nv4 49..51 device 36.536 ms wall 36.654 ms
+probe hop nv4 49..51 forward 36.676 ms
+probe hop move 3.145 ms
+probe lookups 0.001 ms
+probe forward nv5 49..51 device 36.750 ms wall 36.859 ms
+probe hop nv5 49..51 forward 36.880 ms
+probe hop move 1.014 ms
+probe lookups 0.001 ms
+probe forward nv6 49..51 device 80.202 ms wall 80.727 ms
+probe hop nv6 49..51 forward 80.750 ms
+probe hop move 0.364 ms
+probe lookups 0.000 ms
+probe forward nv7 49..51 device 6.974 ms wall 7.118 ms
+probe hop nv7 49..51 forward 7.137 ms
+probe lookups 3.707 ms
+probe forward nv2 50..51 device 25.113 ms wall 25.147 ms
+probe hop nv2 50..51 forward 28.893 ms
+probe hop move 0.681 ms
+probe lookups 0.000 ms
+probe forward nv3 50..51 device 25.471 ms wall 25.774 ms
+probe hop nv3 50..51 forward 25.810 ms
+probe hop move 0.699 ms
+probe lookups 0.000 ms
+probe forward nv4 50..51 device 25.213 ms wall 25.375 ms
+probe hop nv4 50..51 forward 25.397 ms
+probe hop move 2.623 ms
+probe lookups 0.000 ms
+probe forward nv5 50..51 device 25.410 ms wall 25.577 ms
+probe hop nv5 50..51 forward 25.598 ms
+probe hop move 0.632 ms
+probe lookups 0.000 ms
+probe forward nv6 50..51 device 48.932 ms wall 49.461 ms
+probe hop nv6 50..51 forward 49.482 ms
+probe hop move 0.258 ms
+probe lookups 0.000 ms
+probe forward nv7 50..51 device 3.953 ms wall 4.100 ms
+probe hop nv7 50..51 forward 4.120 ms
+probe sample 1.224 ms
+draft=1 prefill_seconds=2.492 generation_seconds=2.381 tok_s=5.04 drafted=7 accepted=3
+ids=[15, 641, 1216, 9434, 303, 279, 17557, 18986, 24164, 561, 997, 372]
+text="0 . He appeared in the BBC drama documentary The Reck"

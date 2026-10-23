@@ -1,0 +1,6 @@
+model blocks=48 tensors=1224/1224 build_seconds=0.030
+placed load_seconds=305.639
+
+thread 'main' (226455) panicked at recipe.rs:17053:91:
+device nv0 produced a nonfinite prediction
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

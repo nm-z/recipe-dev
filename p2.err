@@ -1,0 +1,5 @@
+model blocks=48 tensors=1224/1224 build_seconds=0.032
+
+thread 'main' (204547) panicked at recipe.rs:14836:113:
+block 2 moe, node 39 ExpertIn, input 2560x256, output 6400x256, offset=1706128 count=838860800, source=36 computes in int8, which is a precision for a layer's sum; name fp or bf on it
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

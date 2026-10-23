@@ -1,0 +1,12 @@
+probe residency "recipe_model_forward" block 512 registers 128 local 616 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_forward" block 512 groups 16 active 1 shared 48128
+probe residency "recipe_model_step" block 512 registers 128 local 616 static 0 dynamic 48128 active 1
+probe dispatch "recipe_model_step" block 512 groups 16 active 1 shared 48128
+split=[130] prompt=" \n = Robert Boulter = \n \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 200"
+probe lookups 0.001 ms
+probe forward nv2 0..40 device 4131.854 ms wall 4131.839 ms
+probe hop nv2 0..40 forward 4131.888 ms
+probe sample 1.120 ms
+draft=0 prefill_seconds=4.142 generation_seconds=0.001 tok_s=800.09 drafted=0 accepted=0
+ids=[17]
+text="2"

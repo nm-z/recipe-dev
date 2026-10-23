@@ -1,0 +1,5 @@
+import fs from "fs";const t=fs.readFileSync(process.argv[2],"utf8").split("\n");const want=new RegExp(process.argv[4]);
+let nodes=[];for(const l of t){const m=l.match(/^precision node (\d+) block (\d+) \S+, node \d+ (\S+), input (\S+), output (\S+),(.*)/);if(m&&nodes.length===+m[1]){const r=m[6];nodes.push({op:m[3],inp:m[4],out:m[5],count:+((r.match(/count=(\d+)/)||[])[1]||0),fmt:(r.match(/format (\S+)/)||[])[1]||"-"});}}
+const ls=t.filter(l=>l.startsWith("clocks window "+process.argv[3]+" "));let off=0;const agg={};
+ls.forEach(l=>{const ticks=[...l.matchAll(/n(\d+):(\d+)/g)].map(m=>[+m[1],+m[2]]);for(const[i,v] of ticks){const n=nodes[off+i];if(!n)continue;const k=n.op+" "+n.fmt+" "+n.inp+"->"+n.out;if(!want.test(k))continue;(agg[k]??={n:0,t:0});agg[k].n++;agg[k].t+=v;}off+=ticks.length+1;});
+for(const[k,v] of Object.entries(agg).sort((a,b)=>b[1].t-a[1].t))console.log(k.padEnd(52),String(v.n).padStart(4),(v.t/1e6).toFixed(2).padStart(7),"ms",(v.t/v.n/1e3).toFixed(1).padStart(7),"us");

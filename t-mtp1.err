@@ -1,0 +1,4 @@
+split=[19, 18, 18, 18, 26, 1] prompt=" \n = Robert Boulter = \n \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 200"
+draft=1 prefill_seconds=2.479 generation_seconds=10.571 tok_s=4.54 drafted=29 accepted=17
+ids=[15, 641, 1216, 9434, 303, 279, 17557, 18986, 24164, 561, 997, 372, 19141, 303, 220, 16, 24, 24, 24, 321, 383, 279, 8435, 53, 18986, 561, 5971, 353, 3194, 220, 303, 220, 17, 15, 16, 15, 641, 695, 283, 39138, 283, 30858, 8137, 211388, 455, 369, 279, 4292]
+text="0 . He appeared in the BBC drama documentary The Reckoning in 1999 and on the ITV drama The Big I Am  in 2010 . \n = Career = \n \n Robert Boulter is the son"

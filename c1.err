@@ -1,0 +1,5 @@
+model blocks=1 tensors=30/1224 build_seconds=0.020
+placed load_seconds=5.166 split=[4]
+ids=[760, 6511, 314, 9338, 369]
+prefill_seconds=1.220 tg=445.294 tok/s
+text="zgl"

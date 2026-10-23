@@ -1,0 +1,5 @@
+model blocks=64 tensors=851/851 build_seconds=0.030
+placed load_seconds=120.389 split=[130]
+ids=[760, 6511, 314, 9338, 369]
+prefill_seconds=1.042 tg=3.947 tok/s
+text=" Paris. Paris is"

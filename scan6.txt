@@ -1,0 +1,2 @@
+nv6 chunks 379 (12128 MiB) free after 17 MiB of 12206 MiB
+nv6 bad chunks 0

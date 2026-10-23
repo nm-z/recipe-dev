@@ -1,0 +1,4 @@
+model blocks=12 tensors=315/1224 build_seconds=0.020
+placed load_seconds=236.512 split=[19, 8]
+prefill_seconds=0.600 tg=2.132 tok/s
+text="orbusakfulllus"

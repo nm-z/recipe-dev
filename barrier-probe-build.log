@@ -1,0 +1,7 @@
+warning: Cargo.toml: unused manifest key: architecture
+warning: Cargo.toml: unused manifest key: encoding
+warning: Cargo.toml: unused manifest key: precision
+warning: `recipe` (manifest) generated 3 warnings
+    Blocking waiting for file lock on package cache
+   Compiling recipe v0.1.0 (/home/nate/codex/flashnext/barrier-probe-src)
+    Finished `release` profile [optimized] target(s) in 2m 53s
