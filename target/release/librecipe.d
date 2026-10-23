@@ -1,0 +1,1 @@
+/home/nate/claude/derive-order-c2/target/release/librecipe.rlib: /home/nate/claude/derive-order-c2/Cargo.toml /home/nate/claude/derive-order-c2/amd-nv-cpu.ll /home/nate/claude/derive-order-c2/build.rs /home/nate/claude/derive-order-c2/packed.ptx /home/nate/claude/derive-order-c2/recipe.rs /home/nate/claude/derive-order-c2/reference.rs
