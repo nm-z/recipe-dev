@@ -1,0 +1,371 @@
+
+thread 'main' (2015981) panicked at recipe.rs:17019:113:
+NVIDIA LLVM IR compiler failed: error: invalid LLVM IR input: Instruction does not dominate all uses!
+  %n6.exchange.post.at.channel = udiv i64 %n6.exchange.post.at.within, %n6.exchange.post.at.span
+  %n6.exchange.post.low = icmp uge i64 %n6.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n6.exchange.post.at.channel = udiv i64 %n6.exchange.post.at.within, %n6.exchange.post.at.span
+  %n6.exchange.post.high = icmp ult i64 %n6.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n19.exchange.post.at.channel = udiv i64 %n19.exchange.post.at.within, %n19.exchange.post.at.span
+  %n19.exchange.post.low = icmp uge i64 %n19.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n19.exchange.post.at.channel = udiv i64 %n19.exchange.post.at.within, %n19.exchange.post.at.span
+  %n19.exchange.post.high = icmp ult i64 %n19.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n32.exchange.post.at.channel = udiv i64 %n32.exchange.post.at.within, %n32.exchange.post.at.span
+  %n32.exchange.post.low = icmp uge i64 %n32.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n32.exchange.post.at.channel = udiv i64 %n32.exchange.post.at.within, %n32.exchange.post.at.span
+  %n32.exchange.post.high = icmp ult i64 %n32.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n45.exchange.post.at.channel = udiv i64 %n45.exchange.post.at.within, %n45.exchange.post.at.span
+  %n45.exchange.post.low = icmp uge i64 %n45.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n45.exchange.post.at.channel = udiv i64 %n45.exchange.post.at.within, %n45.exchange.post.at.span
+  %n45.exchange.post.high = icmp ult i64 %n45.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n58.exchange.post.at.channel = udiv i64 %n58.exchange.post.at.within, %n58.exchange.post.at.span
+  %n58.exchange.post.low = icmp uge i64 %n58.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n58.exchange.post.at.channel = udiv i64 %n58.exchange.post.at.within, %n58.exchange.post.at.span
+  %n58.exchange.post.high = icmp ult i64 %n58.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n68.exchange.post.at.channel = udiv i64 %n68.exchange.post.at.within, %n68.exchange.post.at.span
+  %n68.exchange.post.low = icmp uge i64 %n68.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n68.exchange.post.at.channel = udiv i64 %n68.exchange.post.at.within, %n68.exchange.post.at.span
+  %n68.exchange.post.high = icmp ult i64 %n68.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n72.exchange.post.at.channel = udiv i64 %n72.exchange.post.at.within, %n72.exchange.post.at.span
+  %n72.exchange.post.low = icmp uge i64 %n72.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n72.exchange.post.at.channel = udiv i64 %n72.exchange.post.at.within, %n72.exchange.post.at.span
+  %n72.exchange.post.high = icmp ult i64 %n72.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n82.exchange.post.at.channel = udiv i64 %n82.exchange.post.at.within, %n82.exchange.post.at.span
+  %n82.exchange.post.low = icmp uge i64 %n82.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n82.exchange.post.at.channel = udiv i64 %n82.exchange.post.at.within, %n82.exchange.post.at.span
+  %n82.exchange.post.high = icmp ult i64 %n82.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n86.exchange.post.at.channel = udiv i64 %n86.exchange.post.at.within, %n86.exchange.post.at.span
+  %n86.exchange.post.low = icmp uge i64 %n86.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n86.exchange.post.at.channel = udiv i64 %n86.exchange.post.at.within, %n86.exchange.post.at.span
+  %n86.exchange.post.high = icmp ult i64 %n86.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n99.exchange.post.at.channel = udiv i64 %n99.exchange.post.at.within, %n99.exchange.post.at.span
+  %n99.exchange.post.low = icmp uge i64 %n99.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n99.exchange.post.at.channel = udiv i64 %n99.exchange.post.at.within, %n99.exchange.post.at.span
+  %n99.exchange.post.high = icmp ult i64 %n99.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n109.exchange.post.at.channel = udiv i64 %n109.exchange.post.at.within, %n109.exchange.post.at.span
+  %n109.exchange.post.low = icmp uge i64 %n109.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n109.exchange.post.at.channel = udiv i64 %n109.exchange.post.at.within, %n109.exchange.post.at.span
+  %n109.exchange.post.high = icmp ult i64 %n109.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n113.exchange.post.at.channel = udiv i64 %n113.exchange.post.at.within, %n113.exchange.post.at.span
+  %n113.exchange.post.low = icmp uge i64 %n113.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n113.exchange.post.at.channel = udiv i64 %n113.exchange.post.at.within, %n113.exchange.post.at.span
+  %n113.exchange.post.high = icmp ult i64 %n113.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n123.exchange.post.at.channel = udiv i64 %n123.exchange.post.at.within, %n123.exchange.post.at.span
+  %n123.exchange.post.low = icmp uge i64 %n123.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n123.exchange.post.at.channel = udiv i64 %n123.exchange.post.at.within, %n123.exchange.post.at.span
+  %n123.exchange.post.high = icmp ult i64 %n123.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n127.exchange.post.at.channel = udiv i64 %n127.exchange.post.at.within, %n127.exchange.post.at.span
+  %n127.exchange.post.low = icmp uge i64 %n127.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n127.exchange.post.at.channel = udiv i64 %n127.exchange.post.at.within, %n127.exchange.post.at.span
+  %n127.exchange.post.high = icmp ult i64 %n127.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n137.exchange.post.at.channel = udiv i64 %n137.exchange.post.at.within, %n137.exchange.post.at.span
+  %n137.exchange.post.low = icmp uge i64 %n137.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n137.exchange.post.at.channel = udiv i64 %n137.exchange.post.at.within, %n137.exchange.post.at.span
+  %n137.exchange.post.high = icmp ult i64 %n137.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n141.exchange.post.at.channel = udiv i64 %n141.exchange.post.at.within, %n141.exchange.post.at.span
+  %n141.exchange.post.low = icmp uge i64 %n141.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n141.exchange.post.at.channel = udiv i64 %n141.exchange.post.at.within, %n141.exchange.post.at.span
+  %n141.exchange.post.high = icmp ult i64 %n141.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n154.exchange.post.at.channel = udiv i64 %n154.exchange.post.at.within, %n154.exchange.post.at.span
+  %n154.exchange.post.low = icmp uge i64 %n154.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n154.exchange.post.at.channel = udiv i64 %n154.exchange.post.at.within, %n154.exchange.post.at.span
+  %n154.exchange.post.high = icmp ult i64 %n154.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n164.exchange.post.at.channel = udiv i64 %n164.exchange.post.at.within, %n164.exchange.post.at.span
+  %n164.exchange.post.low = icmp uge i64 %n164.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n164.exchange.post.at.channel = udiv i64 %n164.exchange.post.at.within, %n164.exchange.post.at.span
+  %n164.exchange.post.high = icmp ult i64 %n164.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n168.exchange.post.at.channel = udiv i64 %n168.exchange.post.at.within, %n168.exchange.post.at.span
+  %n168.exchange.post.low = icmp uge i64 %n168.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n168.exchange.post.at.channel = udiv i64 %n168.exchange.post.at.within, %n168.exchange.post.at.span
+  %n168.exchange.post.high = icmp ult i64 %n168.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n181.exchange.post.at.channel = udiv i64 %n181.exchange.post.at.within, %n181.exchange.post.at.span
+  %n181.exchange.post.low = icmp uge i64 %n181.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n181.exchange.post.at.channel = udiv i64 %n181.exchange.post.at.within, %n181.exchange.post.at.span
+  %n181.exchange.post.high = icmp ult i64 %n181.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n191.exchange.post.at.channel = udiv i64 %n191.exchange.post.at.within, %n191.exchange.post.at.span
+  %n191.exchange.post.low = icmp uge i64 %n191.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n191.exchange.post.at.channel = udiv i64 %n191.exchange.post.at.within, %n191.exchange.post.at.span
+  %n191.exchange.post.high = icmp ult i64 %n191.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n195.exchange.post.at.channel = udiv i64 %n195.exchange.post.at.within, %n195.exchange.post.at.span
+  %n195.exchange.post.low = icmp uge i64 %n195.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n195.exchange.post.at.channel = udiv i64 %n195.exchange.post.at.within, %n195.exchange.post.at.span
+  %n195.exchange.post.high = icmp ult i64 %n195.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n205.exchange.post.at.channel = udiv i64 %n205.exchange.post.at.within, %n205.exchange.post.at.span
+  %n205.exchange.post.low = icmp uge i64 %n205.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n205.exchange.post.at.channel = udiv i64 %n205.exchange.post.at.within, %n205.exchange.post.at.span
+  %n205.exchange.post.high = icmp ult i64 %n205.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n209.exchange.post.at.channel = udiv i64 %n209.exchange.post.at.within, %n209.exchange.post.at.span
+  %n209.exchange.post.low = icmp uge i64 %n209.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n209.exchange.post.at.channel = udiv i64 %n209.exchange.post.at.within, %n209.exchange.post.at.span
+  %n209.exchange.post.high = icmp ult i64 %n209.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n222.exchange.post.at.channel = udiv i64 %n222.exchange.post.at.within, %n222.exchange.post.at.span
+  %n222.exchange.post.low = icmp uge i64 %n222.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n222.exchange.post.at.channel = udiv i64 %n222.exchange.post.at.within, %n222.exchange.post.at.span
+  %n222.exchange.post.high = icmp ult i64 %n222.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n232.exchange.post.at.channel = udiv i64 %n232.exchange.post.at.within, %n232.exchange.post.at.span
+  %n232.exchange.post.low = icmp uge i64 %n232.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n232.exchange.post.at.channel = udiv i64 %n232.exchange.post.at.within, %n232.exchange.post.at.span
+  %n232.exchange.post.high = icmp ult i64 %n232.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n236.exchange.post.at.channel = udiv i64 %n236.exchange.post.at.within, %n236.exchange.post.at.span
+  %n236.exchange.post.low = icmp uge i64 %n236.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n236.exchange.post.at.channel = udiv i64 %n236.exchange.post.at.within, %n236.exchange.post.at.span
+  %n236.exchange.post.high = icmp ult i64 %n236.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n246.exchange.post.at.channel = udiv i64 %n246.exchange.post.at.within, %n246.exchange.post.at.span
+  %n246.exchange.post.low = icmp uge i64 %n246.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n246.exchange.post.at.channel = udiv i64 %n246.exchange.post.at.within, %n246.exchange.post.at.span
+  %n246.exchange.post.high = icmp ult i64 %n246.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n250.exchange.post.at.channel = udiv i64 %n250.exchange.post.at.within, %n250.exchange.post.at.span
+  %n250.exchange.post.low = icmp uge i64 %n250.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n250.exchange.post.at.channel = udiv i64 %n250.exchange.post.at.within, %n250.exchange.post.at.span
+  %n250.exchange.post.high = icmp ult i64 %n250.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n263.exchange.post.at.channel = udiv i64 %n263.exchange.post.at.within, %n263.exchange.post.at.span
+  %n263.exchange.post.low = icmp uge i64 %n263.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n263.exchange.post.at.channel = udiv i64 %n263.exchange.post.at.within, %n263.exchange.post.at.span
+  %n263.exchange.post.high = icmp ult i64 %n263.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n273.exchange.post.at.channel = udiv i64 %n273.exchange.post.at.within, %n273.exchange.post.at.span
+  %n273.exchange.post.low = icmp uge i64 %n273.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n273.exchange.post.at.channel = udiv i64 %n273.exchange.post.at.within, %n273.exchange.post.at.span
+  %n273.exchange.post.high = icmp ult i64 %n273.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n277.exchange.post.at.channel = udiv i64 %n277.exchange.post.at.within, %n277.exchange.post.at.span
+  %n277.exchange.post.low = icmp uge i64 %n277.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n277.exchange.post.at.channel = udiv i64 %n277.exchange.post.at.within, %n277.exchange.post.at.span
+  %n277.exchange.post.high = icmp ult i64 %n277.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n287.exchange.post.at.channel = udiv i64 %n287.exchange.post.at.within, %n287.exchange.post.at.span
+  %n287.exchange.post.low = icmp uge i64 %n287.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n287.exchange.post.at.channel = udiv i64 %n287.exchange.post.at.within, %n287.exchange.post.at.span
+  %n287.exchange.post.high = icmp ult i64 %n287.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n291.exchange.post.at.channel = udiv i64 %n291.exchange.post.at.within, %n291.exchange.post.at.span
+  %n291.exchange.post.low = icmp uge i64 %n291.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n291.exchange.post.at.channel = udiv i64 %n291.exchange.post.at.within, %n291.exchange.post.at.span
+  %n291.exchange.post.high = icmp ult i64 %n291.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n304.exchange.post.at.channel = udiv i64 %n304.exchange.post.at.within, %n304.exchange.post.at.span
+  %n304.exchange.post.low = icmp uge i64 %n304.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n304.exchange.post.at.channel = udiv i64 %n304.exchange.post.at.within, %n304.exchange.post.at.span
+  %n304.exchange.post.high = icmp ult i64 %n304.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n314.exchange.post.at.channel = udiv i64 %n314.exchange.post.at.within, %n314.exchange.post.at.span
+  %n314.exchange.post.low = icmp uge i64 %n314.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n314.exchange.post.at.channel = udiv i64 %n314.exchange.post.at.within, %n314.exchange.post.at.span
+  %n314.exchange.post.high = icmp ult i64 %n314.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n318.exchange.post.at.channel = udiv i64 %n318.exchange.post.at.within, %n318.exchange.post.at.span
+  %n318.exchange.post.low = icmp uge i64 %n318.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n318.exchange.post.at.channel = udiv i64 %n318.exchange.post.at.within, %n318.exchange.post.at.span
+  %n318.exchange.post.high = icmp ult i64 %n318.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n328.exchange.post.at.channel = udiv i64 %n328.exchange.post.at.within, %n328.exchange.post.at.span
+  %n328.exchange.post.low = icmp uge i64 %n328.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n328.exchange.post.at.channel = udiv i64 %n328.exchange.post.at.within, %n328.exchange.post.at.span
+  %n328.exchange.post.high = icmp ult i64 %n328.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n332.exchange.post.at.channel = udiv i64 %n332.exchange.post.at.within, %n332.exchange.post.at.span
+  %n332.exchange.post.low = icmp uge i64 %n332.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n332.exchange.post.at.channel = udiv i64 %n332.exchange.post.at.within, %n332.exchange.post.at.span
+  %n332.exchange.post.high = icmp ult i64 %n332.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n345.exchange.post.at.channel = udiv i64 %n345.exchange.post.at.within, %n345.exchange.post.at.span
+  %n345.exchange.post.low = icmp uge i64 %n345.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n345.exchange.post.at.channel = udiv i64 %n345.exchange.post.at.within, %n345.exchange.post.at.span
+  %n345.exchange.post.high = icmp ult i64 %n345.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n355.exchange.post.at.channel = udiv i64 %n355.exchange.post.at.within, %n355.exchange.post.at.span
+  %n355.exchange.post.low = icmp uge i64 %n355.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n355.exchange.post.at.channel = udiv i64 %n355.exchange.post.at.within, %n355.exchange.post.at.span
+  %n355.exchange.post.high = icmp ult i64 %n355.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n359.exchange.post.at.channel = udiv i64 %n359.exchange.post.at.within, %n359.exchange.post.at.span
+  %n359.exchange.post.low = icmp uge i64 %n359.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n359.exchange.post.at.channel = udiv i64 %n359.exchange.post.at.within, %n359.exchange.post.at.span
+  %n359.exchange.post.high = icmp ult i64 %n359.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n369.exchange.post.at.channel = udiv i64 %n369.exchange.post.at.within, %n369.exchange.post.at.span
+  %n369.exchange.post.low = icmp uge i64 %n369.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n369.exchange.post.at.channel = udiv i64 %n369.exchange.post.at.within, %n369.exchange.post.at.span
+  %n369.exchange.post.high = icmp ult i64 %n369.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n373.exchange.post.at.channel = udiv i64 %n373.exchange.post.at.within, %n373.exchange.post.at.span
+  %n373.exchange.post.low = icmp uge i64 %n373.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n373.exchange.post.at.channel = udiv i64 %n373.exchange.post.at.within, %n373.exchange.post.at.span
+  %n373.exchange.post.high = icmp ult i64 %n373.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n386.exchange.post.at.channel = udiv i64 %n386.exchange.post.at.within, %n386.exchange.post.at.span
+  %n386.exchange.post.low = icmp uge i64 %n386.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n386.exchange.post.at.channel = udiv i64 %n386.exchange.post.at.within, %n386.exchange.post.at.span
+  %n386.exchange.post.high = icmp ult i64 %n386.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n396.exchange.post.at.channel = udiv i64 %n396.exchange.post.at.within, %n396.exchange.post.at.span
+  %n396.exchange.post.low = icmp uge i64 %n396.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n396.exchange.post.at.channel = udiv i64 %n396.exchange.post.at.within, %n396.exchange.post.at.span
+  %n396.exchange.post.high = icmp ult i64 %n396.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n400.exchange.post.at.channel = udiv i64 %n400.exchange.post.at.within, %n400.exchange.post.at.span
+  %n400.exchange.post.low = icmp uge i64 %n400.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n400.exchange.post.at.channel = udiv i64 %n400.exchange.post.at.within, %n400.exchange.post.at.span
+  %n400.exchange.post.high = icmp ult i64 %n400.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n410.exchange.post.at.channel = udiv i64 %n410.exchange.post.at.within, %n410.exchange.post.at.span
+  %n410.exchange.post.low = icmp uge i64 %n410.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n410.exchange.post.at.channel = udiv i64 %n410.exchange.post.at.within, %n410.exchange.post.at.span
+  %n410.exchange.post.high = icmp ult i64 %n410.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n414.exchange.post.at.channel = udiv i64 %n414.exchange.post.at.within, %n414.exchange.post.at.span
+  %n414.exchange.post.low = icmp uge i64 %n414.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n414.exchange.post.at.channel = udiv i64 %n414.exchange.post.at.within, %n414.exchange.post.at.span
+  %n414.exchange.post.high = icmp ult i64 %n414.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n427.exchange.post.at.channel = udiv i64 %n427.exchange.post.at.within, %n427.exchange.post.at.span
+  %n427.exchange.post.low = icmp uge i64 %n427.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n427.exchange.post.at.channel = udiv i64 %n427.exchange.post.at.within, %n427.exchange.post.at.span
+  %n427.exchange.post.high = icmp ult i64 %n427.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n437.exchange.post.at.channel = udiv i64 %n437.exchange.post.at.within, %n437.exchange.post.at.span
+  %n437.exchange.post.low = icmp uge i64 %n437.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n437.exchange.post.at.channel = udiv i64 %n437.exchange.post.at.within, %n437.exchange.post.at.span
+  %n437.exchange.post.high = icmp ult i64 %n437.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n441.exchange.post.at.channel = udiv i64 %n441.exchange.post.at.within, %n441.exchange.post.at.span
+  %n441.exchange.post.low = icmp uge i64 %n441.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n441.exchange.post.at.channel = udiv i64 %n441.exchange.post.at.within, %n441.exchange.post.at.span
+  %n441.exchange.post.high = icmp ult i64 %n441.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n451.exchange.post.at.channel = udiv i64 %n451.exchange.post.at.within, %n451.exchange.post.at.span
+  %n451.exchange.post.low = icmp uge i64 %n451.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n451.exchange.post.at.channel = udiv i64 %n451.exchange.post.at.within, %n451.exchange.post.at.span
+  %n451.exchange.post.high = icmp ult i64 %n451.exchange.post.at.channel, 3007
+Instruction does not dominate all uses!
+  %n455.exchange.post.at.channel = udiv i64 %n455.exchange.post.at.within, %n455.exchange.post.at.span
+  %n455.exchange.post.low = icmp uge i64 %n455.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n455.exchange.post.at.channel = udiv i64 %n455.exchange.post.at.within, %n455.exchange.post.at.span
+  %n455.exchange.post.high = icmp ult i64 %n455.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n468.exchange.post.at.channel = udiv i64 %n468.exchange.post.at.within, %n468.exchange.post.at.span
+  %n468.exchange.post.low = icmp uge i64 %n468.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n468.exchange.post.at.channel = udiv i64 %n468.exchange.post.at.within, %n468.exchange.post.at.span
+  %n468.exchange.post.high = icmp ult i64 %n468.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n481.exchange.post.at.channel = udiv i64 %n481.exchange.post.at.within, %n481.exchange.post.at.span
+  %n481.exchange.post.low = icmp uge i64 %n481.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n481.exchange.post.at.channel = udiv i64 %n481.exchange.post.at.within, %n481.exchange.post.at.span
+  %n481.exchange.post.high = icmp ult i64 %n481.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n494.exchange.post.at.channel = udiv i64 %n494.exchange.post.at.within, %n494.exchange.post.at.span
+  %n494.exchange.post.low = icmp uge i64 %n494.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n494.exchange.post.at.channel = udiv i64 %n494.exchange.post.at.within, %n494.exchange.post.at.span
+  %n494.exchange.post.high = icmp ult i64 %n494.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n507.exchange.post.at.channel = udiv i64 %n507.exchange.post.at.within, %n507.exchange.post.at.span
+  %n507.exchange.post.low = icmp uge i64 %n507.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n507.exchange.post.at.channel = udiv i64 %n507.exchange.post.at.within, %n507.exchange.post.at.span
+  %n507.exchange.post.high = icmp ult i64 %n507.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n520.exchange.post.at.channel = udiv i64 %n520.exchange.post.at.within, %n520.exchange.post.at.span
+  %n520.exchange.post.low = icmp uge i64 %n520.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n520.exchange.post.at.channel = udiv i64 %n520.exchange.post.at.within, %n520.exchange.post.at.span
+  %n520.exchange.post.high = icmp ult i64 %n520.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n533.exchange.post.at.channel = udiv i64 %n533.exchange.post.at.within, %n533.exchange.post.at.span
+  %n533.exchange.post.low = icmp uge i64 %n533.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n533.exchange.post.at.channel = udiv i64 %n533.exchange.post.at.within, %n533.exchange.post.at.span
+  %n533.exchange.post.high = icmp ult i64 %n533.exchange.post.at.channel, 2578
+Instruction does not dominate all uses!
+  %n543.exchange.post.at.channel = udiv i64 %n543.exchange.post.at.within, %n543.exchange.post.at.span
+  %n543.exchange.post.low = icmp uge i64 %n543.exchange.post.at.channel, 0
+Instruction does not dominate all uses!
+  %n543.exchange.post.at.channel = udiv i64 %n543.exchange.post.at.within, %n543.exchange.post.at.span
+  %n543.exchange.post.high = icmp ult i64 %n543.exchange.post.at.channel, 20621
+
+1 error generated. (module kept at /home/nate/codex/flashnext/fuse-direct/run-sc2/.cache/recipe/native/recipe-native-5846593f03315b99/failed.ll)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
