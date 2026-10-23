@@ -1,0 +1,5 @@
+
+thread 'main' (2575326) panicked at recipe.rs:17075:113:
+NVIDIA PTX assembler failed: ptxas /home/nate/codex/flashnext/barrier-data/home-profile-fn4/.cache/recipe/native/recipe-native-59a5277c10d5b5b1/.recipe-native-2575326-0.ptx, line 191; fatal   : Parsing error near '.barrier': syntax error
+ptxas fatal   : Ptx assembly aborted due to errors
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
