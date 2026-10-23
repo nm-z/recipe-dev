@@ -1,0 +1,2 @@
+serving recipe-qwen3.8-27b-iq2xxs on 0.0.0.0:18480, split=[130, 130], positions=2048
+request 1: prompt 61 tokens, 24 generated, 4.12 tok/s decode, 11.74 tok/s prompt
