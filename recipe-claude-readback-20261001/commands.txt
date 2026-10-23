@@ -1,0 +1,25 @@
+build	make -j8 recipe 
+version	./recipe 
+tok-qwen	./recipe tokenize /home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf /home/nate/codex/asm-port/data/wiki.test.raw 2000 
+tok-flash	./recipe tokenize /home/nate/models/flashnext-4blocks/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf /home/nate/codex/asm-port/data/wiki.test.raw 2000 
+bpe	make check-bpe 
+weights	make check-weights 
+cuda-budget	make check-cuda-budget 
+matvec-bounds	make check-matvec-bounds 
+qk-f16-bounds	make check-qk-f16-bounds 
+q6-bounds	make check-q6-bounds 
+qwen-config	make check-qwen-config MODEL=/home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf 
+gpu-cuda	make check-cuda EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-legacy-matvec	make check-legacy-matvec EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-transformer	make check-transformer EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-attention	make check-attention EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-q6	make check-q6 EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-iq1	make check-iq1 EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-iq2	make check-iq2 EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-iq4	make check-iq4 EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-q5-q3	make check-q5-q3 EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-f16	make check-f16 EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-f32-order	make check-f32-order EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+gpu-quant-order	make check-quant-order EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d 
+qwen-model	make check-qwen-model MODEL=/home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf 
+qwen-decode	make check-qwen-decode MODEL=/home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf PROMPT_IDS=/home/nate/codex/asm-port/recipe-lead/m05-fixed-20261001T1004Z/prompt.ids EXPECTED_IDS=/home/nate/codex/asm-port/recipe-lead/m05-fixed-20261001T1004Z/qwen-expected.ids 

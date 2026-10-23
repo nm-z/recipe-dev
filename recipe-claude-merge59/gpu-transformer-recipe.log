@@ -1,0 +1,69 @@
+cp -r tests/fixtures/transformer/. build/transformer-recipe/
+for mode in positive negative-rmsnorm negative-rmsnorm-legacy negative-rope negative-attention negative-add; do ./build/check-transformer-recipe build/transformer-recipe/fixtures "$mode"; result=$?; expected=1; test "$mode" != positive || expected=0; test $result -eq $expected || exit 1; done
+device=nv4 visible_ordinal=0 driver_device=0 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=4
+case=rmsnorm-1 mode=positive values=1 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-31 mode=positive values=31 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-33 mode=positive values=33 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-257 mode=positive values=257 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-1536 mode=positive values=1536 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-1 mode=positive values=1 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-31 mode=positive values=31 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-33 mode=positive values=33 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-127 mode=positive values=127 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-128 mode=positive values=128 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=1 effective_key_tile=1
+case=attention-h3-kv1-d8-t1-r0 key_tile=1 tile_count=1 score_values=3 rescale_values=3 denominator_values=3 total_f32=9 total_bytes=36
+case=attention-h3-kv1-d8-t1-r0 mode=positive values=24 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=7 effective_key_tile=7
+case=attention-h6-kv2-d32-t7-r0 key_tile=7 tile_count=1 score_values=42 rescale_values=6 denominator_values=6 total_f32=54 total_bytes=216
+case=attention-h6-kv2-d32-t7-r0 mode=positive values=192 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=33 effective_key_tile=33
+case=attention-h4-kv4-d33-t33-r0 key_tile=33 tile_count=1 score_values=132 rescale_values=4 denominator_values=4 total_f32=140 total_bytes=560
+case=attention-h4-kv4-d33-t33-r0 mode=positive values=132 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=6 effective_key_tile=6
+case=attention-h12-kv2-d128-t17-r0 key_tile=6 tile_count=3 score_values=204 rescale_values=36 denominator_values=12 total_f32=252 total_bytes=1008
+case=attention-h12-kv2-d128-t17-r0 mode=positive values=1536 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h3-kv1-d8-t8-r8 mode=positive values=256 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h4-kv2-d32-t34-r16 mode=positive values=6528 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h6-kv2-d64-t8-r64 mode=positive values=4096 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+mode=positive cases=17 criterion=bitwise_F32 total_mismatches=0
+device=nv4 visible_ordinal=0 driver_device=0 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=4
+case=rmsnorm-1 mode=negative-rmsnorm values=1 criterion=bitwise_F32 bit_mismatches=1 relative_gt_1e-6=1 max_relative_error=4.000000000000e0 max_absolute_error=3.636363744736e-1 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-31 mode=negative-rmsnorm values=31 criterion=bitwise_F32 bit_mismatches=31 relative_gt_1e-6=31 max_relative_error=2.803317660252e0 max_absolute_error=9.682440280914e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-33 mode=negative-rmsnorm values=33 criterion=bitwise_F32 bit_mismatches=33 relative_gt_1e-6=33 max_relative_error=2.844824266761e0 max_absolute_error=9.719727277756e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-257 mode=negative-rmsnorm values=257 criterion=bitwise_F32 bit_mismatches=253 relative_gt_1e-6=253 max_relative_error=2.866055080579e0 max_absolute_error=9.738489866257e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-1536 mode=negative-rmsnorm values=1536 criterion=bitwise_F32 bit_mismatches=1508 relative_gt_1e-6=1508 max_relative_error=2.861261071705e0 max_absolute_error=9.734271287918e0 guard_mismatches=0 upload_mismatches=0
+mode=negative-rmsnorm cases=5 criterion=bitwise_F32 total_mismatches=1826
+device=nv4 visible_ordinal=0 driver_device=0 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=4
+case=rmsnorm-1 mode=negative-rmsnorm-legacy values=1 criterion=bitwise_F32 bit_mismatches=1 relative_gt_1e-6=0 max_relative_error=8.195638412367e-8 max_absolute_error=7.450580596924e-9 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-31 mode=negative-rmsnorm-legacy values=31 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-33 mode=negative-rmsnorm-legacy values=33 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-257 mode=negative-rmsnorm-legacy values=257 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-1536 mode=negative-rmsnorm-legacy values=1536 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+mode=negative-rmsnorm-legacy cases=5 criterion=bitwise_F32 total_mismatches=1
+device=nv4 visible_ordinal=0 driver_device=0 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=4
+case=rope-h3-kv1-d8-t8-r8 mode=negative-rope values=256 criterion=bitwise_F32 bit_mismatches=110 relative_gt_1e-6=110 max_relative_error=3.249022388278e1 max_absolute_error=1.051838606596e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h4-kv2-d32-t34-r16 mode=negative-rope values=6528 criterion=bitwise_F32 bit_mismatches=1568 relative_gt_1e-6=1568 max_relative_error=1.353202508890e2 max_absolute_error=1.319772005081e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h6-kv2-d64-t8-r64 mode=negative-rope values=4096 criterion=bitwise_F32 bit_mismatches=1774 relative_gt_1e-6=1773 max_relative_error=4.595524948439e2 max_absolute_error=1.271673083305e0 guard_mismatches=0 upload_mismatches=0
+mode=negative-rope cases=3 criterion=bitwise_F32 total_mismatches=3452
+device=nv4 visible_ordinal=0 driver_device=0 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=4
+retained_plan_key_tile=1 effective_key_tile=1
+case=attention-h3-kv1-d8-t1-r0 key_tile=1 tile_count=1 score_values=3 rescale_values=3 denominator_values=3 total_f32=9 total_bytes=36
+case=attention-h3-kv1-d8-t1-r0 mode=negative-attention values=24 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=7 effective_key_tile=7
+case=attention-h6-kv2-d32-t7-r0 key_tile=7 tile_count=1 score_values=42 rescale_values=6 denominator_values=6 total_f32=54 total_bytes=216
+case=attention-h6-kv2-d32-t7-r0 mode=negative-attention values=192 criterion=bitwise_F32 bit_mismatches=96 relative_gt_1e-6=96 max_relative_error=5.747944090519e1 max_absolute_error=1.392870396376e-1 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=33 effective_key_tile=33
+case=attention-h4-kv4-d33-t33-r0 key_tile=33 tile_count=1 score_values=132 rescale_values=4 denominator_values=4 total_f32=140 total_bytes=560
+case=attention-h4-kv4-d33-t33-r0 mode=negative-attention values=132 criterion=bitwise_F32 bit_mismatches=99 relative_gt_1e-6=99 max_relative_error=2.191077848833e2 max_absolute_error=1.120136701502e-1 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=6 effective_key_tile=6
+case=attention-h12-kv2-d128-t17-r0 key_tile=6 tile_count=3 score_values=204 rescale_values=36 denominator_values=12 total_f32=252 total_bytes=1008
+case=attention-h12-kv2-d128-t17-r0 mode=negative-attention values=1536 criterion=bitwise_F32 bit_mismatches=768 relative_gt_1e-6=768 max_relative_error=1.537367241799e3 max_absolute_error=5.304849743843e-1 guard_mismatches=0 upload_mismatches=0
+mode=negative-attention cases=4 criterion=bitwise_F32 total_mismatches=963
+device=nv4 visible_ordinal=0 driver_device=0 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=4
+case=add-direct-1 mode=negative-add values=1 criterion=bitwise_F32 bit_mismatches=1 relative_gt_1e-6=1 max_relative_error=2.222222222222e-1 max_absolute_error=1.250000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-31 mode=negative-add values=31 criterion=bitwise_F32 bit_mismatches=31 relative_gt_1e-6=31 max_relative_error=6.000000000000e0 max_absolute_error=9.750000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-33 mode=negative-add values=33 criterion=bitwise_F32 bit_mismatches=33 relative_gt_1e-6=33 max_relative_error=1.142857176222e0 max_absolute_error=1.733333396912e1 guard_mismatches=0 upload_mismatches=0
+case=add-direct-127 mode=negative-add values=127 criterion=bitwise_F32 bit_mismatches=126 relative_gt_1e-6=126 max_relative_error=4.615384615385e-1 max_absolute_error=2.484375000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-128 mode=negative-add values=128 criterion=bitwise_F32 bit_mismatches=127 relative_gt_1e-6=127 max_relative_error=7.692307692308e-1 max_absolute_error=8.281250000000e0 guard_mismatches=0 upload_mismatches=0
+mode=negative-add cases=5 criterion=bitwise_F32 total_mismatches=318

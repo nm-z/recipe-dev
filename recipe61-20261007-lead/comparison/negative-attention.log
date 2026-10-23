@@ -1,0 +1,11 @@
+fixture_cases=17 applicable_cases=4 mode=negative-attention validation=PASS GPU_calls=0
+visible_ordinal=0 device_name=Tesla M60 uuid=7ed9f65b02330113dfc105f4039decb4 driver_api=11040
+retained_plan_key_tile=1 effective_key_tile=1 score_count=9 score_bytes=36
+case=attention-h3-kv1-d8-t1-r0 mode=negative-attention values=24 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e+00 max_absolute_error=0.000000000000e+00 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=7 effective_key_tile=7 score_count=54 score_bytes=216
+case=attention-h6-kv2-d32-t7-r0 mode=negative-attention values=192 criterion=bitwise_F32 bit_mismatches=96 relative_gt_1e-6=96 max_relative_error=5.747944090519e+01 max_absolute_error=1.392870396376e-01 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=33 effective_key_tile=33 score_count=140 score_bytes=560
+case=attention-h4-kv4-d33-t33-r0 mode=negative-attention values=132 criterion=bitwise_F32 bit_mismatches=99 relative_gt_1e-6=99 max_relative_error=2.191077848833e+02 max_absolute_error=1.120136701502e-01 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=6 effective_key_tile=6 score_count=252 score_bytes=1008
+case=attention-h12-kv2-d128-t17-r0 mode=negative-attention values=1536 criterion=bitwise_F32 bit_mismatches=768 relative_gt_1e-6=768 max_relative_error=1.537367241799e+03 max_absolute_error=5.304849743843e-01 guard_mismatches=0 upload_mismatches=0
+mode=negative-attention cases=4 criterion=bitwise_F32 strict_relative_limit=1e-6 total_mismatches=1926

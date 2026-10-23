@@ -1,0 +1,281 @@
+rustc --edition 2024 -O tests/check_f16.rs -C link-arg=build/ptx_f16.o -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-f16
+cd build/f16-order && for format in f16 bf16; do for mode in recipe negative-fused; do case_dir="$format/$mode"; mkdir -p "$case_dir" || exit 1; cp ../../tests/fixtures/$format-order/shape.txt ../../tests/fixtures/$format-order/weights.bin ../../tests/fixtures/$format-order/input.bin ../../tests/fixtures/$format-order/recipe-output.bin "$case_dir/" || exit 1; NV4_UUID="GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d" ../check-f16 "$format" "$mode" "$case_dir"; result=$?; expected=0; test "$mode" != negative-fused || expected=1; test $result -eq $expected || exit 1; done; done
+format=f16 mode=recipe device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=recipe case=archived_recipe rows=33 cols=257 values=33 mismatches=0 bit_mismatches=0 max_relative_error=0.000000000e0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=recipe total_mismatches=0 total_guard_mismatches=0
+format=f16 mode=negative-fused device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=negative-fused case=archived_recipe rows=33 cols=257 values=33 mismatches=3 bit_mismatches=27 max_relative_error=2.695802904e-6 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-fused total_mismatches=3 total_guard_mismatches=0
+format=bf16 mode=recipe device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=recipe case=archived_recipe rows=33 cols=257 values=33 mismatches=0 bit_mismatches=0 max_relative_error=0.000000000e0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=recipe total_mismatches=0 total_guard_mismatches=0
+format=bf16 mode=negative-fused device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=negative-fused case=archived_recipe rows=33 cols=257 values=33 mismatches=3 bit_mismatches=27 max_relative_error=2.695802904e-6 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-fused total_mismatches=3 total_guard_mismatches=0
+cd build/f16 && for format in f16 bf16; do NV4_UUID="GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d" ../check-f16 "$format" positive || exit 1; for mode in negative-sign negative-convert negative-stride negative-column-guard negative-row-guard negative-subnormal; do NV4_UUID="GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d" ../check-f16 "$format" "$mode"; result=$?; test $result -eq 1 || exit 1; done; done
+format=f16 mode=positive device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=positive case=all_encodings rows=65536 cols=1 input_subnormals=2046 expected_nan=2046 mismatches=0 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1627
+format=f16 mode=positive case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=3 cols=3 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=7 cols=31 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=9 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=17 cols=47 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=33 cols=257 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=65 cols=511 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=129 cols=1003 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=normal rows=19 cols=6143 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=positive case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=b2c00000 first_reference_bits=b2c00000
+format=f16 mode=positive case=subnormal rows=7 cols=17 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=b752e000 first_reference_bits=b752e000
+format=f16 mode=positive case=subnormal rows=9 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=3723a000 first_reference_bits=3723a000
+format=f16 mode=positive case=subnormal rows=17 cols=257 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=b6170000 first_reference_bits=b6170000
+format=f16 mode=positive case=subnormal rows=33 cols=1003 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=371fc000 first_reference_bits=371fc000
+format=f16 mode=positive total_mismatches=0 total_guard_mismatches=0
+format=f16 mode=negative-sign device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=negative-sign case=all_encodings rows=65536 cols=1 input_subnormals=2046 expected_nan=2046 mismatches=31744 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1627
+format=f16 mode=negative-sign case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=3 cols=3 mismatches=3 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=7 cols=31 mismatches=7 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=17 cols=47 mismatches=17 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=33 cols=257 mismatches=33 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=65 cols=511 mismatches=65 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=129 cols=1003 mismatches=129 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=normal rows=19 cols=6143 mismatches=19 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-sign case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=b2c00000 first_reference_bits=b2c00000
+format=f16 mode=negative-sign case=subnormal rows=7 cols=17 mismatches=7 guard_mismatches=0 upload_mismatches=0 first_actual_bits=34e40000 first_reference_bits=b752e000
+format=f16 mode=negative-sign case=subnormal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0 first_actual_bits=3706a000 first_reference_bits=3723a000
+format=f16 mode=negative-sign case=subnormal rows=17 cols=257 mismatches=17 guard_mismatches=0 upload_mismatches=0 first_actual_bits=386f1000 first_reference_bits=b6170000
+format=f16 mode=negative-sign case=subnormal rows=33 cols=1003 mismatches=33 guard_mismatches=0 upload_mismatches=0 first_actual_bits=39009400 first_reference_bits=371fc000
+format=f16 mode=negative-sign total_mismatches=32093 total_guard_mismatches=0
+format=f16 mode=negative-convert device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=negative-convert case=all_encodings rows=65536 cols=1 input_subnormals=2046 expected_nan=2046 mismatches=65535 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1627
+format=f16 mode=negative-convert case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=3 cols=3 mismatches=3 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=7 cols=31 mismatches=7 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=17 cols=47 mismatches=17 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=33 cols=257 mismatches=33 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=65 cols=511 mismatches=65 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=129 cols=1003 mismatches=129 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=normal rows=19 cols=6143 mismatches=19 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-convert case=subnormal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0 first_actual_bits=bec00000 first_reference_bits=b2c00000
+format=f16 mode=negative-convert case=subnormal rows=7 cols=17 mismatches=7 guard_mismatches=0 upload_mismatches=0 first_actual_bits=c5ffc700 first_reference_bits=b752e000
+format=f16 mode=negative-convert case=subnormal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0 first_actual_bits=4306a000 first_reference_bits=3723a000
+format=f16 mode=negative-convert case=subnormal rows=17 cols=257 mismatches=17 guard_mismatches=0 upload_mismatches=0 first_actual_bits=446f1000 first_reference_bits=b6170000
+format=f16 mode=negative-convert case=subnormal rows=33 cols=1003 mismatches=33 guard_mismatches=0 upload_mismatches=0 first_actual_bits=46202500 first_reference_bits=371fc000
+format=f16 mode=negative-convert total_mismatches=65885 total_guard_mismatches=0
+format=f16 mode=negative-stride device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=negative-stride case=all_encodings rows=65536 cols=1 input_subnormals=2046 expected_nan=2046 mismatches=0 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1627
+format=f16 mode=negative-stride case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=3 cols=3 mismatches=2 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=7 cols=31 mismatches=6 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=9 cols=33 mismatches=8 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=17 cols=47 mismatches=16 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=33 cols=257 mismatches=32 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=65 cols=511 mismatches=64 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=129 cols=1003 mismatches=128 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=normal rows=19 cols=6143 mismatches=18 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-stride case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=b2c00000 first_reference_bits=b2c00000
+format=f16 mode=negative-stride case=subnormal rows=7 cols=17 mismatches=6 guard_mismatches=0 upload_mismatches=0 first_actual_bits=b752e000 first_reference_bits=b752e000
+format=f16 mode=negative-stride case=subnormal rows=9 cols=33 mismatches=8 guard_mismatches=0 upload_mismatches=0 first_actual_bits=3723a000 first_reference_bits=3723a000
+format=f16 mode=negative-stride case=subnormal rows=17 cols=257 mismatches=16 guard_mismatches=0 upload_mismatches=0 first_actual_bits=b6170000 first_reference_bits=b6170000
+format=f16 mode=negative-stride case=subnormal rows=33 cols=1003 mismatches=32 guard_mismatches=0 upload_mismatches=0 first_actual_bits=371fc000 first_reference_bits=371fc000
+format=f16 mode=negative-stride total_mismatches=336 total_guard_mismatches=0
+format=f16 mode=negative-column-guard device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=negative-column-guard case=all_encodings rows=65536 cols=1 input_subnormals=2046 expected_nan=2046 mismatches=63490 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1627
+format=f16 mode=negative-column-guard case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=1 cols=0 mismatches=1 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=3 cols=3 mismatches=3 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=7 cols=31 mismatches=7 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=17 cols=47 mismatches=17 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=33 cols=257 mismatches=33 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=65 cols=511 mismatches=65 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=129 cols=1003 mismatches=129 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=normal rows=19 cols=6143 mismatches=19 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-column-guard case=subnormal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=b2c00000
+format=f16 mode=negative-column-guard case=subnormal rows=7 cols=17 mismatches=7 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=b752e000
+format=f16 mode=negative-column-guard case=subnormal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=3723a000
+format=f16 mode=negative-column-guard case=subnormal rows=17 cols=257 mismatches=17 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=b6170000
+format=f16 mode=negative-column-guard case=subnormal rows=33 cols=1003 mismatches=33 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=371fc000
+format=f16 mode=negative-column-guard total_mismatches=63841 total_guard_mismatches=0
+format=f16 mode=negative-row-guard device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=negative-row-guard case=all_encodings rows=65536 cols=1 input_subnormals=2046 expected_nan=2046 mismatches=0 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1627
+format=f16 mode=negative-row-guard case=normal rows=0 cols=33 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=1 cols=0 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=1 cols=1 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=3 cols=3 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=7 cols=31 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=9 cols=33 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=17 cols=47 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=33 cols=257 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=65 cols=511 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=129 cols=1003 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=normal rows=19 cols=6143 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=f16 mode=negative-row-guard case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=b2c00000 first_reference_bits=b2c00000
+format=f16 mode=negative-row-guard case=subnormal rows=7 cols=17 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=b752e000 first_reference_bits=b752e000
+format=f16 mode=negative-row-guard case=subnormal rows=9 cols=33 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=3723a000 first_reference_bits=3723a000
+format=f16 mode=negative-row-guard case=subnormal rows=17 cols=257 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=b6170000 first_reference_bits=b6170000
+format=f16 mode=negative-row-guard case=subnormal rows=33 cols=1003 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=371fc000 first_reference_bits=371fc000
+format=f16 mode=negative-row-guard total_mismatches=0 total_guard_mismatches=16
+format=f16 mode=negative-subnormal device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=negative-subnormal case=all_encodings rows=65536 cols=1 input_subnormals=2046 expected_nan=2046 mismatches=2046 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1627
+format=f16 mode=negative-subnormal case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=3 cols=3 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=7 cols=31 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=9 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=17 cols=47 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=33 cols=257 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=65 cols=511 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=129 cols=1003 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=normal rows=19 cols=6143 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-subnormal case=subnormal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=b2c00000
+format=f16 mode=negative-subnormal case=subnormal rows=7 cols=17 mismatches=7 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=b752e000
+format=f16 mode=negative-subnormal case=subnormal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=3723a000
+format=f16 mode=negative-subnormal case=subnormal rows=17 cols=257 mismatches=17 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=b6170000
+format=f16 mode=negative-subnormal case=subnormal rows=33 cols=1003 mismatches=33 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=371fc000
+format=f16 mode=negative-subnormal total_mismatches=2113 total_guard_mismatches=0
+format=bf16 mode=positive device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=positive case=all_encodings rows=65536 cols=1 input_subnormals=254 expected_nan=254 mismatches=0 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1650
+format=bf16 mode=positive case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=3 cols=3 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=7 cols=31 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=9 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=17 cols=47 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=33 cols=257 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=65 cols=511 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=129 cols=1003 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=19 cols=6143 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=80006000 first_reference_bits=80006000
+format=bf16 mode=positive case=subnormal rows=7 cols=17 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=004ae000 first_reference_bits=004ae000
+format=bf16 mode=positive case=subnormal rows=9 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00544000 first_reference_bits=00544000
+format=bf16 mode=positive case=subnormal rows=17 cols=257 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=0010e000 first_reference_bits=0010e000
+format=bf16 mode=positive case=subnormal rows=33 cols=1003 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=0054e000 first_reference_bits=0054e000
+format=bf16 mode=positive total_mismatches=0 total_guard_mismatches=0
+format=bf16 mode=negative-sign device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=negative-sign case=all_encodings rows=65536 cols=1 input_subnormals=254 expected_nan=254 mismatches=32640 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1650
+format=bf16 mode=negative-sign case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=3 cols=3 mismatches=3 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=7 cols=31 mismatches=7 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=17 cols=47 mismatches=17 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=33 cols=257 mismatches=33 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=65 cols=511 mismatches=65 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=129 cols=1003 mismatches=129 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=normal rows=19 cols=6143 mismatches=19 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-sign case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=80006000 first_reference_bits=80006000
+format=bf16 mode=negative-sign case=subnormal rows=7 cols=17 mismatches=7 guard_mismatches=0 upload_mismatches=0 first_actual_bits=0026e000 first_reference_bits=004ae000
+format=bf16 mode=negative-sign case=subnormal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00178000 first_reference_bits=00544000
+format=bf16 mode=negative-sign case=subnormal rows=17 cols=257 mismatches=17 guard_mismatches=0 upload_mismatches=0 first_actual_bits=0013a000 first_reference_bits=0010e000
+format=bf16 mode=negative-sign case=subnormal rows=33 cols=1003 mismatches=33 guard_mismatches=0 upload_mismatches=0 first_actual_bits=8004a000 first_reference_bits=0054e000
+format=bf16 mode=negative-sign total_mismatches=32989 total_guard_mismatches=0
+format=bf16 mode=negative-convert device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=negative-convert case=all_encodings rows=65536 cols=1 input_subnormals=254 expected_nan=254 mismatches=65408 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1650
+format=bf16 mode=negative-convert case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=3 cols=3 mismatches=3 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=7 cols=31 mismatches=7 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=17 cols=47 mismatches=17 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=33 cols=257 mismatches=33 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=65 cols=511 mismatches=65 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=129 cols=1003 mismatches=129 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=normal rows=19 cols=6143 mismatches=19 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-convert case=subnormal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0 first_actual_bits=80003000 first_reference_bits=80006000
+format=bf16 mode=negative-convert case=subnormal rows=7 cols=17 mismatches=7 guard_mismatches=0 upload_mismatches=0 first_actual_bits=3eb80000 first_reference_bits=004ae000
+format=bf16 mode=negative-convert case=subnormal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0 first_actual_bits=be730000 first_reference_bits=00544000
+format=bf16 mode=negative-convert case=subnormal rows=17 cols=257 mismatches=17 guard_mismatches=0 upload_mismatches=0 first_actual_bits=3c300000 first_reference_bits=0010e000
+format=bf16 mode=negative-convert case=subnormal rows=33 cols=1003 mismatches=33 guard_mismatches=0 upload_mismatches=0 first_actual_bits=bf598000 first_reference_bits=0054e000
+format=bf16 mode=negative-convert total_mismatches=65758 total_guard_mismatches=0
+format=bf16 mode=negative-stride device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=negative-stride case=all_encodings rows=65536 cols=1 input_subnormals=254 expected_nan=254 mismatches=0 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1650
+format=bf16 mode=negative-stride case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=3 cols=3 mismatches=2 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=7 cols=31 mismatches=6 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=9 cols=33 mismatches=8 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=17 cols=47 mismatches=16 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=33 cols=257 mismatches=32 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=65 cols=511 mismatches=64 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=129 cols=1003 mismatches=128 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=normal rows=19 cols=6143 mismatches=18 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-stride case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=80006000 first_reference_bits=80006000
+format=bf16 mode=negative-stride case=subnormal rows=7 cols=17 mismatches=6 guard_mismatches=0 upload_mismatches=0 first_actual_bits=004ae000 first_reference_bits=004ae000
+format=bf16 mode=negative-stride case=subnormal rows=9 cols=33 mismatches=8 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00544000 first_reference_bits=00544000
+format=bf16 mode=negative-stride case=subnormal rows=17 cols=257 mismatches=16 guard_mismatches=0 upload_mismatches=0 first_actual_bits=0010e000 first_reference_bits=0010e000
+format=bf16 mode=negative-stride case=subnormal rows=33 cols=1003 mismatches=32 guard_mismatches=0 upload_mismatches=0 first_actual_bits=0054e000 first_reference_bits=0054e000
+format=bf16 mode=negative-stride total_mismatches=336 total_guard_mismatches=0
+format=bf16 mode=negative-column-guard device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=negative-column-guard case=all_encodings rows=65536 cols=1 input_subnormals=254 expected_nan=254 mismatches=65282 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1650
+format=bf16 mode=negative-column-guard case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=1 cols=0 mismatches=1 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=3 cols=3 mismatches=3 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=7 cols=31 mismatches=7 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=17 cols=47 mismatches=17 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=33 cols=257 mismatches=33 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=65 cols=511 mismatches=65 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=129 cols=1003 mismatches=129 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=normal rows=19 cols=6143 mismatches=19 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-column-guard case=subnormal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=80006000
+format=bf16 mode=negative-column-guard case=subnormal rows=7 cols=17 mismatches=7 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=004ae000
+format=bf16 mode=negative-column-guard case=subnormal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=00544000
+format=bf16 mode=negative-column-guard case=subnormal rows=17 cols=257 mismatches=17 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=0010e000
+format=bf16 mode=negative-column-guard case=subnormal rows=33 cols=1003 mismatches=33 guard_mismatches=0 upload_mismatches=0 first_actual_bits=7fffffff first_reference_bits=0054e000
+format=bf16 mode=negative-column-guard total_mismatches=65633 total_guard_mismatches=0
+format=bf16 mode=negative-row-guard device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=negative-row-guard case=all_encodings rows=65536 cols=1 input_subnormals=254 expected_nan=254 mismatches=0 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1650
+format=bf16 mode=negative-row-guard case=normal rows=0 cols=33 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=1 cols=0 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=1 cols=1 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=3 cols=3 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=7 cols=31 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=9 cols=33 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=17 cols=47 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=33 cols=257 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=65 cols=511 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=129 cols=1003 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=normal rows=19 cols=6143 mismatches=0 guard_mismatches=1 upload_mismatches=0
+format=bf16 mode=negative-row-guard case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=80006000 first_reference_bits=80006000
+format=bf16 mode=negative-row-guard case=subnormal rows=7 cols=17 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=004ae000 first_reference_bits=004ae000
+format=bf16 mode=negative-row-guard case=subnormal rows=9 cols=33 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=00544000 first_reference_bits=00544000
+format=bf16 mode=negative-row-guard case=subnormal rows=17 cols=257 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=0010e000 first_reference_bits=0010e000
+format=bf16 mode=negative-row-guard case=subnormal rows=33 cols=1003 mismatches=0 guard_mismatches=1 upload_mismatches=0 first_actual_bits=0054e000 first_reference_bits=0054e000
+format=bf16 mode=negative-row-guard total_mismatches=0 total_guard_mismatches=16
+format=bf16 mode=negative-subnormal device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=negative-subnormal case=all_encodings rows=65536 cols=1 input_subnormals=254 expected_nan=254 mismatches=254 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1650
+format=bf16 mode=negative-subnormal case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=3 cols=3 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=7 cols=31 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=9 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=17 cols=47 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=33 cols=257 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=65 cols=511 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=129 cols=1003 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=normal rows=19 cols=6143 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-subnormal case=subnormal rows=1 cols=1 mismatches=1 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=80006000
+format=bf16 mode=negative-subnormal case=subnormal rows=7 cols=17 mismatches=7 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=004ae000
+format=bf16 mode=negative-subnormal case=subnormal rows=9 cols=33 mismatches=9 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=00544000
+format=bf16 mode=negative-subnormal case=subnormal rows=17 cols=257 mismatches=17 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=0010e000
+format=bf16 mode=negative-subnormal case=subnormal rows=33 cols=1003 mismatches=33 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00000000 first_reference_bits=0054e000
+format=bf16 mode=negative-subnormal total_mismatches=321 total_guard_mismatches=0

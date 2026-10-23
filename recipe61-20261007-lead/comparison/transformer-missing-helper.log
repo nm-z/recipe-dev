@@ -1,0 +1,2 @@
+tests/transformer_fixture.sh: line 49: ./build/check-fixture-number: No such file or directory
+Fixture validation: rmsnorm-1: invalid base

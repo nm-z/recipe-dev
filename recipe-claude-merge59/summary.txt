@@ -1,0 +1,27 @@
+build exit=0 14:22:13
+transformer-fixtures exit=0 14:22:56
+rope-table exit=0 14:22:59
+qwen-step exit=0 14:23:11
+bpe exit=0 14:23:40
+weights exit=0 14:23:55
+cuda-budget exit=0 14:23:58
+matvec-bounds exit=0 14:24:18
+qk-f16-bounds exit=0 14:24:30
+q6-bounds exit=0 14:24:39
+qwen-config exit=0 14:24:44
+gpu-transformer-recipe exit=0 14:25:41
+gpu-transformer exit=0 14:26:22
+gpu-attention exit=0 14:26:56
+gpu-cuda exit=0 14:27:46
+gpu-legacy-matvec exit=0 14:28:09
+gpu-q6 exit=0 14:29:39
+gpu-iq1 exit=0 14:31:21
+gpu-iq2 exit=0 14:32:41
+gpu-iq4 exit=0 14:33:44
+gpu-q5-q3 exit=0 14:35:43
+gpu-f16 exit=0 14:38:51
+gpu-f32-order exit=0 14:39:21
+gpu-quant-order exit=0 14:39:53
+qwen-model exit=0 14:41:03
+qwen-decode exit=0 14:41:58
+DONE

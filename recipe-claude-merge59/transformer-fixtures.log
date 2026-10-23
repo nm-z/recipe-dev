@@ -1,0 +1,15 @@
+rustc --edition 2024 --test tests/transformer_fixture.rs -o build/check-transformer-fixtures
+rustc --edition 2024 -O tests/check_transformer_recipe.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_transformer.o -C link-arg=build/ptx_attention.o -C link-arg=build/rope.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-transformer-recipe
+./build/check-transformer-fixtures
+
+running 5 tests
+test tests::rejects_unknown_and_inapplicable_modes ... ok
+test tests::accepts_selected_vector_cases ... ok
+test tests::rejects_short_long_and_missing_inputs ... ok
+test tests::rejects_empty_duplicate_and_invalid_ids ... ok
+test tests::rejects_bad_shapes ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+./build/check-transformer-recipe --validate-fixtures tests/fixtures/transformer/fixtures positive
+fixture_cases=17 mode=positive gpu_calls=0

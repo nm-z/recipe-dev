@@ -1,0 +1,61 @@
+rustc --edition 2024 -O tests/check_transformer.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_transformer.o -C link-arg=build/rope.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-transformer
+./build/check-transformer
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+kernel=recipe_rmsnorm n=1 mismatches=0 guard_mismatches=0 max_scaled_error=2.500000047e-9
+kernel=recipe_rmsnorm n=31 mismatches=0 guard_mismatches=0 max_scaled_error=2.391179819e-8
+kernel=recipe_rmsnorm n=32 mismatches=0 guard_mismatches=0 max_scaled_error=3.581105652e-8
+kernel=recipe_rmsnorm n=33 mismatches=0 guard_mismatches=0 max_scaled_error=4.808707516e-8
+kernel=recipe_rmsnorm n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=5.609524603e-8
+kernel=recipe_silu_mul n=1 mismatches=0 guard_mismatches=0 max_scaled_error=5.558649839e-11
+kernel=recipe_silu_mul n=31 mismatches=0 guard_mismatches=0 max_scaled_error=2.697636594e-8
+kernel=recipe_silu_mul n=32 mismatches=0 guard_mismatches=0 max_scaled_error=2.697636594e-8
+kernel=recipe_silu_mul n=33 mismatches=0 guard_mismatches=0 max_scaled_error=5.348942860e-8
+kernel=recipe_silu_mul n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=7.359481628e-8
+kernel=recipe_rope:dim=128:rope=128:pos=0 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=128:pos=63 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=64:pos=8191 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+./build/check-transformer --negative-rmsnorm; test $? -eq 1
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+kernel=recipe_rmsnorm n=1 mismatches=1 guard_mismatches=0 max_scaled_error=4.500000014e0
+kernel=recipe_rmsnorm n=31 mismatches=28 guard_mismatches=0 max_scaled_error=2.726539601e0
+kernel=recipe_rmsnorm n=32 mismatches=29 guard_mismatches=0 max_scaled_error=2.732394764e0
+kernel=recipe_rmsnorm n=33 mismatches=30 guard_mismatches=0 max_scaled_error=2.745966739e0
+kernel=recipe_rmsnorm n=1536 mismatches=1411 guard_mismatches=0 max_scaled_error=3.089998304e0
+kernel=recipe_silu_mul n=1 mismatches=0 guard_mismatches=0 max_scaled_error=5.558649839e-11
+kernel=recipe_silu_mul n=31 mismatches=0 guard_mismatches=0 max_scaled_error=2.697636594e-8
+kernel=recipe_silu_mul n=32 mismatches=0 guard_mismatches=0 max_scaled_error=2.697636594e-8
+kernel=recipe_silu_mul n=33 mismatches=0 guard_mismatches=0 max_scaled_error=5.348942860e-8
+kernel=recipe_silu_mul n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=7.359481628e-8
+kernel=recipe_rope:dim=128:rope=128:pos=0 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=128:pos=63 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=64:pos=8191 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+./build/check-transformer --negative-silu; test $? -eq 1
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+kernel=recipe_rmsnorm n=1 mismatches=0 guard_mismatches=0 max_scaled_error=2.500000047e-9
+kernel=recipe_rmsnorm n=31 mismatches=0 guard_mismatches=0 max_scaled_error=2.391179819e-8
+kernel=recipe_rmsnorm n=32 mismatches=0 guard_mismatches=0 max_scaled_error=3.581105652e-8
+kernel=recipe_rmsnorm n=33 mismatches=0 guard_mismatches=0 max_scaled_error=4.808707516e-8
+kernel=recipe_rmsnorm n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=5.609524603e-8
+kernel=recipe_silu_mul n=1 mismatches=0 guard_mismatches=0 max_scaled_error=2.065174824e-8
+kernel=recipe_silu_mul n=31 mismatches=22 guard_mismatches=0 max_scaled_error=3.769004057e-1
+kernel=recipe_silu_mul n=32 mismatches=23 guard_mismatches=0 max_scaled_error=4.012983707e-1
+kernel=recipe_silu_mul n=33 mismatches=24 guard_mismatches=0 max_scaled_error=4.193138179e-1
+kernel=recipe_silu_mul n=1536 mismatches=1215 guard_mismatches=0 max_scaled_error=4.545332164e-1
+kernel=recipe_rope:dim=128:rope=128:pos=0 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=128:pos=63 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=64:pos=8191 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+./build/check-transformer --negative-rope; test $? -eq 1
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+kernel=recipe_rmsnorm n=1 mismatches=0 guard_mismatches=0 max_scaled_error=2.500000047e-9
+kernel=recipe_rmsnorm n=31 mismatches=0 guard_mismatches=0 max_scaled_error=2.391179819e-8
+kernel=recipe_rmsnorm n=32 mismatches=0 guard_mismatches=0 max_scaled_error=3.581105652e-8
+kernel=recipe_rmsnorm n=33 mismatches=0 guard_mismatches=0 max_scaled_error=4.808707516e-8
+kernel=recipe_rmsnorm n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=5.609524603e-8
+kernel=recipe_silu_mul n=1 mismatches=0 guard_mismatches=0 max_scaled_error=5.558649839e-11
+kernel=recipe_silu_mul n=31 mismatches=0 guard_mismatches=0 max_scaled_error=2.697636594e-8
+kernel=recipe_silu_mul n=32 mismatches=0 guard_mismatches=0 max_scaled_error=2.697636594e-8
+kernel=recipe_silu_mul n=33 mismatches=0 guard_mismatches=0 max_scaled_error=5.348942860e-8
+kernel=recipe_silu_mul n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=7.359481628e-8
+kernel=recipe_rope:dim=128:rope=128:pos=0 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=128:pos=63 n=1536 mismatches=733 guard_mismatches=0 max_scaled_error=1.474909667e0
+kernel=recipe_rope:dim=128:rope=64:pos=8191 n=1536 mismatches=368 guard_mismatches=0 max_scaled_error=1.201385146e0

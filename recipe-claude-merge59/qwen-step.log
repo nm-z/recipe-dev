@@ -1,0 +1,10 @@
+rustc --edition 2024 -O tests/check_qwen_step.rs -C link-arg=build/qwen_step.o -C relocation-model=static -o build/check-qwen-step
+rustc --edition 2024 -O tests/check_qwen_score_bytes.rs -C link-arg=build/qwen.o -C link-arg=build/qwen_weights.o -C link-arg=build/qwen_model.o -C link-arg=build/qwen_step.o -C link-arg=build/weights.o -C link-arg=build/gguf.o -C link-arg=build/sys.o -C link-arg=build/fmt.o -C link-arg=build/heap.o -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/ptx_q6.o -C link-arg=build/ptx_transformer.o -C link-arg=build/ptx_attention.o -C link-arg=build/rope.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-qwen-score-bytes
+./build/check-qwen-step
+success_status=0 position=2 next_id=1 launches=42 syncs=1 cache_offsets=match attention_key_tile=2 attention_abi=v2
+prefill_status=0 position=2 next_id=99 launches=40
+launch_failure_status=77 position=1 next_id=99 syncs=1
+capacity_status=-28 launches=0
+token_status=-22 launches=0
+./build/check-qwen-score-bytes
+score_size_cases=48 rejected=17 planned_layout_cases=372 reserve=heads*(2*capacity+1)*4 example_bytes=1008 gpu_calls=0 allocations=0

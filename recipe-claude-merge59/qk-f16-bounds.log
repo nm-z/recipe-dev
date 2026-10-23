@@ -1,0 +1,10 @@
+rustc --edition 2024 -O tests/check_qk_f16_bounds.rs -C link-arg=build/ptx_q5.o -C link-arg=build/ptx_q3.o -C link-arg=build/ptx_f16.o -C link-arg=build/ptx.o -C relocation-model=static -o build/check-qk-f16-bounds
+cd build && ./check-qk-f16-bounds
+q5 max_row_stride=2952790016 max_weight_extent=12682136547722526720 fit_u64=true
+q5 row_cases=756 old_row_aliases=39 old_alias_row=0 wide_row=134217728 cursor_cases=416 old_cursor_wraps=61 widest_next_cursor=4294967326 sequence_mutants_rejected=true giant_allocations=0 GPU_launches=0
+q3 max_row_stride=1845493760 max_weight_extent=7926335342326579200 fit_u64=true
+q3 row_cases=756 old_row_aliases=39 old_alias_row=0 wide_row=134217728 cursor_cases=416 old_cursor_wraps=61 widest_next_cursor=4294967326 sequence_mutants_rejected=true giant_allocations=0 GPU_launches=0
+f16 span_cases=49 rejected=3 max_row_stride=8589934590 supported_elements_max=9223372036854775807 span_guard_before_access=true
+f16 row_cases=756 old_row_aliases=39 old_alias_row=0 wide_row=134217728 cursor_cases=416 old_cursor_wraps=61 widest_next_cursor=4294967326 sequence_mutants_rejected=true giant_allocations=0 GPU_launches=0
+bf16 span_cases=49 rejected=3 max_row_stride=8589934590 supported_elements_max=9223372036854775807 span_guard_before_access=true
+bf16 row_cases=756 old_row_aliases=39 old_alias_row=0 wide_row=134217728 cursor_cases=416 old_cursor_wraps=61 widest_next_cursor=4294967326 sequence_mutants_rejected=true giant_allocations=0 GPU_launches=0

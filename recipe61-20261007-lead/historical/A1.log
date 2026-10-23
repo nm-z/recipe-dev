@@ -1,0 +1,6 @@
+visible_ordinal=0 device_name=Tesla M60 uuid=7ed9f65b02330113dfc105f4039decb4 driver_api=11040
+model_open=0 load_seconds=1.467314
+ids=[11, 279, 12751, 20448, 572, 17779, 1119, 1378, 3598, 5479, 25, 279, 10867, 12751, 20448, 323, 279, 18028, 12751, 20448, 13, 576, 10867, 12751]
+expected=[11, 279, 12751, 20448, 572, 17779, 1119, 1378, 3598, 5479, 25, 279, 10867, 12751, 20448, 323, 279, 18028, 12751, 20448, 13, 576, 10867, 12751]
+prompt_tokens=40 generated_ids=24 decode_steps=23 position=63 mismatches=0 finite_logits=151936 vocabulary=151936 close=0
+prefill_seconds=2.267807 decode_seconds=1.467032 pp_tok_s=17.638187 decode_steps_per_second=15.677912

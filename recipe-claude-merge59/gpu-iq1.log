@@ -1,0 +1,94 @@
+rustc --edition 2024 -O tests/check_iq1.rs -C link-arg=build/ptx_iq1.o -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-iq1
+cd build/iq1 && ../check-iq1 positive
+device=nv4 ordinal=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+mode=positive rows=0 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=1 cols=0 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=1 cols=1 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=3 cols=255 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=7 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=9 cols=257 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=17 cols=511 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=33 cols=768 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=257 cols=1024 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=2048 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive rows=1024 cols=4096 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=positive total_mismatches=0
+cd build/iq1 && for mode in negative-grid negative-index negative-delta negative-sign negative-scale negative-guard; do ../check-iq1 "$mode"; result=$?; test $result -eq 1 || exit 1; done
+device=nv4 ordinal=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+mode=negative-grid rows=0 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=1 cols=0 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=1 cols=1 mismatches=1 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=3 cols=255 mismatches=2 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=7 cols=256 mismatches=2 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=9 cols=257 mismatches=2 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=17 cols=511 mismatches=2 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=33 cols=768 mismatches=2 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=257 cols=1024 mismatches=16 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=2048 cols=256 mismatches=16 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid rows=1024 cols=4096 mismatches=134 guard_mismatches=0 ptx_bytes=45720
+mode=negative-grid total_mismatches=177
+device=nv4 ordinal=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+mode=negative-index rows=0 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=1 cols=0 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=1 cols=1 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=3 cols=255 mismatches=3 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=7 cols=256 mismatches=6 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=9 cols=257 mismatches=8 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=17 cols=511 mismatches=17 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=33 cols=768 mismatches=33 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=257 cols=1024 mismatches=256 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=2048 cols=256 mismatches=1634 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index rows=1024 cols=4096 mismatches=1023 guard_mismatches=0 ptx_bytes=45720
+mode=negative-index total_mismatches=2980
+device=nv4 ordinal=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+mode=negative-delta rows=0 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=1 cols=0 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=1 cols=1 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=3 cols=255 mismatches=3 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=7 cols=256 mismatches=6 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=9 cols=257 mismatches=9 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=17 cols=511 mismatches=17 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=33 cols=768 mismatches=31 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=257 cols=1024 mismatches=237 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=2048 cols=256 mismatches=1639 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta rows=1024 cols=4096 mismatches=1024 guard_mismatches=0 ptx_bytes=45720
+mode=negative-delta total_mismatches=2966
+device=nv4 ordinal=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+mode=negative-sign rows=0 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=1 cols=0 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=1 cols=1 mismatches=1 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=3 cols=255 mismatches=3 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=7 cols=256 mismatches=6 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=9 cols=257 mismatches=8 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=17 cols=511 mismatches=17 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=33 cols=768 mismatches=33 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=257 cols=1024 mismatches=256 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=2048 cols=256 mismatches=1622 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign rows=1024 cols=4096 mismatches=1024 guard_mismatches=0 ptx_bytes=45720
+mode=negative-sign total_mismatches=2970
+device=nv4 ordinal=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+mode=negative-scale rows=0 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=1 cols=0 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=1 cols=1 mismatches=1 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=3 cols=255 mismatches=3 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=7 cols=256 mismatches=6 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=9 cols=257 mismatches=9 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=17 cols=511 mismatches=17 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=33 cols=768 mismatches=33 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=257 cols=1024 mismatches=257 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=2048 cols=256 mismatches=1634 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale rows=1024 cols=4096 mismatches=1023 guard_mismatches=0 ptx_bytes=45720
+mode=negative-scale total_mismatches=2983
+device=nv4 ordinal=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+mode=negative-guard rows=0 cols=256 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=1 cols=0 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=1 cols=1 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=3 cols=255 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=7 cols=256 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=9 cols=257 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=17 cols=511 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=33 cols=768 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=257 cols=1024 mismatches=0 guard_mismatches=1 ptx_bytes=45720
+mode=negative-guard rows=2048 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-guard rows=1024 cols=4096 mismatches=0 guard_mismatches=0 ptx_bytes=45720
+mode=negative-guard total_mismatches=9

@@ -1,0 +1,28 @@
+build exit=0
+version exit=0
+tok-qwen exit=0
+tok-flash exit=0
+tok-qwen cmp_exit=0 ids=513 last=roundtrip=1
+tok-flash cmp_exit=0 ids=502 last=roundtrip=1
+bpe exit=0
+weights exit=0
+cuda-budget exit=0
+matvec-bounds exit=0
+qk-f16-bounds exit=0
+q6-bounds exit=0
+qwen-config exit=0
+gpu-cuda exit=0
+gpu-legacy-matvec exit=0
+gpu-transformer exit=0
+gpu-attention exit=0
+gpu-q6 exit=0
+gpu-iq1 exit=0
+gpu-iq2 exit=0
+gpu-iq4 exit=0
+gpu-q5-q3 exit=0
+gpu-f16 exit=0
+gpu-f32-order exit=0
+gpu-quant-order exit=0
+qwen-model exit=0
+qwen-decode exit=0
+DONE

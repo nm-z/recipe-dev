@@ -1,0 +1,8 @@
+rustc --edition 2024 -O tests/check_qwen_decode.rs -C link-arg=build/qwen.o -C link-arg=build/qwen_weights.o -C link-arg=build/qwen_model.o -C link-arg=build/qwen_step.o -C link-arg=build/weights.o -C link-arg=build/gguf.o -C link-arg=build/sys.o -C link-arg=build/fmt.o -C link-arg=build/heap.o -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/ptx_q6.o -C link-arg=build/ptx_transformer.o -C link-arg=build/ptx_attention.o -C link-arg=build/rope.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-qwen-decode
+./build/check-qwen-decode "/home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf" "/home/nate/codex/asm-port/recipe-lead/m05-fixed-20261001T1004Z/prompt.ids" "/home/nate/codex/asm-port/recipe-lead/m05-fixed-20261001T1004Z/qwen-expected.ids"
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+model_open=0 load_seconds=23.173415
+ids=[11, 279, 12751, 20448, 572, 17779, 1119, 1378, 3598, 5479, 25, 279, 10867, 12751, 20448, 323, 279, 18028, 12751, 20448, 13, 576, 10867, 12751]
+expected=[11, 279, 12751, 20448, 572, 17779, 1119, 1378, 3598, 5479, 25, 279, 10867, 12751, 20448, 323, 279, 18028, 12751, 20448, 13, 576, 10867, 12751]
+prompt_tokens=40 generated_ids=24 decode_steps=23 position=63 mismatches=0 finite_logits=151936 vocabulary=151936 close=0
+prefill_seconds=3.384121 decode_seconds=2.181708 pp_tok_s=11.819910 decode_steps_per_second=10.542200

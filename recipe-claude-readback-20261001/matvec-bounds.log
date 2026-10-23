@@ -1,0 +1,7 @@
+rustc --edition 2024 -O tests/check_matvec_bounds.rs -C link-arg=build/ptx.o -C relocation-model=static -o build/check-matvec-bounds
+rustc --edition 2024 -O tests/check_scalar_bounds.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C relocation-model=static -o build/check-scalar-bounds
+cd build && ./check-matvec-bounds
+format=f32 row_cases=378 extent_cases=42 rejected=9 run_cases=1152 giant_allocations=0 gpu_launches=0
+./build/check-scalar-bounds
+format=q8 row_cases=378 extent_cases=36 rejected=1 rows_per_thread=1 giant_allocations=0 gpu_launches=0
+format=q4 row_cases=378 extent_cases=36 rejected=0 rows_per_thread=1 giant_allocations=0 gpu_launches=0

@@ -1,0 +1,13 @@
+rustc --edition 2024 -O tests/check_attention.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_attention.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-attention
+./build/check-attention
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+attention heads=6 kv_heads=2 dim=32 tokens=1 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+attention heads=6 kv_heads=2 dim=32 tokens=7 mismatches=0 guard_mismatches=0 max_scaled_error=5.231317006e-8
+attention heads=12 kv_heads=2 dim=128 tokens=33 mismatches=0 guard_mismatches=0 max_scaled_error=9.632931099e-8
+attention heads=12 kv_heads=12 dim=128 tokens=65 mismatches=0 guard_mismatches=0 max_scaled_error=1.119863022e-7
+./build/check-attention --negative-gqa; test $? -eq 1
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+attention heads=6 kv_heads=2 dim=32 tokens=1 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+attention heads=6 kv_heads=2 dim=32 tokens=7 mismatches=96 guard_mismatches=0 max_scaled_error=6.177124933e-1
+attention heads=12 kv_heads=2 dim=128 tokens=33 mismatches=768 guard_mismatches=0 max_scaled_error=3.017034942e-1
+attention heads=12 kv_heads=12 dim=128 tokens=65 mismatches=1408 guard_mismatches=0 max_scaled_error=2.142871766e-1
