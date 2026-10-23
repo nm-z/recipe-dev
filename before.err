@@ -1,0 +1,4 @@
+
+thread 'main' (625730) panicked at recipe.rs:17047:113:
+total 42.437 GiB  available 1.889 GiB  model size 41.360 GiB  buffer size 1.077 GiB  n-gram table 26.822 GiB (28800138240 bytes) in RAM, outside allocation total; gathered rows included in buffer size
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
