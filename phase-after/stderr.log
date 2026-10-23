@@ -1,0 +1,5 @@
+split=[58, 58]
+
+thread 'main' (2018891) panicked at recipe.rs:20370:91:
+step 0 logit 12 is NaN
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
