@@ -1,0 +1,16 @@
+generated 152, logits 17
+prefix 16 incremental/full exact
+prefix 31 incremental/full exact
+prefix 32 incremental/full exact
+prefix 33 incremental/full exact
+prefix 64 incremental/full exact
+prefix 96 incremental/full exact
+prefix 128 incremental/full exact
+prefix 160 incremental/full exact
+
+thread 'main' (261565) panicked at public.rs:34:53:
+assertion `left == right` failed: covering dense element 0: 24.264795303344727 vs 0.4936908185482025
+  left: 4627523150375026688
+ right: 4602565163063705600
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+corrupted size vs. prev_size while consolidating

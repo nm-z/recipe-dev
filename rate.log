@@ -1,0 +1,13 @@
+warning: function `bits` is never used
+  --> public-fixture.rs:32:4
+   |
+32 | fn bits(a: &[f64], b: &[f64], label: &str) {
+   |    ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: 1 warning emitted
+
+prefill_tokens=8 prefill_rate=4476.764194840
+steps1_32_rate=1182.411335777 steps473_504_rate=940.265160064 late_over_early=0.795209866
+node=cpu weights=262048 values=2904180 contexts=247600 input=2048

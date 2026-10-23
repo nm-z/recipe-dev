@@ -1,0 +1,11 @@
+generated 152, logits 17
+prefix 16 incremental/full exact
+prefix 31 incremental/full exact
+prefix 32 incremental/full exact
+prefix 33 incremental/full exact
+prefix 64 incremental/full exact
+prefix 96 incremental/full exact
+prefix 128 incremental/full exact
+prefix 160 incremental/full exact
+covering dense exact
+covering dense 152 decode steps exact

@@ -1,0 +1,16 @@
+warning: function `bits` is never used
+  --> public-fixture.rs:36:4
+   |
+36 | fn bits(a: &[f64], b: &[f64], label: &str) {
+   |    ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: 1 warning emitted
+
+
+thread 'main' (374582) panicked at ties.rs:25:9:
+assertion `left == right` failed: keep 1 earliest blocks
+  left: 4607181869044203520
+ right: 4607182418800017408
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

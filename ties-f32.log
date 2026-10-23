@@ -1,0 +1,20 @@
+warning: function `model` is never used
+  --> public-fixture.rs:27:4
+   |
+27 | fn model(keep: Option<usize>) -> Model {
+   |    ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `bits` is never used
+  --> public-fixture.rs:36:4
+   |
+36 | fn bits(a: &[f64], b: &[f64], label: &str) {
+   |    ^^^^
+
+warning: 2 warnings emitted
+
+keep=1 earliest-tie result=1 exact
+keep=2 earliest-tie result=1.015625 exact
+keep=3 earliest-tie result=1.03125 exact
+keep=4 earliest-tie result=1.046875 exact

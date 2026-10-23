@@ -1,0 +1,5 @@
+[1m[33mwarning[0m: Cargo.toml: unused manifest key: encoding
+[1m[33mwarning[0m: Cargo.toml: unused manifest key: precision
+[1m[33mwarning[0m: `recipe` (manifest) generated 2 warnings
+[1m[92m   Compiling[0m recipe v0.1.0 (/home/nate/codex/asm-port/rc62-dev679-20261007)
+[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 13.32s

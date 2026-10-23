@@ -1,0 +1,35 @@
+error[E0599]: no method named `fp64` found for struct `Block` in the current scope
+     --> public.rs:29:49
+      |
+   29 |     if std::env::var("RC62_MIXED").is_ok() { a = a.fp64(); }
+      |                                                    ^^^^
+      |
+help: there is a method `fp` with a similar name, but with different arguments
+     --> recipe.rs:12176:4
+      |
+12176 |             pub fn fp(&self, bits: u8) -> $target {
+      |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+12404 | precision_methods!(Block => Block);
+      | ---------------------------------- in this macro invocation
+      = note: this error originates in the macro `precision_methods` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: no method named `fp32` found for struct `Block` in the current scope
+     --> public.rs:31:49
+      |
+   31 |     if std::env::var("RC62_MIXED").is_ok() { a = a.fp32(); }
+      |                                                    ^^^^
+      |
+help: there is a method `fp` with a similar name, but with different arguments
+     --> recipe.rs:12176:4
+      |
+12176 |             pub fn fp(&self, bits: u8) -> $target {
+      |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+12404 | precision_methods!(Block => Block);
+      | ---------------------------------- in this macro invocation
+      = note: this error originates in the macro `precision_methods` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: aborting due to 2 previous errors
+
+For more information about this error, try `rustc --explain E0599`.
