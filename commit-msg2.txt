@@ -1,0 +1,10 @@
+Use plain loads and stores in the MTP helpers (nm-z/recipe-dev#1091)
+
+The helpers now use ordinary IR loads and stores instead of inline asm for
+the cache-hinted global loads, the constant table, and the shared routing
+word. LLVM prints integer accesses as typed .b32/.b64 names, which the
+matcher treats as equal to the reference's .u32/.u64 names. The remaining
+float accesses still print as .b32 against the reference's .f32.
+
+Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01LfDcCAHL8kjQyrCYaRBN86

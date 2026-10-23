@@ -1,0 +1,59 @@
+   Compiling recipe v0.1.0 (/home/nate/work/fl-derive-mtp)
+warning: unused variable: `die`
+     --> /home/nate/work/fl-derive-mtp/recipe.rs:21565:49
+      |
+21565 | ...   require(plan.budgets.iter().enumerate().all(|(die, budget)| budget.free_bytes == 0 || budget.reserve_bytes >= 4 << 20), "ex...
+      |                                                     ^^^ help: if this is intentional, prefix it with an underscore: `_die`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `name` is never used
+     --> /home/nate/work/fl-derive-mtp/recipe.rs:13963:5
+      |
+13958 | impl ActivationStep {
+      | ------------------- method in this implementation
+...
+13963 |     fn name(self) -> &'static str {
+      |        ^^^^
+      |
+      = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `blocks` and `tensors` are never read
+     --> /home/nate/work/fl-derive-mtp/recipe.rs:17212:2
+      |
+17208 | pub struct Bound {
+      |            ----- fields in this struct
+...
+17212 |     blocks: usize,
+      |     ^^^^^^
+17213 |     tensors: usize,
+      |     ^^^^^^^
+
+warning: field `sequence` is never read
+     --> /home/nate/work/fl-derive-mtp/recipe.rs:21097:2
+      |
+21084 | struct ExpertExecution {
+      |        --------------- field in this struct
+...
+21097 |     sequence: usize,
+      |     ^^^^^^^^
+
+warning: function `contains_moe` is never used
+     --> /home/nate/work/fl-derive-mtp/recipe.rs:24223:4
+      |
+24223 | fn contains_moe(block: &Block) -> bool {
+      |    ^^^^^^^^^^^^
+
+warning: associated function `upload_weights` is never used
+     --> /home/nate/work/fl-derive-mtp/recipe.rs:28411:5
+      |
+28357 | impl Buffer {
+      | ----------- associated function in this implementation
+...
+28411 |     fn upload_weights(runtime: &'static Gpu, graph: &Graph, precision: Compute, inference: bool) -> Result<Self> {
+      |        ^^^^^^^^^^^^^^
+
+warning: `recipe` (lib) generated 6 warnings (run `cargo fix --lib -p recipe` to apply 1 suggestion)
+   Compiling mtp-dump v0.1.0 (/home/nate/claude/mtp-scratch/dump)
+    Finished `release` profile [optimized] target(s) in 1m 52s
+DUMP_EXIT 0

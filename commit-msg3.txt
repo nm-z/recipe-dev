@@ -1,0 +1,14 @@
+Derive the MTP routing helpers as LLVM IR (nm-z/recipe-dev#1091)
+
+MtpBatch::ir generates the routing, column, scatter, and combine helpers
+that mtp.ptx used to hold. MtpBatch::ptx compiles that IR with clang and llc
+for sm_52 and caches the PTX under the native directory by IR hash. Warp,
+nibble, position, and record-header constants are shared with the host
+packing in MtpBatch::from_selected and MtpExpertGroup::routing.
+
+The helpers use plain IR loads and stores. The helpers keep noinline, and
+their loops carry llvm.loop.unroll.disable so the body keeps one load per
+reference load.
+
+Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01LfDcCAHL8kjQyrCYaRBN86
