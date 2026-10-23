@@ -1,0 +1,4 @@
+ordinal=0 uuid=GPU-1783441e-9a1a-684e-82bb-14d24e6e0c8f pci=00000000:03:00.0 temp_c=44 used_mib=3 util=0 owner_count=0
+ordinal=1 uuid=GPU-ccb8b3a3-f45d-8962-215b-c2b140e4bb28 pci=00000000:04:00.0 temp_c=35 used_mib=3 util=0 owner_count=0
+ordinal=2 uuid=GPU-c767d250-4454-d181-d648-8706b5f2fb64 pci=00000000:07:00.0 temp_c=46 used_mib=3 util=0 owner_count=0
+ordinal=3 uuid=GPU-5f06269e-5fe2-ff52-1a0d-b0d0c0c763a6 pci=00000000:08:00.0 temp_c=35 used_mib=3 util=0 owner_count=0

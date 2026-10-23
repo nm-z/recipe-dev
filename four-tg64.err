@@ -1,0 +1,6 @@
+ggml_cuda_init: found 4 CUDA devices (Total VRAM: 31496 MiB):
+  Device 0: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+  Device 1: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+  Device 2: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 7618 MiB
+  Device 3: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 7618 MiB
+llama_bench: error: failed to load model '/mnt/models/unsloth/Qwen3.8-Flash-Next-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf'
