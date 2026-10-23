@@ -1,0 +1,20 @@
+0.00.274.887 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.275.508 W srv  llama_server: -----------------
+0.00.275.512 W srv  llama_server: CORS is set to allow all origins ('*') and no API key is set
+0.00.275.512 W srv  llama_server: this can be a security risk (cross-origin attacks)
+0.00.275.513 W srv  llama_server: more info: https://github.com/ggml-org/llama.cpp/pull/25655
+0.00.275.513 W srv  llama_server: -----------------
+0.00.276.872 I srv    load_model: loading model '/home/nate/models/command-r/c4ai-command-r-v01.i1-IQ2_XXS.gguf'
+0.05.797.382 W load: special_eos_id is not in special_eog_ids - the tokenizer config may be incorrect
+0.57.432.664 I cmn          init: llama threadpool init, n_threads = 6
+0.57.903.380 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 256, kv_unified = 'true'
+0.57.911.423 I srv  llama_server: model loaded
+0.57.911.430 I srv  llama_server: listening on http://127.0.0.1:18933
+0.59.838.726 I slot get_availabl: id  3 | task -1 | selected slot by LRU, t_last = -1
+0.59.838.785 I slot launch_slot_: id  3 | task 0 | processing task, is_child = 0
+1.06.175.083 I slot print_timing: id  3 | task 0 | prompt eval time =    6333.26 ms /    44 tokens (  143.94 ms per token,     6.95 tokens per second)
+1.06.175.088 I slot print_timing: id  3 | task 0 |        eval time =       0.00 ms /     1 tokens (    0.00 ms per token,     0.00 tokens per second)
+1.06.175.089 I slot print_timing: id  3 | task 0 |       total time =    6333.26 ms /    45 tokens
+1.06.175.092 I slot print_timing: id  3 | task 0 |    graphs reused =          1
+1.06.175.140 I slot      release: id  3 | task 0 | stop processing: n_tokens = 44, truncated = 0
+1.06.192.824 I srv    operator(): operator(): cleaning up before exit...

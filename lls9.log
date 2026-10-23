@@ -1,0 +1,16 @@
+0.00.179.293 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.182.996 W srv  llama_server: -----------------
+0.00.183.000 W srv  llama_server: CORS is set to allow all origins ('*') and no API key is set
+0.00.183.000 W srv  llama_server: this can be a security risk (cross-origin attacks)
+0.00.183.001 W srv  llama_server: more info: https://github.com/ggml-org/llama.cpp/pull/25655
+0.00.183.001 W srv  llama_server: -----------------
+0.00.184.718 I srv    load_model: loading model '/home/nate/models/qwen3vl/Qwen3-VL-30B-A3B-Instruct-UD-IQ2_XXS.gguf'
+0.00.252.418 E llama_model_load: error loading model: tensor 'blk.2.ffn_gate_exps.weight' data is not within the file bounds, model is corrupted or incomplete
+0.00.252.428 E llama_model_load_from_file_impl: failed to load model
+0.00.256.439 E common_fit_params: encountered an error while trying to fit params to free device memory: failed to load model
+0.00.307.423 E llama_model_load: error loading model: tensor 'blk.2.ffn_gate_exps.weight' data is not within the file bounds, model is corrupted or incomplete
+0.00.307.429 E llama_model_load_from_file_impl: failed to load model
+0.00.307.438 E cmn  common_init_: failed to load model '/home/nate/models/qwen3vl/Qwen3-VL-30B-A3B-Instruct-UD-IQ2_XXS.gguf'
+0.00.307.445 E srv    load_model: failed to load model, '/home/nate/models/qwen3vl/Qwen3-VL-30B-A3B-Instruct-UD-IQ2_XXS.gguf'
+0.00.307.447 I srv    operator(): operator(): cleaning up before exit...
+0.00.307.996 E srv  llama_server: exiting due to model loading error

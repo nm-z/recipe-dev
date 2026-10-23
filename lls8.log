@@ -1,0 +1,12 @@
+0.00.067.260 E ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+0.00.070.936 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.071.590 W srv  llama_server: -----------------
+0.00.071.593 W srv  llama_server: CORS is set to allow all origins ('*') and no API key is set
+0.00.071.594 W srv  llama_server: this can be a security risk (cross-origin attacks)
+0.00.071.594 W srv  llama_server: more info: https://github.com/ggml-org/llama.cpp/pull/25655
+0.00.071.594 W srv  llama_server: -----------------
+0.00.072.963 I srv    load_model: loading model '/mnt/models/qwen3vl/Qwen3-VL-30B-A3B-Instruct-UD-IQ2_XXS.gguf'
+1.04.046.954 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden

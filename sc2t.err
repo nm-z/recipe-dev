@@ -1,0 +1,5 @@
+split=[82, 82]
+
+thread 'main' (3938285) panicked at recipe.rs:20327:91:
+device nv2 Nvidia: Nvidia synchronization failed: 700
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

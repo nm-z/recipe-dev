@@ -1,0 +1,4 @@
+
+thread 'main' (277749) panicked at recipe.rs:16737:113:
+no tensor split fits every die: nv2 12.360 of 7.625 GiB, nv3 12.360 of 7.625 GiB, nv4 12.297 of 7.625 GiB, nv5 12.297 of 7.625 GiB
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

@@ -1,0 +1,20 @@
+0.00.151.716 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.164.414 W srv  llama_server: -----------------
+0.00.164.417 W srv  llama_server: CORS is set to allow all origins ('*') and no API key is set
+0.00.164.418 W srv  llama_server: this can be a security risk (cross-origin attacks)
+0.00.164.418 W srv  llama_server: more info: https://github.com/ggml-org/llama.cpp/pull/25655
+0.00.164.418 W srv  llama_server: -----------------
+0.00.169.528 I srv    load_model: loading model '/home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf'
+0.03.151.088 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.04.042.248 I cmn          init: llama threadpool init, n_threads = 6
+0.04.149.205 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 256, kv_unified = 'true'
+0.04.199.205 I srv  llama_server: model loaded
+0.04.199.216 I srv  llama_server: listening on http://127.0.0.1:18934
+0.05.249.271 I slot get_availabl: id  3 | task -1 | selected slot by LRU, t_last = -1
+0.05.249.310 I slot launch_slot_: id  3 | task 0 | processing task, is_child = 0
+0.10.859.070 I slot print_timing: id  3 | task 0 | prompt eval time =    5262.94 ms /    40 tokens (  131.57 ms per token,     7.60 tokens per second)
+0.10.859.075 I slot print_timing: id  3 | task 0 |        eval time =     346.76 ms /    24 tokens (   15.08 ms per token,    66.33 tokens per second)
+0.10.859.076 I slot print_timing: id  3 | task 0 |       total time =    5609.71 ms /    64 tokens
+0.10.859.080 I slot print_timing: id  3 | task 0 |    graphs reused =         23
+0.10.859.109 I slot      release: id  3 | task 0 | stop processing: n_tokens = 63, truncated = 0
+0.10.877.105 I srv    operator(): operator(): cleaning up before exit...

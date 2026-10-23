@@ -1,0 +1,4 @@
+
+thread 'main' (1578526) panicked at recipe.rs:9908:70:
+tokenizer model "plamo2" is unsupported
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

@@ -1,0 +1,27 @@
+0.00.072.899 E ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+0.00.076.114 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.079.718 W srv  llama_server: -----------------
+0.00.079.721 W srv  llama_server: CORS is set to allow all origins ('*') and no API key is set
+0.00.079.722 W srv  llama_server: this can be a security risk (cross-origin attacks)
+0.00.079.722 W srv  llama_server: more info: https://github.com/ggml-org/llama.cpp/pull/25655
+0.00.079.722 W srv  llama_server: -----------------
+0.00.081.576 I srv    load_model: loading model '/home/nate/models/plamo3/plamo-3-nict-8b-base-Q4_K_M.gguf'
+0.03.863.288 W load: control-looking token:  48202 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.03.877.782 W load: special_eos_id is not in special_eog_ids - the tokenizer config may be incorrect
+0.03.877.785 W load: special_eot_id is not in special_eog_ids - the tokenizer config may be incorrect
+0.25.134.952 I cmn          init: llama threadpool init, n_threads = 8
+0.26.572.804 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 256, kv_unified = 'true'
+0.26.595.967 I srv  llama_server: model loaded
+0.26.595.980 I srv  llama_server: listening on http://127.0.0.1:18931
+0.28.144.458 I slot get_availabl: id  3 | task -1 | selected slot by LRU, t_last = -1
+0.28.144.499 I slot launch_slot_: id  3 | task 0 | processing task, is_child = 0
+0.31.352.746 I slot print_timing: id  3 | task 0 | prompt processing, n_tokens =     25, progress = 0.86, t =   3.21 s / 7.79 tokens per second
+0.37.179.019 I slot print_timing: id  3 | task 0 | prompt eval time =    3727.52 ms /    29 tokens (  128.54 ms per token,     7.78 tokens per second)
+0.37.179.032 I slot print_timing: id  3 | task 0 |        eval time =    5306.34 ms /    24 tokens (  230.71 ms per token,     4.33 tokens per second)
+0.37.179.034 I slot print_timing: id  3 | task 0 |       total time =    9033.86 ms /    53 tokens
+0.37.179.040 I slot print_timing: id  3 | task 0 |    graphs reused =         23
+0.37.179.349 I slot      release: id  3 | task 0 | stop processing: n_tokens = 52, truncated = 0
+0.37.192.687 I srv    operator(): operator(): cleaning up before exit...

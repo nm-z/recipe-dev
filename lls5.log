@@ -1,0 +1,26 @@
+0.03.389.874 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.03.434.292 W srv  llama_server: -----------------
+0.03.434.423 W srv  llama_server: CORS is set to allow all origins ('*') and no API key is set
+0.03.434.425 W srv  llama_server: this can be a security risk (cross-origin attacks)
+0.03.434.426 W srv  llama_server: more info: https://github.com/ggml-org/llama.cpp/pull/25655
+0.03.434.428 W srv  llama_server: -----------------
+0.03.445.855 I srv    load_model: loading model '/home/nate/models/starcoder2/starcoder2-15b-Q4_K_M.gguf'
+0.49.463.719 W load: missing pre-tokenizer type, using: 'default'
+0.49.463.767 W load:                                             
+0.49.463.803 W load: ************************************        
+0.49.463.804 W load: GENERATION QUALITY WILL BE DEGRADED!        
+0.49.463.805 W load: CONSIDER REGENERATING THE MODEL             
+0.49.463.806 W load: ************************************        
+0.49.463.807 W load:                                             
+2.22.393.138 I cmn          init: llama threadpool init, n_threads = 6
+2.23.469.351 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 256, kv_unified = 'true'
+2.23.815.245 I srv  llama_server: model loaded
+2.23.815.373 I srv  llama_server: listening on http://127.0.0.1:18935
+2.25.017.507 I slot get_availabl: id  3 | task -1 | selected slot by LRU, t_last = -1
+2.25.018.108 I slot launch_slot_: id  3 | task 0 | processing task, is_child = 0
+2.57.213.951 I slot print_timing: id  3 | task 0 | prompt eval time =   29235.91 ms /    19 tokens ( 1538.73 ms per token,     0.65 tokens per second)
+2.57.214.124 I slot print_timing: id  3 | task 0 |        eval time =    2959.40 ms /    24 tokens (  128.67 ms per token,     7.77 tokens per second)
+2.57.214.164 I slot print_timing: id  3 | task 0 |       total time =   32195.31 ms /    43 tokens
+2.57.214.211 I slot print_timing: id  3 | task 0 |    graphs reused =         23
+2.57.214.769 I slot      release: id  3 | task 0 | stop processing: n_tokens = 42, truncated = 0
+2.57.644.991 I srv    operator(): operator(): cleaning up before exit...
