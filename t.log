@@ -1,0 +1,325 @@
+precision node 0 block 0 layer, node 0 Contraction, input 1x1, output 32x1, offset=0 count=64, source=-1 fp32 kv fp32
+precision node 1 block 0 layer, node 1 Elementwise, input 32x1, output 32x1, offset=64 count=0, source=0 fp32 kv fp32
+precision node 2 block 1 layer, node 2 Contraction, input 32x1, output 1x1, offset=64 count=33, source=1 fp32 kv fp32
+allocate 4194304 bytes on nv2 at 0xf04660000, 8446803968 free after
+precision node 0 block 0 layer, node 0 Contraction, input 8x1, output 8x1, offset=0 count=72, source=-1 fp32 kv fp32
+precision node 1 block 0 layer, node 1 Elementwise, input 8x1, output 8x1, offset=72 count=0, source=0 fp32 kv fp32
+precision node 2 block 1 layer, node 2 Contraction, input 8x1, output 1x1, offset=72 count=9, source=1 fp32 kv fp32
+native schedule block=64 waves=2 registers=64 shared=1024 contractions=[Some(NativeContractionTiles { forward: Tile { m: 64, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 64 }, previous: Tile { m: 64, n: 8, k: 8 }, gradient_shape: Tile { m: 8, n: 8, k: 64 }, parameters: 72 }), None, Some(NativeContractionTiles { forward: Tile { m: 64, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 64 }, previous: Tile { m: 64, n: 8, k: 1 }, gradient_shape: Tile { m: 8, n: 1, k: 64 }, parameters: 9 })] attention=[None, None, None]
+layout node 0 slot 0 bytes 2048 last 0 retained false source -1 second -2
+layout node 1 slot 2048 bytes 2048 last 0 retained false source 0 second -2
+layout node 2 slot 4096 bytes 256 last 0 retained false source 1 second -2
+native artifact key=recipe-native-73e45fbdbc348037 target=sm_52 arithmetic=fp32 loss=mse rows=64 cache=miss path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/artifact.cubin
+native source key=recipe-native-73e45fbdbc348037 path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.ll
+native compiler key=recipe-native-73e45fbdbc348037 role=NVIDIA LLVM IR compiler command="/usr/bin/clang" "-target" "nvptx64-nvidia-cuda" "-march=sm_52" "-Xclang" "-target-feature" "-Xclang" "+ptx71" "-O2" "-emit-llvm" "-c" "-x" "ir" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.ll" "-Xclang" "-mlink-builtin-bitcode" "-Xclang" "/opt/cuda/nvvm/libdevice/libdevice.10.bc" "-o" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.bc"
+native compiler key=recipe-native-73e45fbdbc348037 role=NVIDIA PTX code generator command="/usr/bin/llc" "-mtriple=nvptx64-nvidia-cuda" "-mcpu=sm_52" "-mattr=+ptx71" "-O2" "-o" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.cubin" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.bc"
+native compiler key=recipe-native-73e45fbdbc348037 role=NVIDIA PTX assembler command="/opt/cuda-11.4/bin/ptxas" "-arch=sm_52" "-O3" "-c" "-o" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.o.cubin" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.ptx"
+native compiler key=recipe-native-73e45fbdbc348037 role=NVIDIA linker command="/opt/cuda-11.4/bin/nvlink" "-arch=sm_52" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.o.cubin" "-o" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/.recipe-native-805174-0.cubin"
+native load key=recipe-native-73e45fbdbc348037 path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-73e45fbdbc348037/artifact.cubin entrypoints=recipe_model_forward,recipe_model_epoch
+route layer fp32 -> generic IR
+allocate 2048 bytes on nv2 at 0xf04b60000, 8444706816 free after
+allocate 344 bytes on nv2 at 0xf04b60800, 8444706816 free after
+allocate 4352 bytes on nv2 at 0xf04b60a00, 8444706816 free after
+allocate 152 bytes on nv2 at 0xf04b61c00, 8444706816 free after
+native tape device=nv2 mode=training rows=64 values=4352 contexts=152 weights=344 adjoints=4352
+allocate 4352 bytes on nv2 at 0xf04b61e00, 8444706816 free after
+allocate 2048 bytes on nv2 at 0xf04b63000, 8444706816 free after
+allocate 256 bytes on nv2 at 0xf04b63800, 8444706816 free after
+allocate 81 bytes on nv2 at 0xf04b63a00, 8444706816 free after
+allocate 324 bytes on nv2 at 0xf04b63c00, 8444706816 free after
+allocate 324 bytes on nv2 at 0xf04b63e00, 8444706816 free after
+allocate 352 bytes on nv2 at 0xf04b64000, 8444706816 free after
+allocate 24 bytes on nv2 at 0xf04b64200, 8444706816 free after
+epoch 1 Full launch
+epoch 1 Full submitted
+epoch 1 Full launch complete
+epoch 1 metric complete
+epoch 2 Optimizer launch
+epoch 2 Optimizer submitted
+epoch 2 Optimizer launch complete
+epoch 3 Optimizer launch
+epoch 3 Optimizer submitted
+epoch 3 Optimizer launch complete
+epoch 4 Full launch
+epoch 4 Full submitted
+epoch 4 Full launch complete
+epoch 4 metric complete
+epoch 5 Optimizer launch
+epoch 5 Optimizer submitted
+epoch 5 Optimizer launch complete
+epoch 6 Full launch
+epoch 6 Full submitted
+epoch 6 Full launch complete
+epoch 6 metric complete
+epoch 7 Optimizer launch
+epoch 7 Optimizer submitted
+epoch 7 Optimizer launch complete
+epoch 8 Full launch
+epoch 8 Full submitted
+epoch 8 Full launch complete
+epoch 8 metric complete
+epoch 9 Optimizer launch
+epoch 9 Optimizer submitted
+epoch 9 Optimizer launch complete
+epoch 10 Full launch
+epoch 10 Full submitted
+epoch 10 Full launch complete
+epoch 10 metric complete
+epoch 11 Optimizer launch
+epoch 11 Optimizer submitted
+epoch 11 Optimizer launch complete
+epoch 12 Full launch
+epoch 12 Full submitted
+epoch 12 Full launch complete
+epoch 12 metric complete
+epoch 13 Optimizer launch
+epoch 13 Optimizer submitted
+epoch 13 Optimizer launch complete
+epoch 14 Full launch
+epoch 14 Full submitted
+epoch 14 Full launch complete
+epoch 14 metric complete
+epoch 15 Optimizer launch
+epoch 15 Optimizer submitted
+epoch 15 Optimizer launch complete
+epoch 16 Full launch
+epoch 16 Full submitted
+epoch 16 Full launch complete
+epoch 16 metric complete
+epoch 17 Optimizer launch
+epoch 17 Optimizer submitted
+epoch 17 Optimizer launch complete
+epoch 18 Full launch
+epoch 18 Full submitted
+epoch 18 Full launch complete
+epoch 18 metric complete
+allocate 4194304 bytes on cpu at 0x5593c5828c38, 28433887232 free after
+precision node 0 block 0 layer, node 0 Contraction, input 8x1, output 8x1, offset=0 count=72, source=-1 fp32 kv fp32
+precision node 1 block 0 layer, node 1 Elementwise, input 8x1, output 8x1, offset=72 count=0, source=0 fp32 kv fp32
+precision node 2 block 1 layer, node 2 Contraction, input 8x1, output 1x1, offset=72 count=9, source=1 fp32 kv fp32
+native schedule block=1 waves=1 registers=64 shared=12288 contractions=[Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 768 }, previous: Tile { m: 8, n: 8, k: 8 }, gradient_shape: Tile { m: 8, n: 8, k: 768 }, parameters: 72 }), None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 8 }, gradient: Tile { m: 8, n: 8, k: 768 }, previous: Tile { m: 8, n: 8, k: 1 }, gradient_shape: Tile { m: 8, n: 1, k: 768 }, parameters: 9 })] attention=[None, None, None]
+layout node 0 slot 0 bytes 24576 last 0 retained false source -1 second -2
+layout node 1 slot 24576 bytes 24576 last 0 retained false source 0 second -2
+layout node 2 slot 49152 bytes 3072 last 0 retained false source 1 second -2
+native artifact key=recipe-native-2c2c85e2071b60cf target=target=x86_64-unknown-linux-gnu;compiler=/usr/bin/clang@clang version 22.1.8;cpu=haswell arithmetic=fp32 loss=mse rows=768 cache=miss path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-2c2c85e2071b60cf/artifact.so
+native source key=recipe-native-2c2c85e2071b60cf path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-2c2c85e2071b60cf/.recipe-native-805174-1.ll
+native compiler key=recipe-native-2c2c85e2071b60cf role=CPU LLVM IR compiler (/usr/bin/clang@clang version 22.1.8) command="/usr/bin/clang" "-target" "x86_64-unknown-linux-gnu" "-Xclang" "-target-cpu" "-Xclang" "haswell" "-Xclang" "-target-feature" "-Xclang" "+64bit" "-Xclang" "-target-feature" "-Xclang" "+aes" "-Xclang" "-target-feature" "-Xclang" "+avx" "-Xclang" "-target-feature" "-Xclang" "+avx2" "-Xclang" "-target-feature" "-Xclang" "+bmi" "-Xclang" "-target-feature" "-Xclang" "+bmi2" "-Xclang" "-target-feature" "-Xclang" "+cmov" "-Xclang" "-target-feature" "-Xclang" "+crc32" "-Xclang" "-target-feature" "-Xclang" "+cx16" "-Xclang" "-target-feature" "-Xclang" "+cx8" "-Xclang" "-target-feature" "-Xclang" "+f16c" "-Xclang" "-target-feature" "-Xclang" "+fma" "-Xclang" "-target-feature" "-Xclang" "+fsgsbase" "-Xclang" "-target-feature" "-Xclang" "+fxsr" "-Xclang" "-target-feature" "-Xclang" "+invpcid" "-Xclang" "-target-feature" "-Xclang" "+lzcnt" "-Xclang" "-target-feature" "-Xclang" "+mmx" "-Xclang" "-target-feature" "-Xclang" "+movbe" "-Xclang" "-target-feature" "-Xclang" "+pclmul" "-Xclang" "-target-feature" "-Xclang" "+popcnt" "-Xclang" "-target-feature" "-Xclang" "+rdrnd" "-Xclang" "-target-feature" "-Xclang" "+sahf" "-Xclang" "-target-feature" "-Xclang" "+sse" "-Xclang" "-target-feature" "-Xclang" "+sse2" "-Xclang" "-target-feature" "-Xclang" "+sse3" "-Xclang" "-target-feature" "-Xclang" "+sse4.1" "-Xclang" "-target-feature" "-Xclang" "+sse4.2" "-Xclang" "-target-feature" "-Xclang" "+ssse3" "-Xclang" "-target-feature" "-Xclang" "+xsave" "-Xclang" "-target-feature" "-Xclang" "+xsaveopt" "-Xclang" "-target-feature" "-Xclang" "-adx" "-Xclang" "-target-feature" "-Xclang" "-amx-avx512" "-Xclang" "-target-feature" "-Xclang" "-amx-bf16" "-Xclang" "-target-feature" "-Xclang" "-amx-complex" "-Xclang" "-target-feature" "-Xclang" "-amx-fp16" "-Xclang" "-target-feature" "-Xclang" "-amx-fp8" "-Xclang" "-target-feature" "-Xclang" "-amx-int8" "-Xclang" "-target-feature" "-Xclang" "-amx-movrs" "-Xclang" "-target-feature" "-Xclang" "-amx-tf32" "-Xclang" "-target-feature" "-Xclang" "-amx-tile" "-Xclang" "-target-feature" "-Xclang" "-avx10.1" "-Xclang" "-target-feature" "-Xclang" "-avx10.2" "-Xclang" "-target-feature" "-Xclang" "-avx512bf16" "-Xclang" "-target-feature" "-Xclang" "-avx512bitalg" "-Xclang" "-target-feature" "-Xclang" "-avx512bw" "-Xclang" "-target-feature" "-Xclang" "-avx512cd" "-Xclang" "-target-feature" "-Xclang" "-avx512dq" "-Xclang" "-target-feature" "-Xclang" "-avx512f" "-Xclang" "-target-feature" "-Xclang" "-avx512fp16" "-Xclang" "-target-feature" "-Xclang" "-avx512ifma" "-Xclang" "-target-feature" "-Xclang" "-avx512vbmi" "-Xclang" "-target-feature" "-Xclang" "-avx512vbmi2" "-Xclang" "-target-feature" "-Xclang" "-avx512vl" "-Xclang" "-target-feature" "-Xclang" "-avx512vnni" "-Xclang" "-target-feature" "-Xclang" "-avx512vp2intersect" "-Xclang" "-target-feature" "-Xclang" "-avx512vpopcntdq" "-Xclang" "-target-feature" "-Xclang" "-avxifma" "-Xclang" "-target-feature" "-Xclang" "-avxneconvert" "-Xclang" "-target-feature" "-Xclang" "-avxvnni" "-Xclang" "-target-feature" "-Xclang" "-avxvnniint16" "-Xclang" "-target-feature" "-Xclang" "-avxvnniint8" "-Xclang" "-target-feature" "-Xclang" "-ccmp" "-Xclang" "-target-feature" "-Xclang" "-cf" "-Xclang" "-target-feature" "-Xclang" "-cldemote" "-Xclang" "-target-feature" "-Xclang" "-clflushopt" "-Xclang" "-target-feature" "-Xclang" "-clwb" "-Xclang" "-target-feature" "-Xclang" "-clzero" "-Xclang" "-target-feature" "-Xclang" "-cmpccxadd" "-Xclang" "-target-feature" "-Xclang" "-egpr" "-Xclang" "-target-feature" "-Xclang" "-enqcmd" "-Xclang" "-target-feature" "-Xclang" "-fma4" "-Xclang" "-target-feature" "-Xclang" "-gfni" "-Xclang" "-target-feature" "-Xclang" "-hreset" "-Xclang" "-target-feature" "-Xclang" "-kl" "-Xclang" "-target-feature" "-Xclang" "-lwp" "-Xclang" "-target-feature" "-Xclang" "-movdir64b" "-Xclang" "-target-feature" "-Xclang" "-movdiri" "-Xclang" "-target-feature" "-Xclang" "-movrs" "-Xclang" "-target-feature" "-Xclang" "-mwaitx" "-Xclang" "-target-feature" "-Xclang" "-ndd" "-Xclang" "-target-feature" "-Xclang" "-nf" "-Xclang" "-target-feature" "-Xclang" "-pconfig" "-Xclang" "-target-feature" "-Xclang" "-pku" "-Xclang" "-target-feature" "-Xclang" "-ppx" "-Xclang" "-target-feature" "-Xclang" "-prefetchi" "-Xclang" "-target-feature" "-Xclang" "-prfchw" "-Xclang" "-target-feature" "-Xclang" "-ptwrite" "-Xclang" "-target-feature" "-Xclang" "-push2pop2" "-Xclang" "-target-feature" "-Xclang" "-raoint" "-Xclang" "-target-feature" "-Xclang" "-rdpid" "-Xclang" "-target-feature" "-Xclang" "-rdpru" "-Xclang" "-target-feature" "-Xclang" "-rdseed" "-Xclang" "-target-feature" "-Xclang" "-rtm" "-Xclang" "-target-feature" "-Xclang" "-serialize" "-Xclang" "-target-feature" "-Xclang" "-sgx" "-Xclang" "-target-feature" "-Xclang" "-sha" "-Xclang" "-target-feature" "-Xclang" "-sha512" "-Xclang" "-target-feature" "-Xclang" "-shstk" "-Xclang" "-target-feature" "-Xclang" "-sm3" "-Xclang" "-target-feature" "-Xclang" "-sm4" "-Xclang" "-target-feature" "-Xclang" "-sse4a" "-Xclang" "-target-feature" "-Xclang" "-tbm" "-Xclang" "-target-feature" "-Xclang" "-tsxldtrk" "-Xclang" "-target-feature" "-Xclang" "-uintr" "-Xclang" "-target-feature" "-Xclang" "-usermsr" "-Xclang" "-target-feature" "-Xclang" "-vaes" "-Xclang" "-target-feature" "-Xclang" "-vpclmulqdq" "-Xclang" "-target-feature" "-Xclang" "-waitpkg" "-Xclang" "-target-feature" "-Xclang" "-wbnoinvd" "-Xclang" "-target-feature" "-Xclang" "-widekl" "-Xclang" "-target-feature" "-Xclang" "-xop" "-Xclang" "-target-feature" "-Xclang" "-xsavec" "-Xclang" "-target-feature" "-Xclang" "-xsaves" "-Xclang" "-target-feature" "-Xclang" "-zu" "-x" "ir" "-O2" "-fPIC" "-B/usr/bin" "-fuse-ld=ld" "-shared" "-o" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-2c2c85e2071b60cf/.recipe-native-805174-1.so" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-2c2c85e2071b60cf/.recipe-native-805174-1.ll"
+native load key=recipe-native-2c2c85e2071b60cf path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-2c2c85e2071b60cf/artifact.so entrypoints=recipe_model_forward,recipe_model_epoch
+route layer fp32 -> generic IR
+allocate 24576 bytes on cpu at 0x5593c52f81b8, 28397215744 free after
+allocate 344 bytes on cpu at 0x5593c52c0fc8, 28397215744 free after
+allocate 52224 bytes on cpu at 0x5593c5301c48, 28397215744 free after
+allocate 152 bytes on cpu at 0x5593c52c0798, 28397215744 free after
+native tape device=cpu mode=training rows=768 values=52224 contexts=152 weights=344 adjoints=52224
+allocate 52224 bytes on cpu at 0x5593c530e858, 28397215744 free after
+allocate 24576 bytes on cpu at 0x5593c52d9498, 28397215744 free after
+allocate 3072 bytes on cpu at 0x5593c52df4a8, 28397215744 free after
+allocate 81 bytes on cpu at 0x5593c52a6fa8, 28397215744 free after
+allocate 324 bytes on cpu at 0x5593c5264728, 28397215744 free after
+allocate 324 bytes on cpu at 0x5593c5425d08, 28397215744 free after
+allocate 3808 bytes on cpu at 0x5593c52b0c58, 28397215744 free after
+allocate 24 bytes on cpu at 0x5593c52b2d38, 28397215744 free after
+epoch 1 Full launch
+epoch 1 Full submitted
+epoch 1 Full launch complete
+epoch 1 metric complete
+epoch 2 Optimizer launch
+epoch 2 Optimizer submitted
+epoch 2 Optimizer launch complete
+epoch 3 Optimizer launch
+epoch 3 Optimizer submitted
+epoch 3 Optimizer launch complete
+epoch 4 Full launch
+epoch 4 Full submitted
+epoch 4 Full launch complete
+epoch 4 metric complete
+epoch 5 Optimizer launch
+epoch 5 Optimizer submitted
+epoch 5 Optimizer launch complete
+epoch 6 Full launch
+epoch 6 Full submitted
+epoch 6 Full launch complete
+epoch 6 metric complete
+epoch 7 Optimizer launch
+epoch 7 Optimizer submitted
+epoch 7 Optimizer launch complete
+epoch 8 Full launch
+epoch 8 Full submitted
+epoch 8 Full launch complete
+epoch 8 metric complete
+epoch 9 Optimizer launch
+epoch 9 Optimizer submitted
+epoch 9 Optimizer launch complete
+epoch 10 Full launch
+epoch 10 Full submitted
+epoch 10 Full launch complete
+epoch 10 metric complete
+epoch 11 Optimizer launch
+epoch 11 Optimizer submitted
+epoch 11 Optimizer launch complete
+epoch 12 Full launch
+epoch 12 Full submitted
+epoch 12 Full launch complete
+epoch 12 metric complete
+epoch 13 Optimizer launch
+epoch 13 Optimizer submitted
+epoch 13 Optimizer launch complete
+epoch 14 Full launch
+epoch 14 Full submitted
+epoch 14 Full launch complete
+epoch 14 metric complete
+epoch 15 Optimizer launch
+epoch 15 Optimizer submitted
+epoch 15 Optimizer launch complete
+epoch 16 Full launch
+epoch 16 Full submitted
+epoch 16 Full launch complete
+epoch 16 metric complete
+epoch 17 Optimizer launch
+epoch 17 Optimizer submitted
+epoch 17 Optimizer launch complete
+epoch 18 Full launch
+epoch 18 Full submitted
+epoch 18 Full launch complete
+epoch 18 metric complete
+native schedule block=1 waves=1 registers=64 shared=65536 contractions=[Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 1 }, gradient: Tile { m: 8, n: 8, k: 4096 }, previous: Tile { m: 8, n: 8, k: 32 }, gradient_shape: Tile { m: 1, n: 32, k: 12800 }, parameters: 64 }), None, Some(NativeContractionTiles { forward: Tile { m: 8, n: 8, k: 32 }, gradient: Tile { m: 8, n: 8, k: 4096 }, previous: Tile { m: 8, n: 8, k: 1 }, gradient_shape: Tile { m: 32, n: 1, k: 12800 }, parameters: 33 })] attention=[None, None, None]
+layout node 0 slot 0 bytes 1638400 last 0 retained false source -1 second -2
+layout node 1 slot 1638400 bytes 1638400 last 0 retained false source 0 second -2
+layout node 2 slot 3276800 bytes 51200 last 0 retained false source 1 second -2
+native artifact key=recipe-native-932851de15705c7d target=target=x86_64-unknown-linux-gnu;compiler=/usr/bin/clang@clang version 22.1.8;cpu=haswell arithmetic=fp32 loss=mae rows=12800 cache=miss path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-932851de15705c7d/artifact.so
+native source key=recipe-native-932851de15705c7d path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-932851de15705c7d/.recipe-native-805174-2.ll
+native compiler key=recipe-native-932851de15705c7d role=CPU LLVM IR compiler (/usr/bin/clang@clang version 22.1.8) command="/usr/bin/clang" "-target" "x86_64-unknown-linux-gnu" "-Xclang" "-target-cpu" "-Xclang" "haswell" "-Xclang" "-target-feature" "-Xclang" "+64bit" "-Xclang" "-target-feature" "-Xclang" "+aes" "-Xclang" "-target-feature" "-Xclang" "+avx" "-Xclang" "-target-feature" "-Xclang" "+avx2" "-Xclang" "-target-feature" "-Xclang" "+bmi" "-Xclang" "-target-feature" "-Xclang" "+bmi2" "-Xclang" "-target-feature" "-Xclang" "+cmov" "-Xclang" "-target-feature" "-Xclang" "+crc32" "-Xclang" "-target-feature" "-Xclang" "+cx16" "-Xclang" "-target-feature" "-Xclang" "+cx8" "-Xclang" "-target-feature" "-Xclang" "+f16c" "-Xclang" "-target-feature" "-Xclang" "+fma" "-Xclang" "-target-feature" "-Xclang" "+fsgsbase" "-Xclang" "-target-feature" "-Xclang" "+fxsr" "-Xclang" "-target-feature" "-Xclang" "+invpcid" "-Xclang" "-target-feature" "-Xclang" "+lzcnt" "-Xclang" "-target-feature" "-Xclang" "+mmx" "-Xclang" "-target-feature" "-Xclang" "+movbe" "-Xclang" "-target-feature" "-Xclang" "+pclmul" "-Xclang" "-target-feature" "-Xclang" "+popcnt" "-Xclang" "-target-feature" "-Xclang" "+rdrnd" "-Xclang" "-target-feature" "-Xclang" "+sahf" "-Xclang" "-target-feature" "-Xclang" "+sse" "-Xclang" "-target-feature" "-Xclang" "+sse2" "-Xclang" "-target-feature" "-Xclang" "+sse3" "-Xclang" "-target-feature" "-Xclang" "+sse4.1" "-Xclang" "-target-feature" "-Xclang" "+sse4.2" "-Xclang" "-target-feature" "-Xclang" "+ssse3" "-Xclang" "-target-feature" "-Xclang" "+xsave" "-Xclang" "-target-feature" "-Xclang" "+xsaveopt" "-Xclang" "-target-feature" "-Xclang" "-adx" "-Xclang" "-target-feature" "-Xclang" "-amx-avx512" "-Xclang" "-target-feature" "-Xclang" "-amx-bf16" "-Xclang" "-target-feature" "-Xclang" "-amx-complex" "-Xclang" "-target-feature" "-Xclang" "-amx-fp16" "-Xclang" "-target-feature" "-Xclang" "-amx-fp8" "-Xclang" "-target-feature" "-Xclang" "-amx-int8" "-Xclang" "-target-feature" "-Xclang" "-amx-movrs" "-Xclang" "-target-feature" "-Xclang" "-amx-tf32" "-Xclang" "-target-feature" "-Xclang" "-amx-tile" "-Xclang" "-target-feature" "-Xclang" "-avx10.1" "-Xclang" "-target-feature" "-Xclang" "-avx10.2" "-Xclang" "-target-feature" "-Xclang" "-avx512bf16" "-Xclang" "-target-feature" "-Xclang" "-avx512bitalg" "-Xclang" "-target-feature" "-Xclang" "-avx512bw" "-Xclang" "-target-feature" "-Xclang" "-avx512cd" "-Xclang" "-target-feature" "-Xclang" "-avx512dq" "-Xclang" "-target-feature" "-Xclang" "-avx512f" "-Xclang" "-target-feature" "-Xclang" "-avx512fp16" "-Xclang" "-target-feature" "-Xclang" "-avx512ifma" "-Xclang" "-target-feature" "-Xclang" "-avx512vbmi" "-Xclang" "-target-feature" "-Xclang" "-avx512vbmi2" "-Xclang" "-target-feature" "-Xclang" "-avx512vl" "-Xclang" "-target-feature" "-Xclang" "-avx512vnni" "-Xclang" "-target-feature" "-Xclang" "-avx512vp2intersect" "-Xclang" "-target-feature" "-Xclang" "-avx512vpopcntdq" "-Xclang" "-target-feature" "-Xclang" "-avxifma" "-Xclang" "-target-feature" "-Xclang" "-avxneconvert" "-Xclang" "-target-feature" "-Xclang" "-avxvnni" "-Xclang" "-target-feature" "-Xclang" "-avxvnniint16" "-Xclang" "-target-feature" "-Xclang" "-avxvnniint8" "-Xclang" "-target-feature" "-Xclang" "-ccmp" "-Xclang" "-target-feature" "-Xclang" "-cf" "-Xclang" "-target-feature" "-Xclang" "-cldemote" "-Xclang" "-target-feature" "-Xclang" "-clflushopt" "-Xclang" "-target-feature" "-Xclang" "-clwb" "-Xclang" "-target-feature" "-Xclang" "-clzero" "-Xclang" "-target-feature" "-Xclang" "-cmpccxadd" "-Xclang" "-target-feature" "-Xclang" "-egpr" "-Xclang" "-target-feature" "-Xclang" "-enqcmd" "-Xclang" "-target-feature" "-Xclang" "-fma4" "-Xclang" "-target-feature" "-Xclang" "-gfni" "-Xclang" "-target-feature" "-Xclang" "-hreset" "-Xclang" "-target-feature" "-Xclang" "-kl" "-Xclang" "-target-feature" "-Xclang" "-lwp" "-Xclang" "-target-feature" "-Xclang" "-movdir64b" "-Xclang" "-target-feature" "-Xclang" "-movdiri" "-Xclang" "-target-feature" "-Xclang" "-movrs" "-Xclang" "-target-feature" "-Xclang" "-mwaitx" "-Xclang" "-target-feature" "-Xclang" "-ndd" "-Xclang" "-target-feature" "-Xclang" "-nf" "-Xclang" "-target-feature" "-Xclang" "-pconfig" "-Xclang" "-target-feature" "-Xclang" "-pku" "-Xclang" "-target-feature" "-Xclang" "-ppx" "-Xclang" "-target-feature" "-Xclang" "-prefetchi" "-Xclang" "-target-feature" "-Xclang" "-prfchw" "-Xclang" "-target-feature" "-Xclang" "-ptwrite" "-Xclang" "-target-feature" "-Xclang" "-push2pop2" "-Xclang" "-target-feature" "-Xclang" "-raoint" "-Xclang" "-target-feature" "-Xclang" "-rdpid" "-Xclang" "-target-feature" "-Xclang" "-rdpru" "-Xclang" "-target-feature" "-Xclang" "-rdseed" "-Xclang" "-target-feature" "-Xclang" "-rtm" "-Xclang" "-target-feature" "-Xclang" "-serialize" "-Xclang" "-target-feature" "-Xclang" "-sgx" "-Xclang" "-target-feature" "-Xclang" "-sha" "-Xclang" "-target-feature" "-Xclang" "-sha512" "-Xclang" "-target-feature" "-Xclang" "-shstk" "-Xclang" "-target-feature" "-Xclang" "-sm3" "-Xclang" "-target-feature" "-Xclang" "-sm4" "-Xclang" "-target-feature" "-Xclang" "-sse4a" "-Xclang" "-target-feature" "-Xclang" "-tbm" "-Xclang" "-target-feature" "-Xclang" "-tsxldtrk" "-Xclang" "-target-feature" "-Xclang" "-uintr" "-Xclang" "-target-feature" "-Xclang" "-usermsr" "-Xclang" "-target-feature" "-Xclang" "-vaes" "-Xclang" "-target-feature" "-Xclang" "-vpclmulqdq" "-Xclang" "-target-feature" "-Xclang" "-waitpkg" "-Xclang" "-target-feature" "-Xclang" "-wbnoinvd" "-Xclang" "-target-feature" "-Xclang" "-widekl" "-Xclang" "-target-feature" "-Xclang" "-xop" "-Xclang" "-target-feature" "-Xclang" "-xsavec" "-Xclang" "-target-feature" "-Xclang" "-xsaves" "-Xclang" "-target-feature" "-Xclang" "-zu" "-x" "ir" "-O2" "-fPIC" "-B/usr/bin" "-fuse-ld=ld" "-shared" "-o" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-932851de15705c7d/.recipe-native-805174-2.so" "/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-932851de15705c7d/.recipe-native-805174-2.ll"
+native load key=recipe-native-932851de15705c7d path=/home/nate/codex/flashnext/pr968/h-p968/.cache/recipe/native/recipe-native-932851de15705c7d/artifact.so entrypoints=recipe_model_forward,recipe_model_epoch
+route layer fp32 -> generic IR
+allocate 51200 bytes on cpu at 0x5593c535b4b8, 28403265536 free after
+allocate 408 bytes on cpu at 0x5593c5268a28, 28403265536 free after
+allocate 3328000 bytes on cpu at 0x5593c5428c28, 28403265536 free after
+allocate 152 bytes on cpu at 0x5593c5428528, 28403265536 free after
+native tape device=cpu mode=training rows=12800 values=3328000 contexts=152 weights=408 adjoints=3328000
+allocate 3328000 bytes on cpu at 0x5593c5755438, 28415225856 free after
+allocate 51200 bytes on cpu at 0x5593c52ec1a8, 28415225856 free after
+allocate 51200 bytes on cpu at 0x5593c5377cd8, 28415225856 free after
+allocate 97 bytes on cpu at 0x5593c52a7498, 28415225856 free after
+allocate 388 bytes on cpu at 0x5593c52b61c8, 28415225856 free after
+allocate 388 bytes on cpu at 0x5593c52ab018, 28415225856 free after
+allocate 8608 bytes on cpu at 0x5593c52bb388, 28415225856 free after
+allocate 24 bytes on cpu at 0x5593c52a4c88, 28415225856 free after
+clocks window 0..1 ns n0:1066284 n1:4029198
+schedule budget device=archy:cpu launches=20
+epoch 0 Metrics launch
+epoch 0 Metrics submitted
+epoch 0 Metrics launch complete
+epoch 0 metric complete
+values node 0 block 0 layer, node 0 Contraction, input 1x1, output 32x1, offset=0 count=64, source=-1 32x1 first [0.20312368869781494, -0.21413934230804443, -0.07473093271255493] last [-0.015837309882044792, -0.16192199289798737, -0.2140776813030243] sum -1.1095851520076394
+values node 1 block 0 layer, node 1 Elementwise, input 32x1, output 32x1, offset=64 count=0, source=0 32x1 first [0.117919921875, -0.08892822265625, -0.035125732421875] last [-0.00782012939453125, -0.07049560546875, -0.08892822265625] sum -0.32587432861328125
+values node 2 block 1 layer, node 2 Contraction, input 32x1, output 1x1, offset=64 count=33, source=1 1x1 first [26750.64453125] last [26750.64453125] sum 26750.64453125
+epoch 1 Full launch
+epoch 1 Full submitted
+epoch 1 Full launch complete
+epoch 1 metric complete
+epoch 1 metric complete
+epoch 2 Full launch
+epoch 2 Full submitted
+epoch 2 Full launch complete
+epoch 2 metric complete
+epoch 2 metric complete
+epoch 3 Full launch
+epoch 3 Full submitted
+epoch 3 Full launch complete
+epoch 3 metric complete
+epoch 3 metric complete
+epoch 4 Full launch
+epoch 4 Full submitted
+epoch 4 Full launch complete
+epoch 4 metric complete
+epoch 4 metric complete
+epoch 5 Full launch
+epoch 5 Full submitted
+epoch 5 Full launch complete
+epoch 5 metric complete
+epoch 5 metric complete
+epoch 6 Full launch
+epoch 6 Full submitted
+epoch 6 Full launch complete
+epoch 6 metric complete
+epoch 6 metric complete
+epoch 7 Full launch
+epoch 7 Full submitted
+epoch 7 Full launch complete
+epoch 7 metric complete
+epoch 7 metric complete
+epoch 8 Full launch
+epoch 8 Full submitted
+epoch 8 Full launch complete
+epoch 8 metric complete
+epoch 8 metric complete
+epoch 9 Full launch
+epoch 9 Full submitted
+epoch 9 Full launch complete
+epoch 9 metric complete
+epoch 9 metric complete
+epoch 10 Full launch
+epoch 10 Full submitted
+epoch 10 Full launch complete
+epoch 10 metric complete
+epoch 10 metric complete
+epoch 11 Full launch
+epoch 11 Full submitted
+epoch 11 Full launch complete
+epoch 11 metric complete
+epoch 11 metric complete
+epoch 12 Full launch
+epoch 12 Full submitted
+epoch 12 Full launch complete
+epoch 12 metric complete
+epoch 12 metric complete
+epoch 13 Full launch
+epoch 13 Full submitted
+epoch 13 Full launch complete
+epoch 13 metric complete
+epoch 13 metric complete
+epoch 14 Full launch
+epoch 14 Full submitted
+epoch 14 Full launch complete
+epoch 14 metric complete
+epoch 14 metric complete
+epoch 15 Full launch
+epoch 15 Full submitted
+epoch 15 Full launch complete
+epoch 15 metric complete
+epoch 15 metric complete
+epoch 16 Full launch
+epoch 16 Full submitted
+epoch 16 Full launch complete
+epoch 16 metric complete
+epoch 16 metric complete
+epoch 17 Full launch
+epoch 17 Full submitted
+epoch 17 Full launch complete
+epoch 17 metric complete
+epoch 17 metric complete
+epoch 18 Full launch
+epoch 18 Full submitted
+epoch 18 Full launch complete
+epoch 18 metric complete
+epoch 18 metric complete
+epoch 19 Full launch
+epoch 19 Full submitted
+epoch 19 Full launch complete
+epoch 19 metric complete
+epoch 19 metric complete
+epoch 20 Full launch
+epoch 20 Full submitted
+epoch 20 Full launch complete
+epoch 20 metric complete
+epoch 20 metric complete
+epoch 20 Metrics launch
+epoch 20 Metrics submitted
+epoch 20 Metrics launch complete
+epoch 20 metric complete
+allocate 51200 bytes on cpu at 0x5593c5accc78, 28415184896 free after
+allocate 51200 bytes on cpu at 0x5593c5b3ece8, 28415184896 free after
+epoch 20 Metrics launch
+epoch 20 Metrics submitted
+epoch 20 Metrics launch complete
+epoch 20 metric complete
