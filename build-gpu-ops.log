@@ -1,0 +1,13 @@
+as --64 -I . -o build/tool-check_flash_gpu_ops.o tools/check_flash_gpu_ops.s
+as --64 -I . -o build/flash_ptx.o src/flash_ptx.s
+as --64 -I . -o build/ptx.o src/ptx.s
+as --64 -I . -o build/cuda.o src/cuda.s
+as --64 -I . -o build/cuda_runtime.o src/cuda_runtime.s
+as --64 -I . -o build/test-cuda_identity.o tests/cuda_identity.s
+as --64 -I . -o build/test-test_support.o tests/test_support.s
+ld -o build/check-flash-gpu-ops /usr/lib/crt1.o /usr/lib/crti.o build/tool-check_flash_gpu_ops.o build/flash_ptx.o build/ptx.o build/cuda.o build/cuda_runtime.o build/test-cuda_identity.o build/test-test_support.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+locks=nv0,nv4,nv1 expected_uuid=GPU-7ed9f65b-0233-0113-dfc1-05f4039decb4 fixture_limit=32MiB full_model=0
+visible_ordinal=0 device_name=Tesla M60 uuid=7ed9f65b02330113dfc105f4039decb4 driver_api=11040
+FAIL Flash operator stage=3 status=218
+PTX compiler: ptxas application ptx input, line 857; fatal   : Parsing error near '-': syntax error
+ptxas fatal   : Ptx assembly aborted due to errors

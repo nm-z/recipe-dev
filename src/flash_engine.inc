@@ -1,0 +1,34 @@
+.ifndef FLASH_ENGINE_INCLUDED
+.set FLASH_ENGINE_INCLUDED,1
+.equ E_MODEL,0
+.equ E_RANKS,8
+.equ E_NR,16
+.equ E_INPUT_BYTES,24
+.equ E_OUTPUT_BYTES,32
+.equ E_HOST,40
+.equ E_HOST_BYTES,48
+.equ E_GDN,56
+.equ E_GDN_FAILED,64
+.equ E_PERSIST,72
+.equ E_SIZE,80
+# Persistent handles use a tag outside the legacy snapshot's rank count1..48.
+.equ E_CHECKPOINT_MAGIC,0x323654504b435046
+.equ E_CHECKPOINT_TAG,8
+.equ R_DEVICE,0
+.equ R_MODULE,8
+.equ R_INPUT,16
+.equ R_OUTPUT,24
+.equ R_EXPERTS,32
+.equ R_MV,40
+.equ R_VALUES,48
+.equ R_GDN,56
+.equ R_BYTES,64
+.equ R_SIZE,72
+.equ G_CONV,0
+.equ G_STATE,8
+.equ G_PARAMS,16
+.equ G_FIRST,24
+.equ G_HEADS,32
+.equ G_READY,40
+.equ G_SIZE,48
+.endif

@@ -1,0 +1,599 @@
+version 3 tensors 595 kv 3
+KV split.no = 1
+KV split.tensors.count = 1224
+KV split.count = 3
+T output.weight [2560, 248320] type=12 off=0
+T output_hc_down.weight [10240, 320] type=8 off=357580800
+T output_hc_norm.weight [10240] type=0 off=361062400
+T output_hc_up.weight [320, 10240] type=8 off=361103360
+T per_layer_token_embd.weight [160, 320001536] type=20 off=364584960
+T token_embd.weight [2560, 248320] type=12 off=29164723200
+T blk.0.attn_gate.weight [2560, 6144] type=13 off=29522304000
+T blk.0.attn_qkv.weight [2560, 10240] type=13 off=29533117440
+T blk.0.ffn_down_exps.weight [640, 2560, 512] type=20 off=29551139840
+T blk.0.ffn_down_shexp.weight [640, 2560] type=8 off=30022999040
+T blk.0.ffn_gate_exps.weight [2560, 640, 512] type=19 off=30024739840
+T blk.0.ffn_gate_inp.weight [2560, 512] type=0 off=30188579840
+T blk.0.ffn_gate_inp_shexp.weight [2560] type=0 off=30193822720
+T blk.0.ffn_gate_shexp.weight [2560, 640] type=13 off=30193832960
+T blk.0.ffn_up_exps.weight [2560, 640, 512] type=19 off=30194959360
+T blk.0.ffn_up_shexp.weight [2560, 640] type=13 off=30358799360
+T blk.0.hc_attn_down.weight [10240, 320] type=8 off=30359925760
+T blk.0.hc_attn_inject.weight [10240, 4] type=0 off=30363407360
+T blk.0.hc_attn_norm.weight [10240] type=0 off=30363571200
+T blk.0.hc_attn_up.weight [320, 10240] type=8 off=30363612160
+T blk.0.hc_ffn_down.weight [10240, 320] type=8 off=30367093760
+T blk.0.hc_ffn_inject.weight [10240, 4] type=0 off=30370575360
+T blk.0.hc_ffn_norm.weight [10240] type=0 off=30370739200
+T blk.0.hc_ffn_up.weight [320, 10240] type=8 off=30370780160
+T blk.0.ssm_a [48] type=0 off=30374261760
+T blk.0.ssm_alpha.weight [2560, 48] type=0 off=30374261952
+T blk.0.ssm_beta.weight [2560, 48] type=0 off=30374753472
+T blk.0.ssm_conv1d.weight [4, 10240] type=0 off=30375244992
+T blk.0.ssm_dt.bias [48] type=0 off=30375408832
+T blk.0.ssm_norm.weight [128] type=0 off=30375409024
+T blk.0.ssm_out.weight [6144, 2560] type=14 off=30375409536
+T blk.1.attn_gate.weight [2560, 6144] type=13 off=30388311936
+T blk.1.attn_qkv.weight [2560, 10240] type=13 off=30399125376
+T blk.1.ffn_down_exps.weight [640, 2560, 512] type=20 off=30417147776
+T blk.1.ffn_down_shexp.weight [640, 2560] type=8 off=30889006976
+T blk.1.ffn_gate_exps.weight [2560, 640, 512] type=16 off=30890747776
+T blk.1.ffn_gate_inp.weight [2560, 512] type=0 off=31107016576
+T blk.1.ffn_gate_inp_shexp.weight [2560] type=0 off=31112259456
+T blk.1.ffn_gate_shexp.weight [2560, 640] type=13 off=31112269696
+T blk.1.ffn_up_exps.weight [2560, 640, 512] type=16 off=31113396096
+T blk.1.ffn_up_shexp.weight [2560, 640] type=13 off=31329664896
+T blk.1.hc_attn_down.weight [10240, 320] type=8 off=31330791296
+T blk.1.hc_attn_inject.weight [10240, 4] type=0 off=31334272896
+T blk.1.hc_attn_norm.weight [10240] type=0 off=31334436736
+T blk.1.hc_attn_up.weight [320, 10240] type=8 off=31334477696
+T blk.1.hc_ffn_down.weight [10240, 320] type=8 off=31337959296
+T blk.1.hc_ffn_inject.weight [10240, 4] type=0 off=31341440896
+T blk.1.hc_ffn_norm.weight [10240] type=0 off=31341604736
+T blk.1.hc_ffn_up.weight [320, 10240] type=8 off=31341645696
+T blk.1.ple_conv1d.weight [4, 10240] type=0 off=31345127296
+T blk.1.ple_key.weight [2560, 10240] type=8 off=31345291136
+T blk.1.ple_norm_conv.weight [10240] type=0 off=31373143936
+T blk.1.ple_norm_key.weight [10240] type=0 off=31373184896
+T blk.1.ple_norm_query.weight [10240] type=0 off=31373225856
+T blk.1.ple_value.weight [2560, 2560] type=8 off=31373266816
+T blk.1.ssm_a [48] type=0 off=31380230016
+T blk.1.ssm_alpha.weight [2560, 48] type=0 off=31380230208
+T blk.1.ssm_beta.weight [2560, 48] type=0 off=31380721728
+T blk.1.ssm_conv1d.weight [4, 10240] type=0 off=31381213248
+T blk.1.ssm_dt.bias [48] type=0 off=31381377088
+T blk.1.ssm_norm.weight [128] type=0 off=31381377280
+T blk.1.ssm_out.weight [6144, 2560] type=14 off=31381377792
+T blk.2.attn_gate.weight [2560, 6144] type=14 off=31394280192
+T blk.2.attn_qkv.weight [2560, 10240] type=14 off=31407182592
+T blk.2.ffn_down_exps.weight [640, 2560, 512] type=20 off=31428686592
+T blk.2.ffn_down_shexp.weight [640, 2560] type=8 off=31900545792
+T blk.2.ffn_gate_exps.weight [2560, 640, 512] type=16 off=31902286592
+T blk.2.ffn_gate_inp.weight [2560, 512] type=0 off=32118555392
+T blk.2.ffn_gate_inp_shexp.weight [2560] type=0 off=32123798272
+T blk.2.ffn_gate_shexp.weight [2560, 640] type=14 off=32123808512
+T blk.2.ffn_up_exps.weight [2560, 640, 512] type=16 off=32125152512
+T blk.2.ffn_up_shexp.weight [2560, 640] type=14 off=32341421312
+T blk.2.hc_attn_down.weight [10240, 320] type=8 off=32342765312
+T blk.2.hc_attn_inject.weight [10240, 4] type=0 off=32346246912
+T blk.2.hc_attn_norm.weight [10240] type=0 off=32346410752
+T blk.2.hc_attn_up.weight [320, 10240] type=8 off=32346451712
+T blk.2.hc_ffn_down.weight [10240, 320] type=8 off=32349933312
+T blk.2.hc_ffn_inject.weight [10240, 4] type=0 off=32353414912
+T blk.2.hc_ffn_norm.weight [10240] type=0 off=32353578752
+T blk.2.hc_ffn_up.weight [320, 10240] type=8 off=32353619712
+T blk.2.ssm_a [48] type=0 off=32357101312
+T blk.2.ssm_alpha.weight [2560, 48] type=0 off=32357101504
+T blk.2.ssm_beta.weight [2560, 48] type=0 off=32357593024
+T blk.2.ssm_conv1d.weight [4, 10240] type=0 off=32358084544
+T blk.2.ssm_dt.bias [48] type=0 off=32358248384
+T blk.2.ssm_norm.weight [128] type=0 off=32358248576
+T blk.2.ssm_out.weight [6144, 2560] type=14 off=32358249088
+T blk.3.attn_k.weight [2560, 512] type=13 off=32371151488
+T blk.3.attn_k_norm.weight [256] type=0 off=32372052608
+T blk.3.attn_output.weight [6144, 2560] type=13 off=32372053632
+T blk.3.attn_q.weight [2560, 12288] type=13 off=32382867072
+T blk.3.attn_q_norm.weight [256] type=0 off=32404493952
+T blk.3.attn_v.weight [2560, 512] type=13 off=32404494976
+T blk.3.ffn_down_exps.weight [640, 2560, 512] type=20 off=32405396096
+T blk.3.ffn_down_shexp.weight [640, 2560] type=8 off=32877255296
+T blk.3.ffn_gate_exps.weight [2560, 640, 512] type=19 off=32878996096
+T blk.3.ffn_gate_inp.weight [2560, 512] type=0 off=33042836096
+T blk.3.ffn_gate_inp_shexp.weight [2560] type=0 off=33048078976
+T blk.3.ffn_gate_shexp.weight [2560, 640] type=13 off=33048089216
+T blk.3.ffn_up_exps.weight [2560, 640, 512] type=19 off=33049215616
+T blk.3.ffn_up_shexp.weight [2560, 640] type=13 off=33213055616
+T blk.3.hc_attn_down.weight [10240, 320] type=8 off=33214182016
+T blk.3.hc_attn_inject.weight [10240, 4] type=0 off=33217663616
+T blk.3.hc_attn_norm.weight [10240] type=0 off=33217827456
+T blk.3.hc_attn_up.weight [320, 10240] type=8 off=33217868416
+T blk.3.hc_ffn_down.weight [10240, 320] type=8 off=33221350016
+T blk.3.hc_ffn_inject.weight [10240, 4] type=0 off=33224831616
+T blk.3.hc_ffn_norm.weight [10240] type=0 off=33224995456
+T blk.3.hc_ffn_up.weight [320, 10240] type=8 off=33225036416
+T blk.3.indexer.k_norm.weight [128] type=0 off=33228518016
+T blk.3.indexer.k_proj.weight [2560, 128] type=30 off=33228518528
+T blk.3.indexer.q_norm.weight [128] type=0 off=33229173888
+T blk.3.indexer.q_proj.weight [2560, 512] type=30 off=33229174400
+T blk.4.attn_gate.weight [2560, 6144] type=13 off=33231795840
+T blk.4.attn_qkv.weight [2560, 10240] type=13 off=33242609280
+T blk.4.ffn_down_exps.weight [640, 2560, 512] type=20 off=33260631680
+T blk.4.ffn_down_shexp.weight [640, 2560] type=8 off=33732490880
+T blk.4.ffn_gate_exps.weight [2560, 640, 512] type=16 off=33734231680
+T blk.4.ffn_gate_inp.weight [2560, 512] type=0 off=33950500480
+T blk.4.ffn_gate_inp_shexp.weight [2560] type=0 off=33955743360
+T blk.4.ffn_gate_shexp.weight [2560, 640] type=13 off=33955753600
+T blk.4.ffn_up_exps.weight [2560, 640, 512] type=16 off=33956880000
+T blk.4.ffn_up_shexp.weight [2560, 640] type=13 off=34173148800
+T blk.4.hc_attn_down.weight [10240, 320] type=8 off=34174275200
+T blk.4.hc_attn_inject.weight [10240, 4] type=0 off=34177756800
+T blk.4.hc_attn_norm.weight [10240] type=0 off=34177920640
+T blk.4.hc_attn_up.weight [320, 10240] type=8 off=34177961600
+T blk.4.hc_ffn_down.weight [10240, 320] type=8 off=34181443200
+T blk.4.hc_ffn_inject.weight [10240, 4] type=0 off=34184924800
+T blk.4.hc_ffn_norm.weight [10240] type=0 off=34185088640
+T blk.4.hc_ffn_up.weight [320, 10240] type=8 off=34185129600
+T blk.4.ssm_a [48] type=0 off=34188611200
+T blk.4.ssm_alpha.weight [2560, 48] type=0 off=34188611392
+T blk.4.ssm_beta.weight [2560, 48] type=0 off=34189102912
+T blk.4.ssm_conv1d.weight [4, 10240] type=0 off=34189594432
+T blk.4.ssm_dt.bias [48] type=0 off=34189758272
+T blk.4.ssm_norm.weight [128] type=0 off=34189758464
+T blk.4.ssm_out.weight [6144, 2560] type=14 off=34189758976
+T blk.5.attn_gate.weight [2560, 6144] type=13 off=34202661376
+T blk.5.attn_qkv.weight [2560, 10240] type=13 off=34213474816
+T blk.5.ffn_down_exps.weight [640, 2560, 512] type=20 off=34231497216
+T blk.5.ffn_down_shexp.weight [640, 2560] type=8 off=34703356416
+T blk.5.ffn_gate_exps.weight [2560, 640, 512] type=19 off=34705097216
+T blk.5.ffn_gate_inp.weight [2560, 512] type=0 off=34868937216
+T blk.5.ffn_gate_inp_shexp.weight [2560] type=0 off=34874180096
+T blk.5.ffn_gate_shexp.weight [2560, 640] type=13 off=34874190336
+T blk.5.ffn_up_exps.weight [2560, 640, 512] type=19 off=34875316736
+T blk.5.ffn_up_shexp.weight [2560, 640] type=13 off=35039156736
+T blk.5.hc_attn_down.weight [10240, 320] type=8 off=35040283136
+T blk.5.hc_attn_inject.weight [10240, 4] type=0 off=35043764736
+T blk.5.hc_attn_norm.weight [10240] type=0 off=35043928576
+T blk.5.hc_attn_up.weight [320, 10240] type=8 off=35043969536
+T blk.5.hc_ffn_down.weight [10240, 320] type=8 off=35047451136
+T blk.5.hc_ffn_inject.weight [10240, 4] type=0 off=35050932736
+T blk.5.hc_ffn_norm.weight [10240] type=0 off=35051096576
+T blk.5.hc_ffn_up.weight [320, 10240] type=8 off=35051137536
+T blk.5.ssm_a [48] type=0 off=35054619136
+T blk.5.ssm_alpha.weight [2560, 48] type=0 off=35054619328
+T blk.5.ssm_beta.weight [2560, 48] type=0 off=35055110848
+T blk.5.ssm_conv1d.weight [4, 10240] type=0 off=35055602368
+T blk.5.ssm_dt.bias [48] type=0 off=35055766208
+T blk.5.ssm_norm.weight [128] type=0 off=35055766400
+T blk.5.ssm_out.weight [6144, 2560] type=14 off=35055766912
+T blk.6.attn_gate.weight [2560, 6144] type=13 off=35068669312
+T blk.6.attn_qkv.weight [2560, 10240] type=13 off=35079482752
+T blk.6.ffn_down_exps.weight [640, 2560, 512] type=20 off=35097505152
+T blk.6.ffn_down_shexp.weight [640, 2560] type=8 off=35569364352
+T blk.6.ffn_gate_exps.weight [2560, 640, 512] type=19 off=35571105152
+T blk.6.ffn_gate_inp.weight [2560, 512] type=0 off=35734945152
+T blk.6.ffn_gate_inp_shexp.weight [2560] type=0 off=35740188032
+T blk.6.ffn_gate_shexp.weight [2560, 640] type=13 off=35740198272
+T blk.6.ffn_up_exps.weight [2560, 640, 512] type=19 off=35741324672
+T blk.6.ffn_up_shexp.weight [2560, 640] type=13 off=35905164672
+T blk.6.hc_attn_down.weight [10240, 320] type=8 off=35906291072
+T blk.6.hc_attn_inject.weight [10240, 4] type=0 off=35909772672
+T blk.6.hc_attn_norm.weight [10240] type=0 off=35909936512
+T blk.6.hc_attn_up.weight [320, 10240] type=8 off=35909977472
+T blk.6.hc_ffn_down.weight [10240, 320] type=8 off=35913459072
+T blk.6.hc_ffn_inject.weight [10240, 4] type=0 off=35916940672
+T blk.6.hc_ffn_norm.weight [10240] type=0 off=35917104512
+T blk.6.hc_ffn_up.weight [320, 10240] type=8 off=35917145472
+T blk.6.ssm_a [48] type=0 off=35920627072
+T blk.6.ssm_alpha.weight [2560, 48] type=0 off=35920627264
+T blk.6.ssm_beta.weight [2560, 48] type=0 off=35921118784
+T blk.6.ssm_conv1d.weight [4, 10240] type=0 off=35921610304
+T blk.6.ssm_dt.bias [48] type=0 off=35921774144
+T blk.6.ssm_norm.weight [128] type=0 off=35921774336
+T blk.6.ssm_out.weight [6144, 2560] type=14 off=35921774848
+T blk.7.attn_k.weight [2560, 512] type=13 off=35934677248
+T blk.7.attn_k_norm.weight [256] type=0 off=35935578368
+T blk.7.attn_output.weight [6144, 2560] type=13 off=35935579392
+T blk.7.attn_q.weight [2560, 12288] type=13 off=35946392832
+T blk.7.attn_q_norm.weight [256] type=0 off=35968019712
+T blk.7.attn_v.weight [2560, 512] type=13 off=35968020736
+T blk.7.ffn_down_exps.weight [640, 2560, 512] type=20 off=35968921856
+T blk.7.ffn_down_shexp.weight [640, 2560] type=8 off=36440781056
+T blk.7.ffn_gate_exps.weight [2560, 640, 512] type=19 off=36442521856
+T blk.7.ffn_gate_inp.weight [2560, 512] type=0 off=36606361856
+T blk.7.ffn_gate_inp_shexp.weight [2560] type=0 off=36611604736
+T blk.7.ffn_gate_shexp.weight [2560, 640] type=13 off=36611614976
+T blk.7.ffn_up_exps.weight [2560, 640, 512] type=19 off=36612741376
+T blk.7.ffn_up_shexp.weight [2560, 640] type=13 off=36776581376
+T blk.7.hc_attn_down.weight [10240, 320] type=8 off=36777707776
+T blk.7.hc_attn_inject.weight [10240, 4] type=0 off=36781189376
+T blk.7.hc_attn_norm.weight [10240] type=0 off=36781353216
+T blk.7.hc_attn_up.weight [320, 10240] type=8 off=36781394176
+T blk.7.hc_ffn_down.weight [10240, 320] type=8 off=36784875776
+T blk.7.hc_ffn_inject.weight [10240, 4] type=0 off=36788357376
+T blk.7.hc_ffn_norm.weight [10240] type=0 off=36788521216
+T blk.7.hc_ffn_up.weight [320, 10240] type=8 off=36788562176
+T blk.7.indexer.k_norm.weight [128] type=0 off=36792043776
+T blk.7.indexer.k_proj.weight [2560, 128] type=30 off=36792044288
+T blk.7.indexer.q_norm.weight [128] type=0 off=36792699648
+T blk.7.indexer.q_proj.weight [2560, 512] type=30 off=36792700160
+T blk.8.attn_gate.weight [2560, 6144] type=13 off=36795321600
+T blk.8.attn_qkv.weight [2560, 10240] type=13 off=36806135040
+T blk.8.ffn_down_exps.weight [640, 2560, 512] type=20 off=36824157440
+T blk.8.ffn_down_shexp.weight [640, 2560] type=8 off=37296016640
+T blk.8.ffn_gate_exps.weight [2560, 640, 512] type=19 off=37297757440
+T blk.8.ffn_gate_inp.weight [2560, 512] type=0 off=37461597440
+T blk.8.ffn_gate_inp_shexp.weight [2560] type=0 off=37466840320
+T blk.8.ffn_gate_shexp.weight [2560, 640] type=13 off=37466850560
+T blk.8.ffn_up_exps.weight [2560, 640, 512] type=19 off=37467976960
+T blk.8.ffn_up_shexp.weight [2560, 640] type=13 off=37631816960
+T blk.8.hc_attn_down.weight [10240, 320] type=8 off=37632943360
+T blk.8.hc_attn_inject.weight [10240, 4] type=0 off=37636424960
+T blk.8.hc_attn_norm.weight [10240] type=0 off=37636588800
+T blk.8.hc_attn_up.weight [320, 10240] type=8 off=37636629760
+T blk.8.hc_ffn_down.weight [10240, 320] type=8 off=37640111360
+T blk.8.hc_ffn_inject.weight [10240, 4] type=0 off=37643592960
+T blk.8.hc_ffn_norm.weight [10240] type=0 off=37643756800
+T blk.8.hc_ffn_up.weight [320, 10240] type=8 off=37643797760
+T blk.8.ssm_a [48] type=0 off=37647279360
+T blk.8.ssm_alpha.weight [2560, 48] type=0 off=37647279552
+T blk.8.ssm_beta.weight [2560, 48] type=0 off=37647771072
+T blk.8.ssm_conv1d.weight [4, 10240] type=0 off=37648262592
+T blk.8.ssm_dt.bias [48] type=0 off=37648426432
+T blk.8.ssm_norm.weight [128] type=0 off=37648426624
+T blk.8.ssm_out.weight [6144, 2560] type=14 off=37648427136
+T blk.9.attn_gate.weight [2560, 6144] type=13 off=37661329536
+T blk.9.attn_qkv.weight [2560, 10240] type=13 off=37672142976
+T blk.9.ffn_down_exps.weight [640, 2560, 512] type=20 off=37690165376
+T blk.9.ffn_down_shexp.weight [640, 2560] type=8 off=38162024576
+T blk.9.ffn_gate_exps.weight [2560, 640, 512] type=19 off=38163765376
+T blk.9.ffn_gate_inp.weight [2560, 512] type=0 off=38327605376
+T blk.9.ffn_gate_inp_shexp.weight [2560] type=0 off=38332848256
+T blk.9.ffn_gate_shexp.weight [2560, 640] type=13 off=38332858496
+T blk.9.ffn_up_exps.weight [2560, 640, 512] type=19 off=38333984896
+T blk.9.ffn_up_shexp.weight [2560, 640] type=13 off=38497824896
+T blk.9.hc_attn_down.weight [10240, 320] type=8 off=38498951296
+T blk.9.hc_attn_inject.weight [10240, 4] type=0 off=38502432896
+T blk.9.hc_attn_norm.weight [10240] type=0 off=38502596736
+T blk.9.hc_attn_up.weight [320, 10240] type=8 off=38502637696
+T blk.9.hc_ffn_down.weight [10240, 320] type=8 off=38506119296
+T blk.9.hc_ffn_inject.weight [10240, 4] type=0 off=38509600896
+T blk.9.hc_ffn_norm.weight [10240] type=0 off=38509764736
+T blk.9.hc_ffn_up.weight [320, 10240] type=8 off=38509805696
+T blk.9.ssm_a [48] type=0 off=38513287296
+T blk.9.ssm_alpha.weight [2560, 48] type=0 off=38513287488
+T blk.9.ssm_beta.weight [2560, 48] type=0 off=38513779008
+T blk.9.ssm_conv1d.weight [4, 10240] type=0 off=38514270528
+T blk.9.ssm_dt.bias [48] type=0 off=38514434368
+T blk.9.ssm_norm.weight [128] type=0 off=38514434560
+T blk.9.ssm_out.weight [6144, 2560] type=14 off=38514435072
+T blk.10.attn_gate.weight [2560, 6144] type=13 off=38527337472
+T blk.10.attn_qkv.weight [2560, 10240] type=13 off=38538150912
+T blk.10.ffn_down_exps.weight [640, 2560, 512] type=20 off=38556173312
+T blk.10.ffn_down_shexp.weight [640, 2560] type=8 off=39028032512
+T blk.10.ffn_gate_exps.weight [2560, 640, 512] type=19 off=39029773312
+T blk.10.ffn_gate_inp.weight [2560, 512] type=0 off=39193613312
+T blk.10.ffn_gate_inp_shexp.weight [2560] type=0 off=39198856192
+T blk.10.ffn_gate_shexp.weight [2560, 640] type=13 off=39198866432
+T blk.10.ffn_up_exps.weight [2560, 640, 512] type=19 off=39199992832
+T blk.10.ffn_up_shexp.weight [2560, 640] type=13 off=39363832832
+T blk.10.hc_attn_down.weight [10240, 320] type=8 off=39364959232
+T blk.10.hc_attn_inject.weight [10240, 4] type=0 off=39368440832
+T blk.10.hc_attn_norm.weight [10240] type=0 off=39368604672
+T blk.10.hc_attn_up.weight [320, 10240] type=8 off=39368645632
+T blk.10.hc_ffn_down.weight [10240, 320] type=8 off=39372127232
+T blk.10.hc_ffn_inject.weight [10240, 4] type=0 off=39375608832
+T blk.10.hc_ffn_norm.weight [10240] type=0 off=39375772672
+T blk.10.hc_ffn_up.weight [320, 10240] type=8 off=39375813632
+T blk.10.ssm_a [48] type=0 off=39379295232
+T blk.10.ssm_alpha.weight [2560, 48] type=0 off=39379295424
+T blk.10.ssm_beta.weight [2560, 48] type=0 off=39379786944
+T blk.10.ssm_conv1d.weight [4, 10240] type=0 off=39380278464
+T blk.10.ssm_dt.bias [48] type=0 off=39380442304
+T blk.10.ssm_norm.weight [128] type=0 off=39380442496
+T blk.10.ssm_out.weight [6144, 2560] type=14 off=39380443008
+T blk.11.attn_k.weight [2560, 512] type=13 off=39393345408
+T blk.11.attn_k_norm.weight [256] type=0 off=39394246528
+T blk.11.attn_output.weight [6144, 2560] type=13 off=39394247552
+T blk.11.attn_q.weight [2560, 12288] type=13 off=39405060992
+T blk.11.attn_q_norm.weight [256] type=0 off=39426687872
+T blk.11.attn_v.weight [2560, 512] type=13 off=39426688896
+T blk.11.ffn_down_exps.weight [640, 2560, 512] type=20 off=39427590016
+T blk.11.ffn_down_shexp.weight [640, 2560] type=8 off=39899449216
+T blk.11.ffn_gate_exps.weight [2560, 640, 512] type=19 off=39901190016
+T blk.11.ffn_gate_inp.weight [2560, 512] type=0 off=40065030016
+T blk.11.ffn_gate_inp_shexp.weight [2560] type=0 off=40070272896
+T blk.11.ffn_gate_shexp.weight [2560, 640] type=13 off=40070283136
+T blk.11.ffn_up_exps.weight [2560, 640, 512] type=19 off=40071409536
+T blk.11.ffn_up_shexp.weight [2560, 640] type=13 off=40235249536
+T blk.11.hc_attn_down.weight [10240, 320] type=8 off=40236375936
+T blk.11.hc_attn_inject.weight [10240, 4] type=0 off=40239857536
+T blk.11.hc_attn_norm.weight [10240] type=0 off=40240021376
+T blk.11.hc_attn_up.weight [320, 10240] type=8 off=40240062336
+T blk.11.hc_ffn_down.weight [10240, 320] type=8 off=40243543936
+T blk.11.hc_ffn_inject.weight [10240, 4] type=0 off=40247025536
+T blk.11.hc_ffn_norm.weight [10240] type=0 off=40247189376
+T blk.11.hc_ffn_up.weight [320, 10240] type=8 off=40247230336
+T blk.11.indexer.k_norm.weight [128] type=0 off=40250711936
+T blk.11.indexer.k_proj.weight [2560, 128] type=30 off=40250712448
+T blk.11.indexer.q_norm.weight [128] type=0 off=40251367808
+T blk.11.indexer.q_proj.weight [2560, 512] type=30 off=40251368320
+T blk.12.attn_gate.weight [2560, 6144] type=13 off=40253989760
+T blk.12.attn_qkv.weight [2560, 10240] type=13 off=40264803200
+T blk.12.ffn_down_exps.weight [640, 2560, 512] type=20 off=40282825600
+T blk.12.ffn_down_shexp.weight [640, 2560] type=8 off=40754684800
+T blk.12.ffn_gate_exps.weight [2560, 640, 512] type=19 off=40756425600
+T blk.12.ffn_gate_inp.weight [2560, 512] type=0 off=40920265600
+T blk.12.ffn_gate_inp_shexp.weight [2560] type=0 off=40925508480
+T blk.12.ffn_gate_shexp.weight [2560, 640] type=13 off=40925518720
+T blk.12.ffn_up_exps.weight [2560, 640, 512] type=19 off=40926645120
+T blk.12.ffn_up_shexp.weight [2560, 640] type=13 off=41090485120
+T blk.12.hc_attn_down.weight [10240, 320] type=8 off=41091611520
+T blk.12.hc_attn_inject.weight [10240, 4] type=0 off=41095093120
+T blk.12.hc_attn_norm.weight [10240] type=0 off=41095256960
+T blk.12.hc_attn_up.weight [320, 10240] type=8 off=41095297920
+T blk.12.hc_ffn_down.weight [10240, 320] type=8 off=41098779520
+T blk.12.hc_ffn_inject.weight [10240, 4] type=0 off=41102261120
+T blk.12.hc_ffn_norm.weight [10240] type=0 off=41102424960
+T blk.12.hc_ffn_up.weight [320, 10240] type=8 off=41102465920
+T blk.12.ssm_a [48] type=0 off=41105947520
+T blk.12.ssm_alpha.weight [2560, 48] type=0 off=41105947712
+T blk.12.ssm_beta.weight [2560, 48] type=0 off=41106439232
+T blk.12.ssm_conv1d.weight [4, 10240] type=0 off=41106930752
+T blk.12.ssm_dt.bias [48] type=0 off=41107094592
+T blk.12.ssm_norm.weight [128] type=0 off=41107094784
+T blk.12.ssm_out.weight [6144, 2560] type=14 off=41107095296
+T blk.13.attn_gate.weight [2560, 6144] type=13 off=41119997696
+T blk.13.attn_qkv.weight [2560, 10240] type=13 off=41130811136
+T blk.13.ffn_down_exps.weight [640, 2560, 512] type=20 off=41148833536
+T blk.13.ffn_down_shexp.weight [640, 2560] type=8 off=41620692736
+T blk.13.ffn_gate_exps.weight [2560, 640, 512] type=19 off=41622433536
+T blk.13.ffn_gate_inp.weight [2560, 512] type=0 off=41786273536
+T blk.13.ffn_gate_inp_shexp.weight [2560] type=0 off=41791516416
+T blk.13.ffn_gate_shexp.weight [2560, 640] type=13 off=41791526656
+T blk.13.ffn_up_exps.weight [2560, 640, 512] type=19 off=41792653056
+T blk.13.ffn_up_shexp.weight [2560, 640] type=13 off=41956493056
+T blk.13.hc_attn_down.weight [10240, 320] type=8 off=41957619456
+T blk.13.hc_attn_inject.weight [10240, 4] type=0 off=41961101056
+T blk.13.hc_attn_norm.weight [10240] type=0 off=41961264896
+T blk.13.hc_attn_up.weight [320, 10240] type=8 off=41961305856
+T blk.13.hc_ffn_down.weight [10240, 320] type=8 off=41964787456
+T blk.13.hc_ffn_inject.weight [10240, 4] type=0 off=41968269056
+T blk.13.hc_ffn_norm.weight [10240] type=0 off=41968432896
+T blk.13.hc_ffn_up.weight [320, 10240] type=8 off=41968473856
+T blk.13.ssm_a [48] type=0 off=41971955456
+T blk.13.ssm_alpha.weight [2560, 48] type=0 off=41971955648
+T blk.13.ssm_beta.weight [2560, 48] type=0 off=41972447168
+T blk.13.ssm_conv1d.weight [4, 10240] type=0 off=41972938688
+T blk.13.ssm_dt.bias [48] type=0 off=41973102528
+T blk.13.ssm_norm.weight [128] type=0 off=41973102720
+T blk.13.ssm_out.weight [6144, 2560] type=14 off=41973103232
+T blk.14.attn_gate.weight [2560, 6144] type=13 off=41986005632
+T blk.14.attn_qkv.weight [2560, 10240] type=13 off=41996819072
+T blk.14.ffn_down_exps.weight [640, 2560, 512] type=20 off=42014841472
+T blk.14.ffn_down_shexp.weight [640, 2560] type=8 off=42486700672
+T blk.14.ffn_gate_exps.weight [2560, 640, 512] type=16 off=42488441472
+T blk.14.ffn_gate_inp.weight [2560, 512] type=0 off=42704710272
+T blk.14.ffn_gate_inp_shexp.weight [2560] type=0 off=42709953152
+T blk.14.ffn_gate_shexp.weight [2560, 640] type=13 off=42709963392
+T blk.14.ffn_up_exps.weight [2560, 640, 512] type=16 off=42711089792
+T blk.14.ffn_up_shexp.weight [2560, 640] type=13 off=42927358592
+T blk.14.hc_attn_down.weight [10240, 320] type=8 off=42928484992
+T blk.14.hc_attn_inject.weight [10240, 4] type=0 off=42931966592
+T blk.14.hc_attn_norm.weight [10240] type=0 off=42932130432
+T blk.14.hc_attn_up.weight [320, 10240] type=8 off=42932171392
+T blk.14.hc_ffn_down.weight [10240, 320] type=8 off=42935652992
+T blk.14.hc_ffn_inject.weight [10240, 4] type=0 off=42939134592
+T blk.14.hc_ffn_norm.weight [10240] type=0 off=42939298432
+T blk.14.hc_ffn_up.weight [320, 10240] type=8 off=42939339392
+T blk.14.ssm_a [48] type=0 off=42942820992
+T blk.14.ssm_alpha.weight [2560, 48] type=0 off=42942821184
+T blk.14.ssm_beta.weight [2560, 48] type=0 off=42943312704
+T blk.14.ssm_conv1d.weight [4, 10240] type=0 off=42943804224
+T blk.14.ssm_dt.bias [48] type=0 off=42943968064
+T blk.14.ssm_norm.weight [128] type=0 off=42943968256
+T blk.14.ssm_out.weight [6144, 2560] type=14 off=42943968768
+T blk.15.attn_k.weight [2560, 512] type=13 off=42956871168
+T blk.15.attn_k_norm.weight [256] type=0 off=42957772288
+T blk.15.attn_output.weight [6144, 2560] type=13 off=42957773312
+T blk.15.attn_q.weight [2560, 12288] type=13 off=42968586752
+T blk.15.attn_q_norm.weight [256] type=0 off=42990213632
+T blk.15.attn_v.weight [2560, 512] type=13 off=42990214656
+T blk.15.ffn_down_exps.weight [640, 2560, 512] type=20 off=42991115776
+T blk.15.ffn_down_shexp.weight [640, 2560] type=8 off=43462974976
+T blk.15.ffn_gate_exps.weight [2560, 640, 512] type=19 off=43464715776
+T blk.15.ffn_gate_inp.weight [2560, 512] type=0 off=43628555776
+T blk.15.ffn_gate_inp_shexp.weight [2560] type=0 off=43633798656
+T blk.15.ffn_gate_shexp.weight [2560, 640] type=13 off=43633808896
+T blk.15.ffn_up_exps.weight [2560, 640, 512] type=19 off=43634935296
+T blk.15.ffn_up_shexp.weight [2560, 640] type=13 off=43798775296
+T blk.15.hc_attn_down.weight [10240, 320] type=8 off=43799901696
+T blk.15.hc_attn_inject.weight [10240, 4] type=0 off=43803383296
+T blk.15.hc_attn_norm.weight [10240] type=0 off=43803547136
+T blk.15.hc_attn_up.weight [320, 10240] type=8 off=43803588096
+T blk.15.hc_ffn_down.weight [10240, 320] type=8 off=43807069696
+T blk.15.hc_ffn_inject.weight [10240, 4] type=0 off=43810551296
+T blk.15.hc_ffn_norm.weight [10240] type=0 off=43810715136
+T blk.15.hc_ffn_up.weight [320, 10240] type=8 off=43810756096
+T blk.15.indexer.k_norm.weight [128] type=0 off=43814237696
+T blk.15.indexer.k_proj.weight [2560, 128] type=30 off=43814238208
+T blk.15.indexer.q_norm.weight [128] type=0 off=43814893568
+T blk.15.indexer.q_proj.weight [2560, 512] type=30 off=43814894080
+T blk.16.attn_gate.weight [2560, 6144] type=13 off=43817515520
+T blk.16.attn_qkv.weight [2560, 10240] type=13 off=43828328960
+T blk.16.ffn_down_exps.weight [640, 2560, 512] type=20 off=43846351360
+T blk.16.ffn_down_shexp.weight [640, 2560] type=8 off=44318210560
+T blk.16.ffn_gate_exps.weight [2560, 640, 512] type=16 off=44319951360
+T blk.16.ffn_gate_inp.weight [2560, 512] type=0 off=44536220160
+T blk.16.ffn_gate_inp_shexp.weight [2560] type=0 off=44541463040
+T blk.16.ffn_gate_shexp.weight [2560, 640] type=13 off=44541473280
+T blk.16.ffn_up_exps.weight [2560, 640, 512] type=16 off=44542599680
+T blk.16.ffn_up_shexp.weight [2560, 640] type=13 off=44758868480
+T blk.16.hc_attn_down.weight [10240, 320] type=8 off=44759994880
+T blk.16.hc_attn_inject.weight [10240, 4] type=0 off=44763476480
+T blk.16.hc_attn_norm.weight [10240] type=0 off=44763640320
+T blk.16.hc_attn_up.weight [320, 10240] type=8 off=44763681280
+T blk.16.hc_ffn_down.weight [10240, 320] type=8 off=44767162880
+T blk.16.hc_ffn_inject.weight [10240, 4] type=0 off=44770644480
+T blk.16.hc_ffn_norm.weight [10240] type=0 off=44770808320
+T blk.16.hc_ffn_up.weight [320, 10240] type=8 off=44770849280
+T blk.16.ssm_a [48] type=0 off=44774330880
+T blk.16.ssm_alpha.weight [2560, 48] type=0 off=44774331072
+T blk.16.ssm_beta.weight [2560, 48] type=0 off=44774822592
+T blk.16.ssm_conv1d.weight [4, 10240] type=0 off=44775314112
+T blk.16.ssm_dt.bias [48] type=0 off=44775477952
+T blk.16.ssm_norm.weight [128] type=0 off=44775478144
+T blk.16.ssm_out.weight [6144, 2560] type=14 off=44775478656
+T blk.17.attn_gate.weight [2560, 6144] type=13 off=44788381056
+T blk.17.attn_qkv.weight [2560, 10240] type=13 off=44799194496
+T blk.17.ffn_down_exps.weight [640, 2560, 512] type=20 off=44817216896
+T blk.17.ffn_down_shexp.weight [640, 2560] type=8 off=45289076096
+T blk.17.ffn_gate_exps.weight [2560, 640, 512] type=19 off=45290816896
+T blk.17.ffn_gate_inp.weight [2560, 512] type=0 off=45454656896
+T blk.17.ffn_gate_inp_shexp.weight [2560] type=0 off=45459899776
+T blk.17.ffn_gate_shexp.weight [2560, 640] type=13 off=45459910016
+T blk.17.ffn_up_exps.weight [2560, 640, 512] type=19 off=45461036416
+T blk.17.ffn_up_shexp.weight [2560, 640] type=13 off=45624876416
+T blk.17.hc_attn_down.weight [10240, 320] type=8 off=45626002816
+T blk.17.hc_attn_inject.weight [10240, 4] type=0 off=45629484416
+T blk.17.hc_attn_norm.weight [10240] type=0 off=45629648256
+T blk.17.hc_attn_up.weight [320, 10240] type=8 off=45629689216
+T blk.17.hc_ffn_down.weight [10240, 320] type=8 off=45633170816
+T blk.17.hc_ffn_inject.weight [10240, 4] type=0 off=45636652416
+T blk.17.hc_ffn_norm.weight [10240] type=0 off=45636816256
+T blk.17.hc_ffn_up.weight [320, 10240] type=8 off=45636857216
+T blk.17.ssm_a [48] type=0 off=45640338816
+T blk.17.ssm_alpha.weight [2560, 48] type=0 off=45640339008
+T blk.17.ssm_beta.weight [2560, 48] type=0 off=45640830528
+T blk.17.ssm_conv1d.weight [4, 10240] type=0 off=45641322048
+T blk.17.ssm_dt.bias [48] type=0 off=45641485888
+T blk.17.ssm_norm.weight [128] type=0 off=45641486080
+T blk.17.ssm_out.weight [6144, 2560] type=14 off=45641486592
+T blk.18.attn_gate.weight [2560, 6144] type=13 off=45654388992
+T blk.18.attn_qkv.weight [2560, 10240] type=13 off=45665202432
+T blk.18.ffn_down_exps.weight [640, 2560, 512] type=20 off=45683224832
+T blk.18.ffn_down_shexp.weight [640, 2560] type=8 off=46155084032
+T blk.18.ffn_gate_exps.weight [2560, 640, 512] type=19 off=46156824832
+T blk.18.ffn_gate_inp.weight [2560, 512] type=0 off=46320664832
+T blk.18.ffn_gate_inp_shexp.weight [2560] type=0 off=46325907712
+T blk.18.ffn_gate_shexp.weight [2560, 640] type=13 off=46325917952
+T blk.18.ffn_up_exps.weight [2560, 640, 512] type=19 off=46327044352
+T blk.18.ffn_up_shexp.weight [2560, 640] type=13 off=46490884352
+T blk.18.hc_attn_down.weight [10240, 320] type=8 off=46492010752
+T blk.18.hc_attn_inject.weight [10240, 4] type=0 off=46495492352
+T blk.18.hc_attn_norm.weight [10240] type=0 off=46495656192
+T blk.18.hc_attn_up.weight [320, 10240] type=8 off=46495697152
+T blk.18.hc_ffn_down.weight [10240, 320] type=8 off=46499178752
+T blk.18.hc_ffn_inject.weight [10240, 4] type=0 off=46502660352
+T blk.18.hc_ffn_norm.weight [10240] type=0 off=46502824192
+T blk.18.hc_ffn_up.weight [320, 10240] type=8 off=46502865152
+T blk.18.ssm_a [48] type=0 off=46506346752
+T blk.18.ssm_alpha.weight [2560, 48] type=0 off=46506346944
+T blk.18.ssm_beta.weight [2560, 48] type=0 off=46506838464
+T blk.18.ssm_conv1d.weight [4, 10240] type=0 off=46507329984
+T blk.18.ssm_dt.bias [48] type=0 off=46507493824
+T blk.18.ssm_norm.weight [128] type=0 off=46507494016
+T blk.18.ssm_out.weight [6144, 2560] type=14 off=46507494528
+T blk.19.attn_k.weight [2560, 512] type=13 off=46520396928
+T blk.19.attn_k_norm.weight [256] type=0 off=46521298048
+T blk.19.attn_output.weight [6144, 2560] type=13 off=46521299072
+T blk.19.attn_q.weight [2560, 12288] type=13 off=46532112512
+T blk.19.attn_q_norm.weight [256] type=0 off=46553739392
+T blk.19.attn_v.weight [2560, 512] type=13 off=46553740416
+T blk.19.ffn_down_exps.weight [640, 2560, 512] type=20 off=46554641536
+T blk.19.ffn_down_shexp.weight [640, 2560] type=8 off=47026500736
+T blk.19.ffn_gate_exps.weight [2560, 640, 512] type=19 off=47028241536
+T blk.19.ffn_gate_inp.weight [2560, 512] type=0 off=47192081536
+T blk.19.ffn_gate_inp_shexp.weight [2560] type=0 off=47197324416
+T blk.19.ffn_gate_shexp.weight [2560, 640] type=13 off=47197334656
+T blk.19.ffn_up_exps.weight [2560, 640, 512] type=19 off=47198461056
+T blk.19.ffn_up_shexp.weight [2560, 640] type=13 off=47362301056
+T blk.19.hc_attn_down.weight [10240, 320] type=8 off=47363427456
+T blk.19.hc_attn_inject.weight [10240, 4] type=0 off=47366909056
+T blk.19.hc_attn_norm.weight [10240] type=0 off=47367072896
+T blk.19.hc_attn_up.weight [320, 10240] type=8 off=47367113856
+T blk.19.hc_ffn_down.weight [10240, 320] type=8 off=47370595456
+T blk.19.hc_ffn_inject.weight [10240, 4] type=0 off=47374077056
+T blk.19.hc_ffn_norm.weight [10240] type=0 off=47374240896
+T blk.19.hc_ffn_up.weight [320, 10240] type=8 off=47374281856
+T blk.19.indexer.k_norm.weight [128] type=0 off=47377763456
+T blk.19.indexer.k_proj.weight [2560, 128] type=30 off=47377763968
+T blk.19.indexer.q_norm.weight [128] type=0 off=47378419328
+T blk.19.indexer.q_proj.weight [2560, 512] type=30 off=47378419840
+T blk.20.attn_gate.weight [2560, 6144] type=13 off=47381041280
+T blk.20.attn_qkv.weight [2560, 10240] type=13 off=47391854720
+T blk.20.ffn_down_exps.weight [640, 2560, 512] type=20 off=47409877120
+T blk.20.ffn_down_shexp.weight [640, 2560] type=8 off=47881736320
+T blk.20.ffn_gate_exps.weight [2560, 640, 512] type=19 off=47883477120
+T blk.20.ffn_gate_inp.weight [2560, 512] type=0 off=48047317120
+T blk.20.ffn_gate_inp_shexp.weight [2560] type=0 off=48052560000
+T blk.20.ffn_gate_shexp.weight [2560, 640] type=13 off=48052570240
+T blk.20.ffn_up_exps.weight [2560, 640, 512] type=19 off=48053696640
+T blk.20.ffn_up_shexp.weight [2560, 640] type=13 off=48217536640
+T blk.20.hc_attn_down.weight [10240, 320] type=8 off=48218663040
+T blk.20.hc_attn_inject.weight [10240, 4] type=0 off=48222144640
+T blk.20.hc_attn_norm.weight [10240] type=0 off=48222308480
+T blk.20.hc_attn_up.weight [320, 10240] type=8 off=48222349440
+T blk.20.hc_ffn_down.weight [10240, 320] type=8 off=48225831040
+T blk.20.hc_ffn_inject.weight [10240, 4] type=0 off=48229312640
+T blk.20.hc_ffn_norm.weight [10240] type=0 off=48229476480
+T blk.20.hc_ffn_up.weight [320, 10240] type=8 off=48229517440
+T blk.20.ssm_a [48] type=0 off=48232999040
+T blk.20.ssm_alpha.weight [2560, 48] type=0 off=48232999232
+T blk.20.ssm_beta.weight [2560, 48] type=0 off=48233490752
+T blk.20.ssm_conv1d.weight [4, 10240] type=0 off=48233982272
+T blk.20.ssm_dt.bias [48] type=0 off=48234146112
+T blk.20.ssm_norm.weight [128] type=0 off=48234146304
+T blk.20.ssm_out.weight [6144, 2560] type=14 off=48234146816
+T blk.21.attn_gate.weight [2560, 6144] type=13 off=48247049216
+T blk.21.attn_qkv.weight [2560, 10240] type=13 off=48257862656
+T blk.21.ffn_down_exps.weight [640, 2560, 512] type=20 off=48275885056
+T blk.21.ffn_down_shexp.weight [640, 2560] type=8 off=48747744256
+T blk.21.ffn_gate_exps.weight [2560, 640, 512] type=19 off=48749485056
+T blk.21.ffn_gate_inp.weight [2560, 512] type=0 off=48913325056
+T blk.21.ffn_gate_inp_shexp.weight [2560] type=0 off=48918567936
+T blk.21.ffn_gate_shexp.weight [2560, 640] type=13 off=48918578176
+T blk.21.ffn_up_exps.weight [2560, 640, 512] type=19 off=48919704576
+T blk.21.ffn_up_shexp.weight [2560, 640] type=13 off=49083544576
+T blk.21.hc_attn_down.weight [10240, 320] type=8 off=49084670976
+T blk.21.hc_attn_inject.weight [10240, 4] type=0 off=49088152576
+T blk.21.hc_attn_norm.weight [10240] type=0 off=49088316416
+T blk.21.hc_attn_up.weight [320, 10240] type=8 off=49088357376
+T blk.21.hc_ffn_down.weight [10240, 320] type=8 off=49091838976
+T blk.21.hc_ffn_inject.weight [10240, 4] type=0 off=49095320576
+T blk.21.hc_ffn_norm.weight [10240] type=0 off=49095484416
+T blk.21.hc_ffn_up.weight [320, 10240] type=8 off=49095525376
+T blk.21.ssm_a [48] type=0 off=49099006976
+T blk.21.ssm_alpha.weight [2560, 48] type=0 off=49099007168
+T blk.21.ssm_beta.weight [2560, 48] type=0 off=49099498688
+T blk.21.ssm_conv1d.weight [4, 10240] type=0 off=49099990208
+T blk.21.ssm_dt.bias [48] type=0 off=49100154048
+T blk.21.ssm_norm.weight [128] type=0 off=49100154240
+T blk.21.ssm_out.weight [6144, 2560] type=14 off=49100154752
+T blk.22.attn_gate.weight [2560, 6144] type=13 off=49113057152
+T blk.22.attn_qkv.weight [2560, 10240] type=13 off=49123870592
+T blk.22.ffn_down_exps.weight [640, 2560, 512] type=20 off=49141892992
+T blk.22.ffn_down_shexp.weight [640, 2560] type=8 off=49613752192
+T blk.22.ffn_gate_exps.weight [2560, 640, 512] type=19 off=49615492992
+T blk.22.ffn_gate_inp.weight [2560, 512] type=0 off=49779332992
+T blk.22.ffn_gate_inp_shexp.weight [2560] type=0 off=49784575872
+T blk.22.ffn_gate_shexp.weight [2560, 640] type=13 off=49784586112
+T blk.22.ffn_up_exps.weight [2560, 640, 512] type=19 off=49785712512
+T blk.22.ffn_up_shexp.weight [2560, 640] type=13 off=49949552512
+T blk.22.hc_attn_down.weight [10240, 320] type=8 off=49950678912
+T blk.22.hc_attn_inject.weight [10240, 4] type=0 off=49954160512
+T blk.22.hc_attn_norm.weight [10240] type=0 off=49954324352
+T blk.22.hc_attn_up.weight [320, 10240] type=8 off=49954365312
+T blk.22.hc_ffn_down.weight [10240, 320] type=8 off=49957846912
+T blk.22.hc_ffn_inject.weight [10240, 4] type=0 off=49961328512
+T blk.22.hc_ffn_norm.weight [10240] type=0 off=49961492352
+T blk.22.hc_ffn_up.weight [320, 10240] type=8 off=49961533312
+T blk.22.ssm_a [48] type=0 off=49965014912
+T blk.22.ssm_alpha.weight [2560, 48] type=0 off=49965015104
+T blk.22.ssm_beta.weight [2560, 48] type=0 off=49965506624
+T blk.22.ssm_conv1d.weight [4, 10240] type=0 off=49965998144
+T blk.22.ssm_dt.bias [48] type=0 off=49966161984
+T blk.22.ssm_norm.weight [128] type=0 off=49966162176
+T blk.22.ssm_out.weight [6144, 2560] type=14 off=49966162688
+T blk.23.attn_k.weight [2560, 512] type=13 off=49979065088
+T blk.23.attn_k_norm.weight [256] type=0 off=49979966208
+T blk.23.attn_output.weight [6144, 2560] type=13 off=49979967232

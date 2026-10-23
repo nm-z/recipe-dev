@@ -1,0 +1,5 @@
+make: 'build/check-flash-gpu-ops' is up to date.
+locks=nv0,nv4,nv1 expected_uuid=GPU-7ed9f65b-0233-0113-dfc1-05f4039decb4 fixture_limit=32MiB full_model=0
+visible_ordinal=0 device_name=Tesla M60 uuid=7ed9f65b02330113dfc105f4039decb4 driver_api=11040
+PASS Flash q0 device fixture types=2,6 units=32 coefficient_rounding=1 unit_FMA_fold=1 output_bits=exact guards=2 fixture_device_bytes=320 full_model=0
+

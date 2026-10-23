@@ -1,0 +1,5 @@
+tensors=1256 full_model_and_mtp=1 host_bytes=28800138240
+rank=0 weight_bytes=9603423744 reserve_bytes=268435456 required_bytes=9871859200
+rank=1 weight_bytes=12295565312 reserve_bytes=268435456 required_bytes=12564000768
+rank=2 weight_bytes=12296080128 reserve_bytes=268435456 required_bytes=12564515584
+rank=3 weight_bytes=12330635776 reserve_bytes=268435456 required_bytes=12599071232

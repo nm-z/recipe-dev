@@ -1,0 +1,142 @@
+// recipe.libm.exp in the retained 13:50 NVIDIA F32 IR calls recipe.glibc.expf.
+// Preserve its table bits and F64 FMA sequence before the final F32 rounding.
+.const .align 8 .u64 flash_exp2f_tab[32] = {
+4607182418800017408,4607140297302181236,4607100335213349135,4607062579818421073,
+4607027079437701499,4606993883449571754,4606963042313658936,4606934607594512097,
+4606908631985796885,4606885169335019979,4606864274668794914,4606846004218661165,
+4606830415447468583,4606817567076339586,4606807519112221737,4606800332876043653,
+4606796071031487437,4606794797614391156,4606796578062795143,4606801479247646227,
+4606809569504174299,4606820918663955941,4606835598087680144,4606853680698631517,
+4606875241016906669,4606900355194379847,4606929101050434204,4606961558108475497,
+4606997807633245319,4607037932668951391,4607082018078232794,4607130150581978432
+};
+.func (.param .f32 result) flash_libm_expf(.param .f32 input) {
+.reg .pred %p<3>; .reg .u32 %r<3>; .reg .u64 %a<6>;
+.reg .f32 %f; .reg .f64 %d<10>;
+ld.param.f32 %f,[input]; mov.b32 %r0,%f; shr.u32 %r1,%r0,20; and.b32 %r1,%r1,2047;
+setp.lt.u32 %p0,%r1,1067; @%p0 bra MAIN;
+setp.eq.u32 %p0,%r0,0xff800000; @%p0 bra ZERO;
+setp.ge.u32 %p0,%r1,2040; @%p0 bra NONFINITE;
+setp.gt.f32 %p0,%f,0f42b17217; @%p0 bra OVERFLOW;
+setp.lt.f32 %p0,%f,0fc2cff1b4; @%p0 bra ZERO;
+MAIN:
+cvt.f64.f32 %d0,%f;
+fma.rn.f64 %d1,0d40471547652b82fe,%d0,0d4338000000000000;
+mov.b64 %a0,%d1; sub.rn.f64 %d2,%d1,0d4338000000000000; neg.f64 %d2,%d2;
+fma.rn.f64 %d3,0d40471547652b82fe,%d0,%d2;
+and.b64 %a1,%a0,31; shl.b64 %a1,%a1,3; mov.u64 %a2,flash_exp2f_tab; add.u64 %a1,%a1,%a2;
+ld.const.u64 %a3,[%a1]; shl.b64 %a4,%a0,47; add.u64 %a3,%a3,%a4; mov.b64 %d4,%a3;
+fma.rn.f64 %d5,0d3ebc6af84b912394,%d3,0d3f2ebfce50fac4f3;
+mul.rn.f64 %d6,%d3,%d3;
+fma.rn.f64 %d7,0d3f962e42ff0c52d6,%d3,0d3ff0000000000000;
+fma.rn.f64 %d8,%d5,%d6,%d7; mul.rn.f64 %d9,%d8,%d4; cvt.rn.f32.f64 %f,%d9; bra RETURN;
+NONFINITE: add.rn.f32 %f,%f,%f; bra RETURN;
+OVERFLOW: mov.f32 %f,0f7f800000; bra RETURN;
+ZERO: mov.f32 %f,0f00000000;
+RETURN: st.param.f32 [result],%f; ret;
+}
+
+// Embedded state helpers use these portable F64 evaluations, not libm.
+.func (.param .f32 result) flash_state_expf(.param .f32 input) {
+.reg .f32 %f; .reg .f64 %d<10>; .reg .s32 %r<3>; .reg .u64 %a<2>; .reg .pred %p;
+ld.param.f32 %f,[input]; setp.nan.f32 %p,%f,%f; @%p bra RETURN;
+cvt.f64.f32 %d0,%f; setp.gt.f64 %p,%d0,0d40862e42fefa39ef; @%p bra INF;
+setp.lt.f64 %p,%d0,0dc0874910d52d3051; @%p bra ZERO;
+mul.rn.f64 %d1,%d0,0d3ff71547652b82fe; add.rn.f64 %d1,%d1,0d3fe0000000000000;
+cvt.rmi.s32.f64 %r0,%d1; cvt.rn.f64.s32 %d1,%r0;
+mul.rn.f64 %d2,%d1,0d3fe62e42fee00000; sub.rn.f64 %d3,%d0,%d2;
+mul.rn.f64 %d2,%d1,0d3dea39ef35793c76; sub.rn.f64 %d3,%d3,%d2;
+fma.rn.f64 %d4,0d3de6124613a86d09,%d3,0d3e21eed8eff8d898;
+fma.rn.f64 %d4,%d4,%d3,0d3e5ae64567f544e4;
+fma.rn.f64 %d4,%d4,%d3,0d3e927e4fb7789f5c;
+fma.rn.f64 %d4,%d4,%d3,0d3ec71de3a556c734;
+fma.rn.f64 %d4,%d4,%d3,0d3efa01a01a01a01a;
+fma.rn.f64 %d4,%d4,%d3,0d3f2a01a01a01a01a;
+fma.rn.f64 %d4,%d4,%d3,0d3f56c16c16c16c17;
+fma.rn.f64 %d4,%d4,%d3,0d3f81111111111111;
+fma.rn.f64 %d4,%d4,%d3,0d3fa5555555555555;
+fma.rn.f64 %d4,%d4,%d3,0d3fc5555555555555;
+fma.rn.f64 %d4,%d4,%d3,0d3fe0000000000000;
+fma.rn.f64 %d4,%d4,%d3,0d3ff0000000000000;
+mul.rn.f64 %d4,%d3,%d4; add.rn.f64 %d4,0d3ff0000000000000,%d4;
+shr.s32 %r1,%r0,1; sub.s32 %r2,%r0,%r1;
+add.s32 %r1,%r1,1023; max.s32 %r1,%r1,0; min.s32 %r1,%r1,2046;
+cvt.u64.u32 %a0,%r1; shl.b64 %a0,%a0,52; mov.b64 %d5,%a0; mul.rn.f64 %d4,%d4,%d5;
+add.s32 %r2,%r2,1023; max.s32 %r2,%r2,0; min.s32 %r2,%r2,2046;
+cvt.u64.u32 %a1,%r2; shl.b64 %a1,%a1,52; mov.b64 %d5,%a1; mul.rn.f64 %d4,%d4,%d5;
+cvt.rn.f32.f64 %f,%d4; bra RETURN;
+INF: mov.f32 %f,0f7f800000; bra RETURN;
+ZERO: mov.f32 %f,0f00000000;
+RETURN: st.param.f32 [result],%f; ret;
+}
+.func (.param .f32 result) flash_state_logf(.param .f32 input) {
+.reg .f32 %f; .reg .f64 %d<10>; .reg .u64 %a<3>; .reg .s32 %r; .reg .pred %p;
+ld.param.f32 %f,[input]; setp.nan.f32 %p,%f,%f; @%p bra RETURN;
+setp.lt.f32 %p,%f,0f00000000; @%p bra NAN;
+setp.eq.f32 %p,%f,0f00000000; @%p bra POLE;
+setp.eq.f32 %p,%f,0f7f800000; @%p bra RETURN;
+cvt.f64.f32 %d0,%f; mov.b64 %a0,%d0; shr.u64 %a1,%a0,52; cvt.u32.u64 %r,%a1; sub.s32 %r,%r,1023;
+and.b64 %a0,%a0,0x000fffffffffffff; or.b64 %a0,%a0,0x3ff0000000000000; mov.b64 %d0,%a0;
+setp.le.f64 %p,%d0,0d3ff6a09e667f3bcd; @%p bra MANTISSA;
+mul.rn.f64 %d0,%d0,0d3fe0000000000000; add.s32 %r,%r,1;
+MANTISSA: sub.rn.f64 %d1,%d0,0d3ff0000000000000; add.rn.f64 %d2,%d0,0d3ff0000000000000;
+div.rn.f64 %d3,%d1,%d2; mul.rn.f64 %d4,%d3,%d3;
+fma.rn.f64 %d5,0d3fa642c8590b2164,%d4,0d3fa8618618618618;
+fma.rn.f64 %d5,%d5,%d4,0d3faaf286bca1af28;
+fma.rn.f64 %d5,%d5,%d4,0d3fae1e1e1e1e1e1e;
+fma.rn.f64 %d5,%d5,%d4,0d3fb1111111111111;
+fma.rn.f64 %d5,%d5,%d4,0d3fb3b13b13b13b14;
+fma.rn.f64 %d5,%d5,%d4,0d3fb745d1745d1746;
+fma.rn.f64 %d5,%d5,%d4,0d3fbc71c71c71c71c;
+fma.rn.f64 %d5,%d5,%d4,0d3fc2492492492492;
+fma.rn.f64 %d5,%d5,%d4,0d3fc999999999999a;
+fma.rn.f64 %d5,%d5,%d4,0d3fd5555555555555;
+fma.rn.f64 %d5,%d5,%d4,0d3ff0000000000000;
+mul.rn.f64 %d5,%d3,%d5; mul.rn.f64 %d5,%d5,0d4000000000000000;
+cvt.rn.f64.s32 %d6,%r; mul.rn.f64 %d7,%d6,0d3fe62e42fee00000; mul.rn.f64 %d8,%d6,0d3dea39ef35793c76;
+add.rn.f64 %d5,%d5,%d8; add.rn.f64 %d5,%d7,%d5; cvt.rn.f32.f64 %f,%d5; bra RETURN;
+NAN: mov.f32 %f,0f7fc00000; bra RETURN;
+POLE: mov.f32 %f,0fff800000;
+RETURN: st.param.f32 [result],%f; ret;
+}
+
+.const .align 4 .s32 flash_inv_pio4[24] = {162,41721,10680707,-1560706194,-108827058,-2089923004,1850622997,1313084713,1142237692,355073063,704390999,-64530479,660066805,1473377588,-772459299,-181084736,886948059,-574563486,-1059364203,-614296167,1653971260,-1785119677,-1724103792,1011060801};
+.const .align 8 .f64 flash_trig_sign[4] = {0d3ff0000000000000,0dbff0000000000000,0dbff0000000000000,0d3ff0000000000000};
+.func (.param .f32 result) flash_libm_sincosf(.param .f32 input,.param .u32 want_cos) {
+.reg .u32 %r<20>; .reg .u64 %a<12>; .reg .f32 %f<2>; .reg .f64 %d<16>; .reg .pred %p<5>;
+ld.param.f32 %f0,[input]; ld.param.u32 %r1,[want_cos]; mov.b32 %r0,%f0; shr.u32 %r2,%r0,20; and.b32 %r2,%r2,2047; cvt.f64.f32 %d0,%f0;
+mov.u32 %r9,0; setp.ge.u32 %p0,%r2,1012; @%p0 bra MID_CHECK;
+setp.lt.u32 %p0,%r2,920; @%p0 bra TINY;
+mul.rn.f64 %d1,%d0,%d0; setp.ne.u32 %p0,%r1,0; @%p0 bra COS; bra SIN;
+MID_CHECK: setp.ge.u32 %p0,%r2,1071; @%p0 bra LARGE_CHECK;
+mul.rn.f64 %d2,%d0,0d41645f306dc9c883; cvt.rzi.s32.f64 %r3,%d2; add.u32 %r3,%r3,8388608; shr.s32 %r4,%r3,24;
+cvt.rn.f64.s32 %d2,%r4; neg.f64 %d2,%d2; fma.rn.f64 %d0,%d2,0d3ff921fb54442d18,%d0;
+and.b32 %r5,%r4,2; and.b32 %r6,%r4,1; and.b32 %r7,%r4,3; bra REDUCED;
+LARGE_CHECK: setp.ge.u32 %p0,%r2,2040; @%p0 bra INVALID;
+shr.u32 %r3,%r0,26; and.b32 %r3,%r3,15; shr.u32 %r4,%r0,23; and.b32 %r4,%r4,7;
+and.b32 %r5,%r0,16777215; or.b32 %r5,%r5,8388608; shl.b32 %r5,%r5,%r4;
+mul.wide.u32 %a0,%r3,4; mov.u64 %a1,flash_inv_pio4; add.u64 %a0,%a1,%a0;
+ld.const.u32 %r10,[%a0]; ld.const.u32 %r11,[%a0+16]; ld.const.u32 %r12,[%a0+32];
+mul.lo.u32 %r13,%r5,%r10; cvt.u64.u32 %a2,%r13; shl.b64 %a2,%a2,32;
+mul.wide.u32 %a3,%r5,%r11; mul.wide.u32 %a4,%r5,%r12; shr.u64 %a4,%a4,32;
+or.b64 %a2,%a2,%a4; add.u64 %a2,%a2,%a3; add.u64 %a5,%a2,2305843009213693952; shr.u64 %a5,%a5,62;
+shl.b64 %a6,%a5,62; sub.u64 %a7,%a2,%a6; cvt.rn.f64.s64 %d0,%a7; mul.rn.f64 %d0,%d0,0d3c1921fb54442d18;
+cvt.u32.u64 %r4,%a5; shr.u32 %r8,%r0,31; add.u32 %r7,%r4,%r8;
+and.b32 %r5,%r7,2; and.b32 %r6,%r4,1; and.b32 %r7,%r7,3;
+REDUCED: mul.rn.f64 %d1,%d0,%d0; xor.b32 %r8,%r6,%r1; setp.ne.u32 %p0,%r5,0; selp.u32 %r9,1,0,%p0;
+setp.ne.u32 %p0,%r8,0; @%p0 bra COS;
+mul.wide.u32 %a0,%r7,8; mov.u64 %a1,flash_trig_sign; add.u64 %a0,%a1,%a0; ld.const.f64 %d2,[%a0]; mul.rn.f64 %d0,%d0,%d2;
+SIN:
+fma.rn.f64 %d3,%d1,0dbf2994eb3774cf24,0d3f81107605230bc4;
+mul.rn.f64 %d4,%d1,%d0; mul.rn.f64 %d5,%d1,%d4;
+fma.rn.f64 %d6,%d4,0dbfc555545995a603,%d0; fma.rn.f64 %d7,%d3,%d5,%d6; cvt.rn.f32.f64 %f0,%d7; bra RETURN;
+COS:
+mov.f64 %d3,0d3ff0000000000000; mov.f64 %d4,0dbfdffffffd0c621c; mov.f64 %d5,0d3fa55553e1068f19; mov.f64 %d6,0dbf56c087e89a359d; mov.f64 %d7,0d3ef99343027bf8c3;
+setp.eq.u32 %p0,%r9,0; @%p0 bra COS_POLY;
+neg.f64 %d3,%d3; neg.f64 %d4,%d4; neg.f64 %d5,%d5; neg.f64 %d6,%d6; neg.f64 %d7,%d7;
+COS_POLY: mul.rn.f64 %d8,%d1,%d1; fma.rn.f64 %d9,%d1,%d7,%d6; mul.rn.f64 %d10,%d1,%d8;
+fma.rn.f64 %d11,%d1,%d4,%d3; fma.rn.f64 %d12,%d8,%d5,%d11; fma.rn.f64 %d13,%d9,%d10,%d12; cvt.rn.f32.f64 %f0,%d13; bra RETURN;
+TINY: setp.eq.u32 %p0,%r1,0; @%p0 bra RETURN; mov.f32 %f0,0f3f800000; bra RETURN;
+INVALID: sub.rn.f32 %f0,%f0,%f0; div.rn.f32 %f0,%f0,%f0;
+RETURN: st.param.f32 [result],%f0; ret;
+}

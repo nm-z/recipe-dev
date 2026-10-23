@@ -1,0 +1,4 @@
+KV qwen4exp.rope.dimension_sections = [11,11,10,0] n=4
+KV qwen4exp.rope.freq_base = 10000000
+KV qwen4exp.rope.dimension_count = 64
+KV qwen4exp.attention.compress_ratios = [0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0] n=49

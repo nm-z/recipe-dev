@@ -1,0 +1,8 @@
+as --64 -I . -o build/tool-resident_main.o tools/resident_main.s
+as --64 -I . -o build/flash_resident.o src/flash_resident.s
+as --64 -I . -o build/flash_gguf.o src/flash_gguf.s
+as --64 -I . -o build/sys.o src/sys.s
+as --64 -I . -o build/flash_holder.o src/flash_holder.s
+as --64 -I . -o build/flash_server.o src/flash_server.s
+as --64 -I . -o build/flash_verify.o src/flash_verify.s
+ld -o build/resident /usr/lib/crt1.o /usr/lib/crti.o build/tool-resident_main.o build/flash_resident.o build/flash_gguf.o build/cuda.o build/ptx.o build/cuda_runtime.o build/sys.o build/flash_holder.o build/flash_server.o build/flash_verify.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o

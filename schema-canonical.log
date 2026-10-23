@@ -1,0 +1,1 @@
+PASS graph_schema layers=49 tensors=1256 full_model_and_mtp=1 cuda_calls=0

@@ -1,0 +1,1 @@
+ld -o build/ggufdump /usr/lib/crt1.o /usr/lib/crti.o build/tool-ggufdump.o build/flash_resident.o build/flash_gguf.o build/flash_ple_map.o build/cuda.o build/ptx.o build/cuda_runtime.o build/sys.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o

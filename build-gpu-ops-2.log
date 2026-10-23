@@ -1,0 +1,2 @@
+as --64 -I . -o build/flash_ptx.o src/flash_ptx.s
+ld -o build/check-flash-gpu-ops /usr/lib/crt1.o /usr/lib/crti.o build/tool-check_flash_gpu_ops.o build/flash_ptx.o build/ptx.o build/cuda.o build/cuda_runtime.o build/test-cuda_identity.o build/test-test_support.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
