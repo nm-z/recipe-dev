@@ -1,0 +1,56 @@
+as --64 -I . -o build/bpe.o src/bpe.s
+as --64 -I . -o build/args.o src/args.s
+as --64 -I . -o build/bpe_unicode.o src/bpe_unicode.s
+as --64 -I . -o build/cpu.o src/cpu.s
+as --64 -I . -o build/cpu_main.o src/cpu_main.s
+as --64 -I . -o build/elf.o src/elf.s
+as --64 -I . -o build/flash_attention.o src/flash_attention.s
+as --64 -I . -o build/flash_blocks.o src/flash_blocks.s
+as --64 -I . -o build/flash_engine.o src/flash_engine.s
+as --64 -I . -o build/flash_forward.o src/flash_forward.s
+as --64 -I . -o build/flash_gguf.o src/flash_gguf.s
+as --64 -I . -o build/flash_graph.o src/flash_graph.s
+as --64 -I . -o build/flash_hc.o src/flash_hc.s
+as --64 -I . -o build/flash_holder.o src/flash_holder.s
+as --64 -I . -o build/flash_math.o src/flash_math.s
+as --64 -I . -o build/flash_micro_ptx.o src/flash_micro_ptx.s
+as --64 -I . -o build/flash_ple.o src/flash_ple.s
+as --64 -I . -o build/flash_ptx.o src/flash_ptx.s
+as --64 -I . -o build/flash_resident.o src/flash_resident.s
+as --64 -I . -o build/flash_sample.o src/flash_sample.s
+as --64 -I . -o build/flash_server.o src/flash_server.s
+as --64 -I . -o build/flash_verify.o src/flash_verify.s
+as --64 -I . -o build/main.o src/main.s
+as --64 -I . -o build/ptx_attention.o src/ptx_attention.s
+as --64 -I . -o build/ptx_f16.o src/ptx_f16.s
+as --64 -I . -o build/ptx_iq1.o src/ptx_iq1.s
+as --64 -I . -o build/ptx_iq2.o src/ptx_iq2.s
+as --64 -I . -o build/ptx_iq4.o src/ptx_iq4.s
+as --64 -I . -o build/ptx_q3.o src/ptx_q3.s
+as --64 -I . -o build/ptx_q5.o src/ptx_q5.s
+as --64 -I . -o build/ptx_transformer.o src/ptx_transformer.s
+as --64 -I . -o build/qwen.o src/qwen.s
+as --64 -I . -o build/qwen_model.o src/qwen_model.s
+as --64 -I . -o build/qwen_step.o src/qwen_step.s
+as --64 -I . -o build/qwen_weights.o src/qwen_weights.s
+make: 'build/check-qwen35-prepare' is up to date.
+as --64 -I . -o build/train.o src/train.s
+as --64 -I . -o build/x86.o src/x86.s
+./build/check-placement
+./build/check-qwen35-math
+qwen35 CPU math fixture: tiled GDN, carried state, head splits, FP64 norm sums, and stored activations passed
+placement CPU fixture: layer hop, peer exchange, per-die event workers, and failures passed
+./build/check-qwen35-decode
+./build/check-qwen35-graph
+qwen35 CPU decode fixture: ten additional layouts and retained independent IQ1/IQ2 oracle rows passed
+./build/check-qwen35-placement
+qwen35 CPU graph fixture: linear/full attention, FFN, FP16 caches, position commits, and poisoned-step cleanup passed
+./build/check-qwen35-ptx
+qwen35 CPU placement fixture: production graph/transport, upload ownership, retained cleanup failure, and capacity rejection passed; GPU calls=0
+./build/check-qwen35-reference
+qwen35 static kernel fixture: all 13 model formats emit bounded native PTX; no driver calls
+./build/check-qwen35-accept
+qwen35 archived fixture: 40 raw prompt IDs and exactly 32 generated IDs load; this is reference preparation, not model execution
+make: 'build/qwen35-decode' is up to date.
+ld -o recipe -dynamic-linker /lib64/ld-linux-x86-64.so.2 build/args.o build/bpe.o build/bpe_unicode.o build/cpu.o build/cpu_main.o build/cuda.o build/cuda_runtime.o build/elf.o build/flash_attention.o build/flash_blocks.o build/flash_engine.o build/flash_forward.o build/flash_gguf.o build/flash_graph.o build/flash_hc.o build/flash_holder.o build/flash_math.o build/flash_micro_ptx.o build/flash_ple.o build/flash_ptx.o build/flash_resident.o build/flash_sample.o build/flash_server.o build/flash_verify.o build/fmt.o build/gguf.o build/heap.o build/main.o build/placement.o build/placement_matvec.o build/ptx.o build/ptx_attention.o build/ptx_f16.o build/ptx_iq1.o build/ptx_iq2.o build/ptx_iq4.o build/ptx_q3.o build/ptx_q4.o build/ptx_q5.o build/ptx_q6.o build/ptx_transformer.o build/qwen.o build/qwen35.o build/qwen35_accept.o build/qwen35_attention.o build/qwen35_conv.o build/qwen35_decode.o build/qwen35_delta.o build/qwen35_math.o build/qwen35_place.o build/qwen35_plan.o build/qwen35_project.o build/qwen35_ptx.o build/qwen35_run.o build/qwen35_step.o build/qwen_model.o build/qwen_step.o build/qwen_weights.o build/rope.o build/sys.o build/token_ids.o build/train.o build/weights.o build/x86.o -lc -lm
+qwen35 acceptance CPU fixture: valid boundary, wrong IDs, wrong position, step failure, and wrong counts checked; no model/driver execution

@@ -1,0 +1,10 @@
+as --64 -I . -o build/test-check_placement.o tests/check_placement.s
+as --64 -I . -o build/placement.o src/placement.s
+as --64 -I . -o build/placement_matvec.o src/placement_matvec.s
+as --64 -I . -o build/test-check_qwen35_prepare.o tests/check_qwen35_prepare.s
+as --64 -I . -o build/qwen35.o src/qwen35.s
+as --64 -I . -o build/gguf.o src/gguf.s
+as --64 -I . -o build/heap.o src/heap.s
+as --64 -I . -o build/fmt.o src/fmt.s
+ld -o build/check-placement /usr/lib/crt1.o /usr/lib/crti.o build/test-check_placement.o build/test-test_support.o build/placement.o build/placement_matvec.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+ld -o build/check-qwen35-prepare /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_prepare.o build/test-test_support.o build/qwen35.o build/gguf.o build/heap.o build/sys.o build/fmt.o build/ptx.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o

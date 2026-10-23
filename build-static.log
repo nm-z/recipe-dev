@@ -1,0 +1,12 @@
+as --64 -I . -o build/tool-ggufdump.o tools/ggufdump.s
+as --64 -I . -o build/flash_resident.o src/flash_resident.s
+as --64 -I . -o build/flash_gguf.o src/flash_gguf.s
+as --64 -I . -o build/cuda.o src/cuda.s
+as --64 -I . -o build/ptx.o src/ptx.s
+as --64 -I . -o build/cuda_runtime.o src/cuda_runtime.s
+as --64 -I . -o build/sys.o src/sys.s
+as --64 -I . -o build/test-check_placement.o tests/check_placement.s
+as --64 -I . -o build/test-test_support.o tests/test_support.s
+as --64 -I . -o build/placement.o src/placement.s
+ld -o build/ggufdump /usr/lib/crt1.o /usr/lib/crti.o build/tool-ggufdump.o build/flash_resident.o build/flash_gguf.o build/cuda.o build/ptx.o build/cuda_runtime.o build/sys.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+ld -o build/check-placement /usr/lib/crt1.o /usr/lib/crti.o build/test-check_placement.o build/test-test_support.o build/placement.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o

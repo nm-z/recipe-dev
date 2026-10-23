@@ -1,0 +1,902 @@
+version 3 tensors 851 kv 50
+KV general.architecture = "qwen35"
+KV general.type = "model"
+KV general.sampling.top_k = 20
+KV general.sampling.top_p = 0.949999988
+KV general.sampling.temp = 1
+KV general.name = "Qwen3.8-27B"
+KV general.basename = "Qwen3.8-27B"
+KV general.description = "Renewal of the beloved Qwen model, delivering unmatched intelligence density."
+KV general.quantized_by = "Unsloth"
+KV general.size_label = "27B"
+KV general.license = "apache-2.0"
+KV general.repo_url = "https://huggingface.co/unsloth"
+KV general.base_model.count = 1
+KV general.base_model.0.name = "Qwen3.8 27B"
+KV general.base_model.0.organization = "Qwen"
+KV general.base_model.0.repo_url = "https://huggingface.co/Qwen/Qwen3.8-27B"
+KV general.tags = ["unsloth"] n=1
+KV qwen35.block_count = 64
+KV qwen35.context_length = 262144
+KV qwen35.embedding_length = 5120
+KV qwen35.feed_forward_length = 17408
+KV qwen35.attention.head_count = 24
+KV qwen35.attention.head_count_kv = 4
+KV qwen35.rope.dimension_sections = [11,11,10,0] n=4
+KV qwen35.rope.freq_base = 10000000
+KV qwen35.attention.layer_norm_rms_epsilon = 9.99999997e-07
+KV qwen35.attention.key_length = 256
+KV qwen35.attention.value_length = 256
+KV qwen35.nextn_predict_layers = 0
+KV qwen35.ssm.conv_kernel = 4
+KV qwen35.ssm.state_size = 128
+KV qwen35.ssm.group_count = 16
+KV qwen35.ssm.time_step_rank = 48
+KV qwen35.ssm.inner_size = 6144
+KV qwen35.full_attention_interval = 4
+KV qwen35.rope.dimension_count = 64
+KV tokenizer.ggml.model = "gpt2"
+KV tokenizer.ggml.pre = "qwen35"
+KV tokenizer.ggml.tokens = ["!","\"","#","$","%","&","'","(",")","*","+",",",...] n=248320
+KV tokenizer.ggml.token_type = [1,1,1,1,1,1,1,1,1,1,1,1,...] n=248320
+KV tokenizer.ggml.merges = ["Ġ Ġ","ĠĠ ĠĠ","i n","Ġ t","ĠĠĠĠ ĠĠĠĠ","e r","ĠĠ Ġ","o n","Ġ a","r e","a t","s t",...] n=247587
+KV tokenizer.ggml.eos_token_id = 248046
+KV tokenizer.ggml.padding_token_id = 248055
+KV tokenizer.ggml.bos_token_id = 248044
+KV general.quantization_version = 2
+KV general.file_type = 19
+KV quantize.imatrix.file = "Qwen3.8-27B-GGUF/imatrix_unsloth.gguf"
+KV quantize.imatrix.entries_count = 496
+KV quantize.imatrix.chunks_count = 1251
+KV tokenizer.chat_template = "{%- set image_count = namespace(value=0) %}\n{%- set video_count = namespace(value=0) %}\n{%- macro re..."(9993b)
+T output.weight [5120, 248320] type=11 off=0
+T output_norm.weight [5120] type=0 off=546304000
+T token_embd.weight [5120, 248320] type=10 off=546324480
+T blk.0.attn_gate.weight [5120, 6144] type=16 off=963502080
+T blk.0.attn_norm.weight [5120] type=0 off=971612160
+T blk.0.attn_qkv.weight [5120, 10240] type=16 off=971632640
+T blk.0.ffn_down.weight [17408, 5120] type=19 off=985149440
+T blk.0.ffn_gate.weight [5120, 17408] type=19 off=1002557440
+T blk.0.ffn_up.weight [5120, 17408] type=19 off=1019965440
+T blk.0.post_attention_norm.weight [5120] type=0 off=1037373440
+T blk.0.ssm_a [48] type=0 off=1037393920
+T blk.0.ssm_alpha.weight [5120, 48] type=8 off=1037394112
+T blk.0.ssm_beta.weight [5120, 48] type=8 off=1037655232
+T blk.0.ssm_conv1d.weight [4, 10240] type=0 off=1037916352
+T blk.0.ssm_dt.bias [48] type=0 off=1038080192
+T blk.0.ssm_norm.weight [128] type=0 off=1038080384
+T blk.0.ssm_out.weight [6144, 5120] type=18 off=1038080896
+T blk.1.attn_gate.weight [5120, 6144] type=16 off=1050123136
+T blk.1.attn_norm.weight [5120] type=0 off=1058233216
+T blk.1.attn_qkv.weight [5120, 10240] type=29 off=1058253696
+T blk.1.ffn_down.weight [17408, 5120] type=19 off=1069722496
+T blk.1.ffn_gate.weight [5120, 17408] type=19 off=1087130496
+T blk.1.ffn_up.weight [5120, 17408] type=19 off=1104538496
+T blk.1.post_attention_norm.weight [5120] type=0 off=1121946496
+T blk.1.ssm_a [48] type=0 off=1121966976
+T blk.1.ssm_alpha.weight [5120, 48] type=8 off=1121967168
+T blk.1.ssm_beta.weight [5120, 48] type=8 off=1122228288
+T blk.1.ssm_conv1d.weight [4, 10240] type=0 off=1122489408
+T blk.1.ssm_dt.bias [48] type=0 off=1122653248
+T blk.1.ssm_norm.weight [128] type=0 off=1122653440
+T blk.1.ssm_out.weight [6144, 5120] type=18 off=1122653952
+T blk.2.attn_gate.weight [5120, 6144] type=16 off=1134696192
+T blk.2.attn_norm.weight [5120] type=0 off=1142806272
+T blk.2.attn_qkv.weight [5120, 10240] type=29 off=1142826752
+T blk.2.ffn_down.weight [17408, 5120] type=16 off=1154295552
+T blk.2.ffn_gate.weight [5120, 17408] type=19 off=1177274112
+T blk.2.ffn_up.weight [5120, 17408] type=19 off=1194682112
+T blk.2.post_attention_norm.weight [5120] type=0 off=1212090112
+T blk.2.ssm_a [48] type=0 off=1212110592
+T blk.2.ssm_alpha.weight [5120, 48] type=8 off=1212110784
+T blk.2.ssm_beta.weight [5120, 48] type=8 off=1212371904
+T blk.2.ssm_conv1d.weight [4, 10240] type=0 off=1212633024
+T blk.2.ssm_dt.bias [48] type=0 off=1212796864
+T blk.2.ssm_norm.weight [128] type=0 off=1212797056
+T blk.2.ssm_out.weight [6144, 5120] type=18 off=1212797568
+T blk.3.attn_k.weight [5120, 1024] type=18 off=1224839808
+T blk.3.attn_k_norm.weight [256] type=0 off=1226846848
+T blk.3.attn_norm.weight [5120] type=0 off=1226847872
+T blk.3.attn_output.weight [6144, 5120] type=17 off=1226868352
+T blk.3.attn_q.weight [5120, 12288] type=10 off=1235961472
+T blk.3.attn_q_norm.weight [256] type=0 off=1256605312
+T blk.3.attn_v.weight [5120, 1024] type=12 off=1256606336
+T blk.3.ffn_down.weight [17408, 5120] type=16 off=1259555456
+T blk.3.ffn_gate.weight [5120, 17408] type=19 off=1282534016
+T blk.3.ffn_up.weight [5120, 17408] type=19 off=1299942016
+T blk.3.post_attention_norm.weight [5120] type=0 off=1317350016
+T blk.4.attn_gate.weight [5120, 6144] type=22 off=1317370496
+T blk.4.attn_norm.weight [5120] type=0 off=1327446656
+T blk.4.attn_qkv.weight [5120, 10240] type=29 off=1327467136
+T blk.4.ffn_down.weight [17408, 5120] type=19 off=1338935936
+T blk.4.ffn_gate.weight [5120, 17408] type=19 off=1356343936
+T blk.4.ffn_up.weight [5120, 17408] type=19 off=1373751936
+T blk.4.post_attention_norm.weight [5120] type=0 off=1391159936
+T blk.4.ssm_a [48] type=0 off=1391180416
+T blk.4.ssm_alpha.weight [5120, 48] type=8 off=1391180608
+T blk.4.ssm_beta.weight [5120, 48] type=8 off=1391441728
+T blk.4.ssm_conv1d.weight [4, 10240] type=0 off=1391702848
+T blk.4.ssm_dt.bias [48] type=0 off=1391866688
+T blk.4.ssm_norm.weight [128] type=0 off=1391866880
+T blk.4.ssm_out.weight [6144, 5120] type=22 off=1391867392
+T blk.5.attn_gate.weight [5120, 6144] type=16 off=1401943552
+T blk.5.attn_norm.weight [5120] type=0 off=1410053632
+T blk.5.attn_qkv.weight [5120, 10240] type=16 off=1410074112
+T blk.5.ffn_down.weight [17408, 5120] type=19 off=1423590912
+T blk.5.ffn_gate.weight [5120, 17408] type=19 off=1440998912
+T blk.5.ffn_up.weight [5120, 17408] type=19 off=1458406912
+T blk.5.post_attention_norm.weight [5120] type=0 off=1475814912
+T blk.5.ssm_a [48] type=0 off=1475835392
+T blk.5.ssm_alpha.weight [5120, 48] type=8 off=1475835584
+T blk.5.ssm_beta.weight [5120, 48] type=8 off=1476096704
+T blk.5.ssm_conv1d.weight [4, 10240] type=0 off=1476357824
+T blk.5.ssm_dt.bias [48] type=0 off=1476521664
+T blk.5.ssm_norm.weight [128] type=0 off=1476521856
+T blk.5.ssm_out.weight [6144, 5120] type=16 off=1476522368
+T blk.6.attn_gate.weight [5120, 6144] type=16 off=1484632448
+T blk.6.attn_norm.weight [5120] type=0 off=1492742528
+T blk.6.attn_qkv.weight [5120, 10240] type=29 off=1492763008
+T blk.6.ffn_down.weight [17408, 5120] type=19 off=1504231808
+T blk.6.ffn_gate.weight [5120, 17408] type=19 off=1521639808
+T blk.6.ffn_up.weight [5120, 17408] type=19 off=1539047808
+T blk.6.post_attention_norm.weight [5120] type=0 off=1556455808
+T blk.6.ssm_a [48] type=0 off=1556476288
+T blk.6.ssm_alpha.weight [5120, 48] type=8 off=1556476480
+T blk.6.ssm_beta.weight [5120, 48] type=8 off=1556737600
+T blk.6.ssm_conv1d.weight [4, 10240] type=0 off=1556998720
+T blk.6.ssm_dt.bias [48] type=0 off=1557162560
+T blk.6.ssm_norm.weight [128] type=0 off=1557162752
+T blk.6.ssm_out.weight [6144, 5120] type=16 off=1557163264
+T blk.7.attn_k.weight [5120, 1024] type=17 off=1565273344
+T blk.7.attn_k_norm.weight [256] type=0 off=1566788864
+T blk.7.attn_norm.weight [5120] type=0 off=1566789888
+T blk.7.attn_output.weight [6144, 5120] type=29 off=1566810368
+T blk.7.attn_q.weight [5120, 12288] type=16 off=1573691648
+T blk.7.attn_q_norm.weight [256] type=0 off=1589911808
+T blk.7.attn_v.weight [5120, 1024] type=17 off=1589912832
+T blk.7.ffn_down.weight [17408, 5120] type=19 off=1591428352
+T blk.7.ffn_gate.weight [5120, 17408] type=19 off=1608836352
+T blk.7.ffn_up.weight [5120, 17408] type=19 off=1626244352
+T blk.7.post_attention_norm.weight [5120] type=0 off=1643652352
+T blk.8.attn_gate.weight [5120, 6144] type=16 off=1643672832
+T blk.8.attn_norm.weight [5120] type=0 off=1651782912
+T blk.8.attn_qkv.weight [5120, 10240] type=19 off=1651803392
+T blk.8.ffn_down.weight [17408, 5120] type=19 off=1662043392
+T blk.8.ffn_gate.weight [5120, 17408] type=19 off=1679451392
+T blk.8.ffn_up.weight [5120, 17408] type=19 off=1696859392
+T blk.8.post_attention_norm.weight [5120] type=0 off=1714267392
+T blk.8.ssm_a [48] type=0 off=1714287872
+T blk.8.ssm_alpha.weight [5120, 48] type=8 off=1714288064
+T blk.8.ssm_beta.weight [5120, 48] type=8 off=1714549184
+T blk.8.ssm_conv1d.weight [4, 10240] type=0 off=1714810304
+T blk.8.ssm_dt.bias [48] type=0 off=1714974144
+T blk.8.ssm_norm.weight [128] type=0 off=1714974336
+T blk.8.ssm_out.weight [6144, 5120] type=19 off=1714974848
+T blk.9.attn_gate.weight [5120, 6144] type=29 off=1721118848
+T blk.9.attn_norm.weight [5120] type=0 off=1728000128
+T blk.9.attn_qkv.weight [5120, 10240] type=19 off=1728020608
+T blk.9.ffn_down.weight [17408, 5120] type=19 off=1738260608
+T blk.9.ffn_gate.weight [5120, 17408] type=19 off=1755668608
+T blk.9.ffn_up.weight [5120, 17408] type=19 off=1773076608
+T blk.9.post_attention_norm.weight [5120] type=0 off=1790484608
+T blk.9.ssm_a [48] type=0 off=1790505088
+T blk.9.ssm_alpha.weight [5120, 48] type=8 off=1790505280
+T blk.9.ssm_beta.weight [5120, 48] type=8 off=1790766400
+T blk.9.ssm_conv1d.weight [4, 10240] type=0 off=1791027520
+T blk.9.ssm_dt.bias [48] type=0 off=1791191360
+T blk.9.ssm_norm.weight [128] type=0 off=1791191552
+T blk.9.ssm_out.weight [6144, 5120] type=16 off=1791192064
+T blk.10.attn_gate.weight [5120, 6144] type=19 off=1799302144
+T blk.10.attn_norm.weight [5120] type=0 off=1805446144
+T blk.10.attn_qkv.weight [5120, 10240] type=19 off=1805466624
+T blk.10.ffn_down.weight [17408, 5120] type=19 off=1815706624
+T blk.10.ffn_gate.weight [5120, 17408] type=19 off=1833114624
+T blk.10.ffn_up.weight [5120, 17408] type=19 off=1850522624
+T blk.10.post_attention_norm.weight [5120] type=0 off=1867930624
+T blk.10.ssm_a [48] type=0 off=1867951104
+T blk.10.ssm_alpha.weight [5120, 48] type=8 off=1867951296
+T blk.10.ssm_beta.weight [5120, 48] type=8 off=1868212416
+T blk.10.ssm_conv1d.weight [4, 10240] type=0 off=1868473536
+T blk.10.ssm_dt.bias [48] type=0 off=1868637376
+T blk.10.ssm_norm.weight [128] type=0 off=1868637568
+T blk.10.ssm_out.weight [6144, 5120] type=19 off=1868638080
+T blk.11.attn_k.weight [5120, 1024] type=17 off=1874782080
+T blk.11.attn_k_norm.weight [256] type=0 off=1876297600
+T blk.11.attn_norm.weight [5120] type=0 off=1876298624
+T blk.11.attn_output.weight [6144, 5120] type=29 off=1876319104
+T blk.11.attn_q.weight [5120, 12288] type=19 off=1883200384
+T blk.11.attn_q_norm.weight [256] type=0 off=1895488384
+T blk.11.attn_v.weight [5120, 1024] type=18 off=1895489408
+T blk.11.ffn_down.weight [17408, 5120] type=19 off=1897496448
+T blk.11.ffn_gate.weight [5120, 17408] type=19 off=1914904448
+T blk.11.ffn_up.weight [5120, 17408] type=19 off=1932312448
+T blk.11.post_attention_norm.weight [5120] type=0 off=1949720448
+T blk.12.attn_gate.weight [5120, 6144] type=19 off=1949740928
+T blk.12.attn_norm.weight [5120] type=0 off=1955884928
+T blk.12.attn_qkv.weight [5120, 10240] type=19 off=1955905408
+T blk.12.ffn_down.weight [17408, 5120] type=19 off=1966145408
+T blk.12.ffn_gate.weight [5120, 17408] type=19 off=1983553408
+T blk.12.ffn_up.weight [5120, 17408] type=19 off=2000961408
+T blk.12.post_attention_norm.weight [5120] type=0 off=2018369408
+T blk.12.ssm_a [48] type=0 off=2018389888
+T blk.12.ssm_alpha.weight [5120, 48] type=8 off=2018390080
+T blk.12.ssm_beta.weight [5120, 48] type=8 off=2018651200
+T blk.12.ssm_conv1d.weight [4, 10240] type=0 off=2018912320
+T blk.12.ssm_dt.bias [48] type=0 off=2019076160
+T blk.12.ssm_norm.weight [128] type=0 off=2019076352
+T blk.12.ssm_out.weight [6144, 5120] type=19 off=2019076864
+T blk.13.attn_gate.weight [5120, 6144] type=29 off=2025220864
+T blk.13.attn_norm.weight [5120] type=0 off=2032102144
+T blk.13.attn_qkv.weight [5120, 10240] type=19 off=2032122624
+T blk.13.ffn_down.weight [17408, 5120] type=19 off=2042362624
+T blk.13.ffn_gate.weight [5120, 17408] type=19 off=2059770624
+T blk.13.ffn_up.weight [5120, 17408] type=19 off=2077178624
+T blk.13.post_attention_norm.weight [5120] type=0 off=2094586624
+T blk.13.ssm_a [48] type=0 off=2094607104
+T blk.13.ssm_alpha.weight [5120, 48] type=8 off=2094607296
+T blk.13.ssm_beta.weight [5120, 48] type=8 off=2094868416
+T blk.13.ssm_conv1d.weight [4, 10240] type=0 off=2095129536
+T blk.13.ssm_dt.bias [48] type=0 off=2095293376
+T blk.13.ssm_norm.weight [128] type=0 off=2095293568
+T blk.13.ssm_out.weight [6144, 5120] type=29 off=2095294080
+T blk.14.attn_gate.weight [5120, 6144] type=19 off=2102175360
+T blk.14.attn_norm.weight [5120] type=0 off=2108319360
+T blk.14.attn_qkv.weight [5120, 10240] type=19 off=2108339840
+T blk.14.ffn_down.weight [17408, 5120] type=19 off=2118579840
+T blk.14.ffn_gate.weight [5120, 17408] type=19 off=2135987840
+T blk.14.ffn_up.weight [5120, 17408] type=19 off=2153395840
+T blk.14.post_attention_norm.weight [5120] type=0 off=2170803840
+T blk.14.ssm_a [48] type=0 off=2170824320
+T blk.14.ssm_alpha.weight [5120, 48] type=8 off=2170824512
+T blk.14.ssm_beta.weight [5120, 48] type=8 off=2171085632
+T blk.14.ssm_conv1d.weight [4, 10240] type=0 off=2171346752
+T blk.14.ssm_dt.bias [48] type=0 off=2171510592
+T blk.14.ssm_norm.weight [128] type=0 off=2171510784
+T blk.14.ssm_out.weight [6144, 5120] type=19 off=2171511296
+T blk.15.attn_k.weight [5120, 1024] type=17 off=2177655296
+T blk.15.attn_k_norm.weight [256] type=0 off=2179170816
+T blk.15.attn_norm.weight [5120] type=0 off=2179171840
+T blk.15.attn_output.weight [6144, 5120] type=19 off=2179192320
+T blk.15.attn_q.weight [5120, 12288] type=19 off=2185336320
+T blk.15.attn_q_norm.weight [256] type=0 off=2197624320
+T blk.15.attn_v.weight [5120, 1024] type=10 off=2197625344
+T blk.15.ffn_down.weight [17408, 5120] type=19 off=2199345664
+T blk.15.ffn_gate.weight [5120, 17408] type=19 off=2216753664
+T blk.15.ffn_up.weight [5120, 17408] type=19 off=2234161664
+T blk.15.post_attention_norm.weight [5120] type=0 off=2251569664
+T blk.16.attn_gate.weight [5120, 6144] type=19 off=2251590144
+T blk.16.attn_norm.weight [5120] type=0 off=2257734144
+T blk.16.attn_qkv.weight [5120, 10240] type=19 off=2257754624
+T blk.16.ffn_down.weight [17408, 5120] type=19 off=2267994624
+T blk.16.ffn_gate.weight [5120, 17408] type=19 off=2285402624
+T blk.16.ffn_up.weight [5120, 17408] type=19 off=2302810624
+T blk.16.post_attention_norm.weight [5120] type=0 off=2320218624
+T blk.16.ssm_a [48] type=0 off=2320239104
+T blk.16.ssm_alpha.weight [5120, 48] type=8 off=2320239296
+T blk.16.ssm_beta.weight [5120, 48] type=8 off=2320500416
+T blk.16.ssm_conv1d.weight [4, 10240] type=0 off=2320761536
+T blk.16.ssm_dt.bias [48] type=0 off=2320925376
+T blk.16.ssm_norm.weight [128] type=0 off=2320925568
+T blk.16.ssm_out.weight [6144, 5120] type=19 off=2320926080
+T blk.17.attn_gate.weight [5120, 6144] type=19 off=2327070080
+T blk.17.attn_norm.weight [5120] type=0 off=2333214080
+T blk.17.attn_qkv.weight [5120, 10240] type=19 off=2333234560
+T blk.17.ffn_down.weight [17408, 5120] type=19 off=2343474560
+T blk.17.ffn_gate.weight [5120, 17408] type=19 off=2360882560
+T blk.17.ffn_up.weight [5120, 17408] type=19 off=2378290560
+T blk.17.post_attention_norm.weight [5120] type=0 off=2395698560
+T blk.17.ssm_a [48] type=0 off=2395719040
+T blk.17.ssm_alpha.weight [5120, 48] type=8 off=2395719232
+T blk.17.ssm_beta.weight [5120, 48] type=8 off=2395980352
+T blk.17.ssm_conv1d.weight [4, 10240] type=0 off=2396241472
+T blk.17.ssm_dt.bias [48] type=0 off=2396405312
+T blk.17.ssm_norm.weight [128] type=0 off=2396405504
+T blk.17.ssm_out.weight [6144, 5120] type=16 off=2396406016
+T blk.18.attn_gate.weight [5120, 6144] type=19 off=2404516096
+T blk.18.attn_norm.weight [5120] type=0 off=2410660096
+T blk.18.attn_qkv.weight [5120, 10240] type=29 off=2410680576
+T blk.18.ffn_down.weight [17408, 5120] type=19 off=2422149376
+T blk.18.ffn_gate.weight [5120, 17408] type=19 off=2439557376
+T blk.18.ffn_up.weight [5120, 17408] type=19 off=2456965376
+T blk.18.post_attention_norm.weight [5120] type=0 off=2474373376
+T blk.18.ssm_a [48] type=0 off=2474393856
+T blk.18.ssm_alpha.weight [5120, 48] type=8 off=2474394048
+T blk.18.ssm_beta.weight [5120, 48] type=8 off=2474655168
+T blk.18.ssm_conv1d.weight [4, 10240] type=0 off=2474916288
+T blk.18.ssm_dt.bias [48] type=0 off=2475080128
+T blk.18.ssm_norm.weight [128] type=0 off=2475080320
+T blk.18.ssm_out.weight [6144, 5120] type=19 off=2475080832
+T blk.19.attn_k.weight [5120, 1024] type=10 off=2481224832
+T blk.19.attn_k_norm.weight [256] type=0 off=2482945152
+T blk.19.attn_norm.weight [5120] type=0 off=2482946176
+T blk.19.attn_output.weight [6144, 5120] type=16 off=2482966656
+T blk.19.attn_q.weight [5120, 12288] type=19 off=2491076736
+T blk.19.attn_q_norm.weight [256] type=0 off=2503364736
+T blk.19.attn_v.weight [5120, 1024] type=21 off=2503365760
+T blk.19.ffn_down.weight [17408, 5120] type=19 off=2505618560
+T blk.19.ffn_gate.weight [5120, 17408] type=19 off=2523026560
+T blk.19.ffn_up.weight [5120, 17408] type=19 off=2540434560
+T blk.19.post_attention_norm.weight [5120] type=0 off=2557842560
+T blk.20.attn_gate.weight [5120, 6144] type=29 off=2557863040
+T blk.20.attn_norm.weight [5120] type=0 off=2564744320
+T blk.20.attn_qkv.weight [5120, 10240] type=29 off=2564764800
+T blk.20.ffn_down.weight [17408, 5120] type=16 off=2576233600
+T blk.20.ffn_gate.weight [5120, 17408] type=29 off=2599212160
+T blk.20.ffn_up.weight [5120, 17408] type=19 off=2618709120
+T blk.20.post_attention_norm.weight [5120] type=0 off=2636117120
+T blk.20.ssm_a [48] type=0 off=2636137600
+T blk.20.ssm_alpha.weight [5120, 48] type=8 off=2636137792
+T blk.20.ssm_beta.weight [5120, 48] type=8 off=2636398912
+T blk.20.ssm_conv1d.weight [4, 10240] type=0 off=2636660032
+T blk.20.ssm_dt.bias [48] type=0 off=2636823872
+T blk.20.ssm_norm.weight [128] type=0 off=2636824064
+T blk.20.ssm_out.weight [6144, 5120] type=22 off=2636824576
+T blk.21.attn_gate.weight [5120, 6144] type=16 off=2646900736
+T blk.21.attn_norm.weight [5120] type=0 off=2655010816
+T blk.21.attn_qkv.weight [5120, 10240] type=16 off=2655031296
+T blk.21.ffn_down.weight [17408, 5120] type=17 off=2668548096
+T blk.21.ffn_gate.weight [5120, 17408] type=19 off=2694311936
+T blk.21.ffn_up.weight [5120, 17408] type=19 off=2711719936
+T blk.21.post_attention_norm.weight [5120] type=0 off=2729127936
+T blk.21.ssm_a [48] type=0 off=2729148416
+T blk.21.ssm_alpha.weight [5120, 48] type=8 off=2729148608
+T blk.21.ssm_beta.weight [5120, 48] type=8 off=2729409728
+T blk.21.ssm_conv1d.weight [4, 10240] type=0 off=2729670848
+T blk.21.ssm_dt.bias [48] type=0 off=2729834688
+T blk.21.ssm_norm.weight [128] type=0 off=2729834880
+T blk.21.ssm_out.weight [6144, 5120] type=17 off=2729835392
+T blk.22.attn_gate.weight [5120, 6144] type=17 off=2738928512
+T blk.22.attn_norm.weight [5120] type=0 off=2748021632
+T blk.22.attn_qkv.weight [5120, 10240] type=19 off=2748042112
+T blk.22.ffn_down.weight [17408, 5120] type=16 off=2758282112
+T blk.22.ffn_gate.weight [5120, 17408] type=16 off=2781260672
+T blk.22.ffn_up.weight [5120, 17408] type=16 off=2804239232
+T blk.22.post_attention_norm.weight [5120] type=0 off=2827217792
+T blk.22.ssm_a [48] type=0 off=2827238272
+T blk.22.ssm_alpha.weight [5120, 48] type=8 off=2827238464
+T blk.22.ssm_beta.weight [5120, 48] type=8 off=2827499584
+T blk.22.ssm_conv1d.weight [4, 10240] type=0 off=2827760704
+T blk.22.ssm_dt.bias [48] type=0 off=2827924544
+T blk.22.ssm_norm.weight [128] type=0 off=2827924736
+T blk.22.ssm_out.weight [6144, 5120] type=22 off=2827925248
+T blk.23.attn_k.weight [5120, 1024] type=18 off=2838001408
+T blk.23.attn_k_norm.weight [256] type=0 off=2840008448
+T blk.23.attn_norm.weight [5120] type=0 off=2840009472
+T blk.23.attn_output.weight [6144, 5120] type=22 off=2840029952
+T blk.23.attn_q.weight [5120, 12288] type=16 off=2850106112
+T blk.23.attn_q_norm.weight [256] type=0 off=2866326272
+T blk.23.attn_v.weight [5120, 1024] type=21 off=2866327296
+T blk.23.ffn_down.weight [17408, 5120] type=16 off=2868580096
+T blk.23.ffn_gate.weight [5120, 17408] type=16 off=2891558656
+T blk.23.ffn_up.weight [5120, 17408] type=16 off=2914537216
+T blk.23.post_attention_norm.weight [5120] type=0 off=2937515776
+T blk.24.attn_gate.weight [5120, 6144] type=22 off=2937536256
+T blk.24.attn_norm.weight [5120] type=0 off=2947612416
+T blk.24.attn_qkv.weight [5120, 10240] type=17 off=2947632896
+T blk.24.ffn_down.weight [17408, 5120] type=22 off=2962788096
+T blk.24.ffn_gate.weight [5120, 17408] type=16 off=2991337216
+T blk.24.ffn_up.weight [5120, 17408] type=16 off=3014315776
+T blk.24.post_attention_norm.weight [5120] type=0 off=3037294336
+T blk.24.ssm_a [48] type=0 off=3037314816
+T blk.24.ssm_alpha.weight [5120, 48] type=8 off=3037315008
+T blk.24.ssm_beta.weight [5120, 48] type=8 off=3037576128
+T blk.24.ssm_conv1d.weight [4, 10240] type=0 off=3037837248
+T blk.24.ssm_dt.bias [48] type=0 off=3038001088
+T blk.24.ssm_norm.weight [128] type=0 off=3038001280
+T blk.24.ssm_out.weight [6144, 5120] type=22 off=3038001792
+T blk.25.attn_gate.weight [5120, 6144] type=22 off=3048077952
+T blk.25.attn_norm.weight [5120] type=0 off=3058154112
+T blk.25.attn_qkv.weight [5120, 10240] type=29 off=3058174592
+T blk.25.ffn_down.weight [17408, 5120] type=16 off=3069643392
+T blk.25.ffn_gate.weight [5120, 17408] type=16 off=3092621952
+T blk.25.ffn_up.weight [5120, 17408] type=17 off=3115600512
+T blk.25.post_attention_norm.weight [5120] type=0 off=3141364352
+T blk.25.ssm_a [48] type=0 off=3141384832
+T blk.25.ssm_alpha.weight [5120, 48] type=8 off=3141385024
+T blk.25.ssm_beta.weight [5120, 48] type=8 off=3141646144
+T blk.25.ssm_conv1d.weight [4, 10240] type=0 off=3141907264
+T blk.25.ssm_dt.bias [48] type=0 off=3142071104
+T blk.25.ssm_norm.weight [128] type=0 off=3142071296
+T blk.25.ssm_out.weight [6144, 5120] type=17 off=3142071808
+T blk.26.attn_gate.weight [5120, 6144] type=16 off=3151164928
+T blk.26.attn_norm.weight [5120] type=0 off=3159275008
+T blk.26.attn_qkv.weight [5120, 10240] type=17 off=3159295488
+T blk.26.ffn_down.weight [17408, 5120] type=16 off=3174450688
+T blk.26.ffn_gate.weight [5120, 17408] type=16 off=3197429248
+T blk.26.ffn_up.weight [5120, 17408] type=17 off=3220407808
+T blk.26.post_attention_norm.weight [5120] type=0 off=3246171648
+T blk.26.ssm_a [48] type=0 off=3246192128
+T blk.26.ssm_alpha.weight [5120, 48] type=8 off=3246192320
+T blk.26.ssm_beta.weight [5120, 48] type=8 off=3246453440
+T blk.26.ssm_conv1d.weight [4, 10240] type=0 off=3246714560
+T blk.26.ssm_dt.bias [48] type=0 off=3246878400
+T blk.26.ssm_norm.weight [128] type=0 off=3246878592
+T blk.26.ssm_out.weight [6144, 5120] type=22 off=3246879104
+T blk.27.attn_k.weight [5120, 1024] type=18 off=3256955264
+T blk.27.attn_k_norm.weight [256] type=0 off=3258962304
+T blk.27.attn_norm.weight [5120] type=0 off=3258963328
+T blk.27.attn_output.weight [6144, 5120] type=18 off=3258983808
+T blk.27.attn_q.weight [5120, 12288] type=16 off=3271026048
+T blk.27.attn_q_norm.weight [256] type=0 off=3287246208
+T blk.27.attn_v.weight [5120, 1024] type=23 off=3287247232
+T blk.27.ffn_down.weight [17408, 5120] type=16 off=3290032512
+T blk.27.ffn_gate.weight [5120, 17408] type=16 off=3313011072
+T blk.27.ffn_up.weight [5120, 17408] type=16 off=3335989632
+T blk.27.post_attention_norm.weight [5120] type=0 off=3358968192
+T blk.28.attn_gate.weight [5120, 6144] type=16 off=3358988672
+T blk.28.attn_norm.weight [5120] type=0 off=3367098752
+T blk.28.attn_qkv.weight [5120, 10240] type=17 off=3367119232
+T blk.28.ffn_down.weight [17408, 5120] type=16 off=3382274432
+T blk.28.ffn_gate.weight [5120, 17408] type=19 off=3405252992
+T blk.28.ffn_up.weight [5120, 17408] type=17 off=3422660992
+T blk.28.post_attention_norm.weight [5120] type=0 off=3448424832
+T blk.28.ssm_a [48] type=0 off=3448445312
+T blk.28.ssm_alpha.weight [5120, 48] type=8 off=3448445504
+T blk.28.ssm_beta.weight [5120, 48] type=8 off=3448706624
+T blk.28.ssm_conv1d.weight [4, 10240] type=0 off=3448967744
+T blk.28.ssm_dt.bias [48] type=0 off=3449131584
+T blk.28.ssm_norm.weight [128] type=0 off=3449131776
+T blk.28.ssm_out.weight [6144, 5120] type=16 off=3449132288
+T blk.29.attn_gate.weight [5120, 6144] type=16 off=3457242368
+T blk.29.attn_norm.weight [5120] type=0 off=3465352448
+T blk.29.attn_qkv.weight [5120, 10240] type=16 off=3465372928
+T blk.29.ffn_down.weight [17408, 5120] type=16 off=3478889728
+T blk.29.ffn_gate.weight [5120, 17408] type=16 off=3501868288
+T blk.29.ffn_up.weight [5120, 17408] type=16 off=3524846848
+T blk.29.post_attention_norm.weight [5120] type=0 off=3547825408
+T blk.29.ssm_a [48] type=0 off=3547845888
+T blk.29.ssm_alpha.weight [5120, 48] type=8 off=3547846080
+T blk.29.ssm_beta.weight [5120, 48] type=8 off=3548107200
+T blk.29.ssm_conv1d.weight [4, 10240] type=0 off=3548368320
+T blk.29.ssm_dt.bias [48] type=0 off=3548532160
+T blk.29.ssm_norm.weight [128] type=0 off=3548532352
+T blk.29.ssm_out.weight [6144, 5120] type=16 off=3548532864
+T blk.30.attn_gate.weight [5120, 6144] type=16 off=3556642944
+T blk.30.attn_norm.weight [5120] type=0 off=3564753024
+T blk.30.attn_qkv.weight [5120, 10240] type=16 off=3564773504
+T blk.30.ffn_down.weight [17408, 5120] type=16 off=3578290304
+T blk.30.ffn_gate.weight [5120, 17408] type=29 off=3601268864
+T blk.30.ffn_up.weight [5120, 17408] type=29 off=3620765824
+T blk.30.post_attention_norm.weight [5120] type=0 off=3640262784
+T blk.30.ssm_a [48] type=0 off=3640283264
+T blk.30.ssm_alpha.weight [5120, 48] type=8 off=3640283456
+T blk.30.ssm_beta.weight [5120, 48] type=8 off=3640544576
+T blk.30.ssm_conv1d.weight [4, 10240] type=0 off=3640805696
+T blk.30.ssm_dt.bias [48] type=0 off=3640969536
+T blk.30.ssm_norm.weight [128] type=0 off=3640969728
+T blk.30.ssm_out.weight [6144, 5120] type=22 off=3640970240
+T blk.31.attn_k.weight [5120, 1024] type=18 off=3651046400
+T blk.31.attn_k_norm.weight [256] type=0 off=3653053440
+T blk.31.attn_norm.weight [5120] type=0 off=3653054464
+T blk.31.attn_output.weight [6144, 5120] type=18 off=3653074944
+T blk.31.attn_q.weight [5120, 12288] type=16 off=3665117184
+T blk.31.attn_q_norm.weight [256] type=0 off=3681337344
+T blk.31.attn_v.weight [5120, 1024] type=23 off=3681338368
+T blk.31.ffn_down.weight [17408, 5120] type=19 off=3684123648
+T blk.31.ffn_gate.weight [5120, 17408] type=19 off=3701531648
+T blk.31.ffn_up.weight [5120, 17408] type=19 off=3718939648
+T blk.31.post_attention_norm.weight [5120] type=0 off=3736347648
+T blk.32.attn_gate.weight [5120, 6144] type=17 off=3736368128
+T blk.32.attn_norm.weight [5120] type=0 off=3745461248
+T blk.32.attn_qkv.weight [5120, 10240] type=16 off=3745481728
+T blk.32.ffn_down.weight [17408, 5120] type=19 off=3758998528
+T blk.32.ffn_gate.weight [5120, 17408] type=19 off=3776406528
+T blk.32.ffn_up.weight [5120, 17408] type=16 off=3793814528
+T blk.32.post_attention_norm.weight [5120] type=0 off=3816793088
+T blk.32.ssm_a [48] type=0 off=3816813568
+T blk.32.ssm_alpha.weight [5120, 48] type=8 off=3816813760
+T blk.32.ssm_beta.weight [5120, 48] type=8 off=3817074880
+T blk.32.ssm_conv1d.weight [4, 10240] type=0 off=3817336000
+T blk.32.ssm_dt.bias [48] type=0 off=3817499840
+T blk.32.ssm_norm.weight [128] type=0 off=3817500032
+T blk.32.ssm_out.weight [6144, 5120] type=17 off=3817500544
+T blk.33.attn_gate.weight [5120, 6144] type=16 off=3826593664
+T blk.33.attn_norm.weight [5120] type=0 off=3834703744
+T blk.33.attn_qkv.weight [5120, 10240] type=16 off=3834724224
+T blk.33.ffn_down.weight [17408, 5120] type=16 off=3848241024
+T blk.33.ffn_gate.weight [5120, 17408] type=19 off=3871219584
+T blk.33.ffn_up.weight [5120, 17408] type=16 off=3888627584
+T blk.33.post_attention_norm.weight [5120] type=0 off=3911606144
+T blk.33.ssm_a [48] type=0 off=3911626624
+T blk.33.ssm_alpha.weight [5120, 48] type=8 off=3911626816
+T blk.33.ssm_beta.weight [5120, 48] type=8 off=3911887936
+T blk.33.ssm_conv1d.weight [4, 10240] type=0 off=3912149056
+T blk.33.ssm_dt.bias [48] type=0 off=3912312896
+T blk.33.ssm_norm.weight [128] type=0 off=3912313088
+T blk.33.ssm_out.weight [6144, 5120] type=16 off=3912313600
+T blk.34.attn_gate.weight [5120, 6144] type=16 off=3920423680
+T blk.34.attn_norm.weight [5120] type=0 off=3928533760
+T blk.34.attn_qkv.weight [5120, 10240] type=16 off=3928554240
+T blk.34.ffn_down.weight [17408, 5120] type=16 off=3942071040
+T blk.34.ffn_gate.weight [5120, 17408] type=19 off=3965049600
+T blk.34.ffn_up.weight [5120, 17408] type=16 off=3982457600
+T blk.34.post_attention_norm.weight [5120] type=0 off=4005436160
+T blk.34.ssm_a [48] type=0 off=4005456640
+T blk.34.ssm_alpha.weight [5120, 48] type=8 off=4005456832
+T blk.34.ssm_beta.weight [5120, 48] type=8 off=4005717952
+T blk.34.ssm_conv1d.weight [4, 10240] type=0 off=4005979072
+T blk.34.ssm_dt.bias [48] type=0 off=4006142912
+T blk.34.ssm_norm.weight [128] type=0 off=4006143104
+T blk.34.ssm_out.weight [6144, 5120] type=17 off=4006143616
+T blk.35.attn_k.weight [5120, 1024] type=21 off=4015236736
+T blk.35.attn_k_norm.weight [256] type=0 off=4017489536
+T blk.35.attn_norm.weight [5120] type=0 off=4017490560
+T blk.35.attn_output.weight [6144, 5120] type=18 off=4017511040
+T blk.35.attn_q.weight [5120, 12288] type=16 off=4029553280
+T blk.35.attn_q_norm.weight [256] type=0 off=4045773440
+T blk.35.attn_v.weight [5120, 1024] type=12 off=4045774464
+T blk.35.ffn_down.weight [17408, 5120] type=16 off=4048723584
+T blk.35.ffn_gate.weight [5120, 17408] type=19 off=4071702144
+T blk.35.ffn_up.weight [5120, 17408] type=29 off=4089110144
+T blk.35.post_attention_norm.weight [5120] type=0 off=4108607104
+T blk.36.attn_gate.weight [5120, 6144] type=16 off=4108627584
+T blk.36.attn_norm.weight [5120] type=0 off=4116737664
+T blk.36.attn_qkv.weight [5120, 10240] type=16 off=4116758144
+T blk.36.ffn_down.weight [17408, 5120] type=16 off=4130274944
+T blk.36.ffn_gate.weight [5120, 17408] type=16 off=4153253504
+T blk.36.ffn_up.weight [5120, 17408] type=16 off=4176232064
+T blk.36.post_attention_norm.weight [5120] type=0 off=4199210624
+T blk.36.ssm_a [48] type=0 off=4199231104
+T blk.36.ssm_alpha.weight [5120, 48] type=8 off=4199231296
+T blk.36.ssm_beta.weight [5120, 48] type=8 off=4199492416
+T blk.36.ssm_conv1d.weight [4, 10240] type=0 off=4199753536
+T blk.36.ssm_dt.bias [48] type=0 off=4199917376
+T blk.36.ssm_norm.weight [128] type=0 off=4199917568
+T blk.36.ssm_out.weight [6144, 5120] type=17 off=4199918080
+T blk.37.attn_gate.weight [5120, 6144] type=16 off=4209011200
+T blk.37.attn_norm.weight [5120] type=0 off=4217121280
+T blk.37.attn_qkv.weight [5120, 10240] type=16 off=4217141760
+T blk.37.ffn_down.weight [17408, 5120] type=16 off=4230658560
+T blk.37.ffn_gate.weight [5120, 17408] type=16 off=4253637120
+T blk.37.ffn_up.weight [5120, 17408] type=16 off=4276615680
+T blk.37.post_attention_norm.weight [5120] type=0 off=4299594240
+T blk.37.ssm_a [48] type=0 off=4299614720
+T blk.37.ssm_alpha.weight [5120, 48] type=8 off=4299614912
+T blk.37.ssm_beta.weight [5120, 48] type=8 off=4299876032
+T blk.37.ssm_conv1d.weight [4, 10240] type=0 off=4300137152
+T blk.37.ssm_dt.bias [48] type=0 off=4300300992
+T blk.37.ssm_norm.weight [128] type=0 off=4300301184
+T blk.37.ssm_out.weight [6144, 5120] type=17 off=4300301696
+T blk.38.attn_gate.weight [5120, 6144] type=16 off=4309394816
+T blk.38.attn_norm.weight [5120] type=0 off=4317504896
+T blk.38.attn_qkv.weight [5120, 10240] type=19 off=4317525376
+T blk.38.ffn_down.weight [17408, 5120] type=16 off=4327765376
+T blk.38.ffn_gate.weight [5120, 17408] type=16 off=4350743936
+T blk.38.ffn_up.weight [5120, 17408] type=16 off=4373722496
+T blk.38.post_attention_norm.weight [5120] type=0 off=4396701056
+T blk.38.ssm_a [48] type=0 off=4396721536
+T blk.38.ssm_alpha.weight [5120, 48] type=8 off=4396721728
+T blk.38.ssm_beta.weight [5120, 48] type=8 off=4396982848
+T blk.38.ssm_conv1d.weight [4, 10240] type=0 off=4397243968
+T blk.38.ssm_dt.bias [48] type=0 off=4397407808
+T blk.38.ssm_norm.weight [128] type=0 off=4397408000
+T blk.38.ssm_out.weight [6144, 5120] type=16 off=4397408512
+T blk.39.attn_k.weight [5120, 1024] type=18 off=4405518592
+T blk.39.attn_k_norm.weight [256] type=0 off=4407525632
+T blk.39.attn_norm.weight [5120] type=0 off=4407526656
+T blk.39.attn_output.weight [6144, 5120] type=18 off=4407547136
+T blk.39.attn_q.weight [5120, 12288] type=16 off=4419589376
+T blk.39.attn_q_norm.weight [256] type=0 off=4435809536
+T blk.39.attn_v.weight [5120, 1024] type=23 off=4435810560
+T blk.39.ffn_down.weight [17408, 5120] type=16 off=4438595840
+T blk.39.ffn_gate.weight [5120, 17408] type=16 off=4461574400
+T blk.39.ffn_up.weight [5120, 17408] type=16 off=4484552960
+T blk.39.post_attention_norm.weight [5120] type=0 off=4507531520
+T blk.40.attn_gate.weight [5120, 6144] type=16 off=4507552000
+T blk.40.attn_norm.weight [5120] type=0 off=4515662080
+T blk.40.attn_qkv.weight [5120, 10240] type=16 off=4515682560
+T blk.40.ffn_down.weight [17408, 5120] type=22 off=4529199360
+T blk.40.ffn_gate.weight [5120, 17408] type=16 off=4557748480
+T blk.40.ffn_up.weight [5120, 17408] type=16 off=4580727040
+T blk.40.post_attention_norm.weight [5120] type=0 off=4603705600
+T blk.40.ssm_a [48] type=0 off=4603726080
+T blk.40.ssm_alpha.weight [5120, 48] type=8 off=4603726272
+T blk.40.ssm_beta.weight [5120, 48] type=8 off=4603987392
+T blk.40.ssm_conv1d.weight [4, 10240] type=0 off=4604248512
+T blk.40.ssm_dt.bias [48] type=0 off=4604412352
+T blk.40.ssm_norm.weight [128] type=0 off=4604412544
+T blk.40.ssm_out.weight [6144, 5120] type=22 off=4604413056
+T blk.41.attn_gate.weight [5120, 6144] type=16 off=4614489216
+T blk.41.attn_norm.weight [5120] type=0 off=4622599296
+T blk.41.attn_qkv.weight [5120, 10240] type=16 off=4622619776
+T blk.41.ffn_down.weight [17408, 5120] type=16 off=4636136576
+T blk.41.ffn_gate.weight [5120, 17408] type=16 off=4659115136
+T blk.41.ffn_up.weight [5120, 17408] type=17 off=4682093696
+T blk.41.post_attention_norm.weight [5120] type=0 off=4707857536
+T blk.41.ssm_a [48] type=0 off=4707878016
+T blk.41.ssm_alpha.weight [5120, 48] type=8 off=4707878208
+T blk.41.ssm_beta.weight [5120, 48] type=8 off=4708139328
+T blk.41.ssm_conv1d.weight [4, 10240] type=0 off=4708400448
+T blk.41.ssm_dt.bias [48] type=0 off=4708564288
+T blk.41.ssm_norm.weight [128] type=0 off=4708564480
+T blk.41.ssm_out.weight [6144, 5120] type=22 off=4708564992
+T blk.42.attn_gate.weight [5120, 6144] type=16 off=4718641152
+T blk.42.attn_norm.weight [5120] type=0 off=4726751232
+T blk.42.attn_qkv.weight [5120, 10240] type=16 off=4726771712
+T blk.42.ffn_down.weight [17408, 5120] type=16 off=4740288512
+T blk.42.ffn_gate.weight [5120, 17408] type=16 off=4763267072
+T blk.42.ffn_up.weight [5120, 17408] type=16 off=4786245632
+T blk.42.post_attention_norm.weight [5120] type=0 off=4809224192
+T blk.42.ssm_a [48] type=0 off=4809244672
+T blk.42.ssm_alpha.weight [5120, 48] type=8 off=4809244864
+T blk.42.ssm_beta.weight [5120, 48] type=8 off=4809505984
+T blk.42.ssm_conv1d.weight [4, 10240] type=0 off=4809767104
+T blk.42.ssm_dt.bias [48] type=0 off=4809930944
+T blk.42.ssm_norm.weight [128] type=0 off=4809931136
+T blk.42.ssm_out.weight [6144, 5120] type=17 off=4809931648
+T blk.43.attn_k.weight [5120, 1024] type=18 off=4819024768
+T blk.43.attn_k_norm.weight [256] type=0 off=4821031808
+T blk.43.attn_norm.weight [5120] type=0 off=4821032832
+T blk.43.attn_output.weight [6144, 5120] type=18 off=4821053312
+T blk.43.attn_q.weight [5120, 12288] type=16 off=4833095552
+T blk.43.attn_q_norm.weight [256] type=0 off=4849315712
+T blk.43.attn_v.weight [5120, 1024] type=12 off=4849316736
+T blk.43.ffn_down.weight [17408, 5120] type=16 off=4852265856
+T blk.43.ffn_gate.weight [5120, 17408] type=16 off=4875244416
+T blk.43.ffn_up.weight [5120, 17408] type=16 off=4898222976
+T blk.43.post_attention_norm.weight [5120] type=0 off=4921201536
+T blk.44.attn_gate.weight [5120, 6144] type=16 off=4921222016
+T blk.44.attn_norm.weight [5120] type=0 off=4929332096
+T blk.44.attn_qkv.weight [5120, 10240] type=16 off=4929352576
+T blk.44.ffn_down.weight [17408, 5120] type=16 off=4942869376
+T blk.44.ffn_gate.weight [5120, 17408] type=29 off=4965847936
+T blk.44.ffn_up.weight [5120, 17408] type=16 off=4985344896
+T blk.44.post_attention_norm.weight [5120] type=0 off=5008323456
+T blk.44.ssm_a [48] type=0 off=5008343936
+T blk.44.ssm_alpha.weight [5120, 48] type=8 off=5008344128
+T blk.44.ssm_beta.weight [5120, 48] type=8 off=5008605248
+T blk.44.ssm_conv1d.weight [4, 10240] type=0 off=5008866368
+T blk.44.ssm_dt.bias [48] type=0 off=5009030208
+T blk.44.ssm_norm.weight [128] type=0 off=5009030400
+T blk.44.ssm_out.weight [6144, 5120] type=17 off=5009030912
+T blk.45.attn_gate.weight [5120, 6144] type=29 off=5018124032
+T blk.45.attn_norm.weight [5120] type=0 off=5025005312
+T blk.45.attn_qkv.weight [5120, 10240] type=19 off=5025025792
+T blk.45.ffn_down.weight [17408, 5120] type=16 off=5035265792
+T blk.45.ffn_gate.weight [5120, 17408] type=19 off=5058244352
+T blk.45.ffn_up.weight [5120, 17408] type=16 off=5075652352
+T blk.45.post_attention_norm.weight [5120] type=0 off=5098630912
+T blk.45.ssm_a [48] type=0 off=5098651392
+T blk.45.ssm_alpha.weight [5120, 48] type=8 off=5098651584
+T blk.45.ssm_beta.weight [5120, 48] type=8 off=5098912704
+T blk.45.ssm_conv1d.weight [4, 10240] type=0 off=5099173824
+T blk.45.ssm_dt.bias [48] type=0 off=5099337664
+T blk.45.ssm_norm.weight [128] type=0 off=5099337856
+T blk.45.ssm_out.weight [6144, 5120] type=16 off=5099338368
+T blk.46.attn_gate.weight [5120, 6144] type=16 off=5107448448
+T blk.46.attn_norm.weight [5120] type=0 off=5115558528
+T blk.46.attn_qkv.weight [5120, 10240] type=29 off=5115579008
+T blk.46.ffn_down.weight [17408, 5120] type=16 off=5127047808
+T blk.46.ffn_gate.weight [5120, 17408] type=19 off=5150026368
+T blk.46.ffn_up.weight [5120, 17408] type=29 off=5167434368
+T blk.46.post_attention_norm.weight [5120] type=0 off=5186931328
+T blk.46.ssm_a [48] type=0 off=5186951808
+T blk.46.ssm_alpha.weight [5120, 48] type=8 off=5186952000
+T blk.46.ssm_beta.weight [5120, 48] type=8 off=5187213120
+T blk.46.ssm_conv1d.weight [4, 10240] type=0 off=5187474240
+T blk.46.ssm_dt.bias [48] type=0 off=5187638080
+T blk.46.ssm_norm.weight [128] type=0 off=5187638272
+T blk.46.ssm_out.weight [6144, 5120] type=17 off=5187638784
+T blk.47.attn_k.weight [5120, 1024] type=21 off=5196731904
+T blk.47.attn_k_norm.weight [256] type=0 off=5198984704
+T blk.47.attn_norm.weight [5120] type=0 off=5198985728
+T blk.47.attn_output.weight [6144, 5120] type=17 off=5199006208
+T blk.47.attn_q.weight [5120, 12288] type=16 off=5208099328
+T blk.47.attn_q_norm.weight [256] type=0 off=5224319488
+T blk.47.attn_v.weight [5120, 1024] type=12 off=5224320512
+T blk.47.ffn_down.weight [17408, 5120] type=29 off=5227269632
+T blk.47.ffn_gate.weight [5120, 17408] type=19 off=5246766592
+T blk.47.ffn_up.weight [5120, 17408] type=16 off=5264174592
+T blk.47.post_attention_norm.weight [5120] type=0 off=5287153152
+T blk.48.attn_gate.weight [5120, 6144] type=16 off=5287173632
+T blk.48.attn_norm.weight [5120] type=0 off=5295283712
+T blk.48.attn_qkv.weight [5120, 10240] type=17 off=5295304192
+T blk.48.ffn_down.weight [17408, 5120] type=16 off=5310459392
+T blk.48.ffn_gate.weight [5120, 17408] type=16 off=5333437952
+T blk.48.ffn_up.weight [5120, 17408] type=16 off=5356416512
+T blk.48.post_attention_norm.weight [5120] type=0 off=5379395072
+T blk.48.ssm_a [48] type=0 off=5379415552
+T blk.48.ssm_alpha.weight [5120, 48] type=8 off=5379415744
+T blk.48.ssm_beta.weight [5120, 48] type=8 off=5379676864
+T blk.48.ssm_conv1d.weight [4, 10240] type=0 off=5379937984
+T blk.48.ssm_dt.bias [48] type=0 off=5380101824
+T blk.48.ssm_norm.weight [128] type=0 off=5380102016
+T blk.48.ssm_out.weight [6144, 5120] type=16 off=5380102528
+T blk.49.attn_gate.weight [5120, 6144] type=16 off=5388212608
+T blk.49.attn_norm.weight [5120] type=0 off=5396322688
+T blk.49.attn_qkv.weight [5120, 10240] type=17 off=5396343168
+T blk.49.ffn_down.weight [17408, 5120] type=17 off=5411498368
+T blk.49.ffn_gate.weight [5120, 17408] type=16 off=5437262208
+T blk.49.ffn_up.weight [5120, 17408] type=16 off=5460240768
+T blk.49.post_attention_norm.weight [5120] type=0 off=5483219328
+T blk.49.ssm_a [48] type=0 off=5483239808
+T blk.49.ssm_alpha.weight [5120, 48] type=8 off=5483240000
+T blk.49.ssm_beta.weight [5120, 48] type=8 off=5483501120
+T blk.49.ssm_conv1d.weight [4, 10240] type=0 off=5483762240
+T blk.49.ssm_dt.bias [48] type=0 off=5483926080
+T blk.49.ssm_norm.weight [128] type=0 off=5483926272
+T blk.49.ssm_out.weight [6144, 5120] type=17 off=5483926784
+T blk.50.attn_gate.weight [5120, 6144] type=16 off=5493019904
+T blk.50.attn_norm.weight [5120] type=0 off=5501129984
+T blk.50.attn_qkv.weight [5120, 10240] type=16 off=5501150464
+T blk.50.ffn_down.weight [17408, 5120] type=16 off=5514667264
+T blk.50.ffn_gate.weight [5120, 17408] type=16 off=5537645824
+T blk.50.ffn_up.weight [5120, 17408] type=16 off=5560624384
+T blk.50.post_attention_norm.weight [5120] type=0 off=5583602944
+T blk.50.ssm_a [48] type=0 off=5583623424
+T blk.50.ssm_alpha.weight [5120, 48] type=8 off=5583623616
+T blk.50.ssm_beta.weight [5120, 48] type=8 off=5583884736
+T blk.50.ssm_conv1d.weight [4, 10240] type=0 off=5584145856
+T blk.50.ssm_dt.bias [48] type=0 off=5584309696
+T blk.50.ssm_norm.weight [128] type=0 off=5584309888
+T blk.50.ssm_out.weight [6144, 5120] type=22 off=5584310400
+T blk.51.attn_k.weight [5120, 1024] type=21 off=5594386560
+T blk.51.attn_k_norm.weight [256] type=0 off=5596639360
+T blk.51.attn_norm.weight [5120] type=0 off=5596640384
+T blk.51.attn_output.weight [6144, 5120] type=18 off=5596660864
+T blk.51.attn_q.weight [5120, 12288] type=16 off=5608703104
+T blk.51.attn_q_norm.weight [256] type=0 off=5624923264
+T blk.51.attn_v.weight [5120, 1024] type=12 off=5624924288
+T blk.51.ffn_down.weight [17408, 5120] type=22 off=5627873408
+T blk.51.ffn_gate.weight [5120, 17408] type=16 off=5656422528
+T blk.51.ffn_up.weight [5120, 17408] type=16 off=5679401088
+T blk.51.post_attention_norm.weight [5120] type=0 off=5702379648
+T blk.52.attn_gate.weight [5120, 6144] type=16 off=5702400128
+T blk.52.attn_norm.weight [5120] type=0 off=5710510208
+T blk.52.attn_qkv.weight [5120, 10240] type=17 off=5710530688
+T blk.52.ffn_down.weight [17408, 5120] type=22 off=5725685888
+T blk.52.ffn_gate.weight [5120, 17408] type=16 off=5754235008
+T blk.52.ffn_up.weight [5120, 17408] type=17 off=5777213568
+T blk.52.post_attention_norm.weight [5120] type=0 off=5802977408
+T blk.52.ssm_a [48] type=0 off=5802997888
+T blk.52.ssm_alpha.weight [5120, 48] type=8 off=5802998080
+T blk.52.ssm_beta.weight [5120, 48] type=8 off=5803259200
+T blk.52.ssm_conv1d.weight [4, 10240] type=0 off=5803520320
+T blk.52.ssm_dt.bias [48] type=0 off=5803684160
+T blk.52.ssm_norm.weight [128] type=0 off=5803684352
+T blk.52.ssm_out.weight [6144, 5120] type=18 off=5803684864
+T blk.53.attn_gate.weight [5120, 6144] type=16 off=5815727104
+T blk.53.attn_norm.weight [5120] type=0 off=5823837184
+T blk.53.attn_qkv.weight [5120, 10240] type=16 off=5823857664
+T blk.53.ffn_down.weight [17408, 5120] type=22 off=5837374464
+T blk.53.ffn_gate.weight [5120, 17408] type=16 off=5865923584
+T blk.53.ffn_up.weight [5120, 17408] type=22 off=5888902144
+T blk.53.post_attention_norm.weight [5120] type=0 off=5917451264
+T blk.53.ssm_a [48] type=0 off=5917471744
+T blk.53.ssm_alpha.weight [5120, 48] type=8 off=5917471936
+T blk.53.ssm_beta.weight [5120, 48] type=8 off=5917733056
+T blk.53.ssm_conv1d.weight [4, 10240] type=0 off=5917994176
+T blk.53.ssm_dt.bias [48] type=0 off=5918158016
+T blk.53.ssm_norm.weight [128] type=0 off=5918158208
+T blk.53.ssm_out.weight [6144, 5120] type=18 off=5918158720
+T blk.54.attn_gate.weight [5120, 6144] type=16 off=5930200960
+T blk.54.attn_norm.weight [5120] type=0 off=5938311040
+T blk.54.attn_qkv.weight [5120, 10240] type=16 off=5938331520
+T blk.54.ffn_down.weight [17408, 5120] type=18 off=5951848320
+T blk.54.ffn_gate.weight [5120, 17408] type=16 off=5985968000
+T blk.54.ffn_up.weight [5120, 17408] type=22 off=6008946560
+T blk.54.post_attention_norm.weight [5120] type=0 off=6037495680
+T blk.54.ssm_a [48] type=0 off=6037516160
+T blk.54.ssm_alpha.weight [5120, 48] type=8 off=6037516352
+T blk.54.ssm_beta.weight [5120, 48] type=8 off=6037777472
+T blk.54.ssm_conv1d.weight [4, 10240] type=0 off=6038038592
+T blk.54.ssm_dt.bias [48] type=0 off=6038202432
+T blk.54.ssm_norm.weight [128] type=0 off=6038202624
+T blk.54.ssm_out.weight [6144, 5120] type=17 off=6038203136
+T blk.55.attn_k.weight [5120, 1024] type=18 off=6047296256
+T blk.55.attn_k_norm.weight [256] type=0 off=6049303296
+T blk.55.attn_norm.weight [5120] type=0 off=6049304320
+T blk.55.attn_output.weight [6144, 5120] type=22 off=6049324800
+T blk.55.attn_q.weight [5120, 12288] type=16 off=6059400960
+T blk.55.attn_q_norm.weight [256] type=0 off=6075621120
+T blk.55.attn_v.weight [5120, 1024] type=23 off=6075622144
+T blk.55.ffn_down.weight [17408, 5120] type=18 off=6078407424
+T blk.55.ffn_gate.weight [5120, 17408] type=16 off=6112527104
+T blk.55.ffn_up.weight [5120, 17408] type=22 off=6135505664
+T blk.55.post_attention_norm.weight [5120] type=0 off=6164054784
+T blk.56.attn_gate.weight [5120, 6144] type=22 off=6164075264
+T blk.56.attn_norm.weight [5120] type=0 off=6174151424
+T blk.56.attn_qkv.weight [5120, 10240] type=16 off=6174171904
+T blk.56.ffn_down.weight [17408, 5120] type=21 off=6187688704
+T blk.56.ffn_gate.weight [5120, 17408] type=22 off=6225986304
+T blk.56.ffn_up.weight [5120, 17408] type=22 off=6254535424
+T blk.56.post_attention_norm.weight [5120] type=0 off=6283084544
+T blk.56.ssm_a [48] type=0 off=6283105024
+T blk.56.ssm_alpha.weight [5120, 48] type=8 off=6283105216
+T blk.56.ssm_beta.weight [5120, 48] type=8 off=6283366336
+T blk.56.ssm_conv1d.weight [4, 10240] type=0 off=6283627456
+T blk.56.ssm_dt.bias [48] type=0 off=6283791296
+T blk.56.ssm_norm.weight [128] type=0 off=6283791488
+T blk.56.ssm_out.weight [6144, 5120] type=18 off=6283792000
+T blk.57.attn_gate.weight [5120, 6144] type=22 off=6295834240
+T blk.57.attn_norm.weight [5120] type=0 off=6305910400
+T blk.57.attn_qkv.weight [5120, 10240] type=16 off=6305930880
+T blk.57.ffn_down.weight [17408, 5120] type=21 off=6319447680
+T blk.57.ffn_gate.weight [5120, 17408] type=18 off=6357745280
+T blk.57.ffn_up.weight [5120, 17408] type=18 off=6391864960
+T blk.57.post_attention_norm.weight [5120] type=0 off=6425984640
+T blk.57.ssm_a [48] type=0 off=6426005120
+T blk.57.ssm_alpha.weight [5120, 48] type=8 off=6426005312
+T blk.57.ssm_beta.weight [5120, 48] type=8 off=6426266432
+T blk.57.ssm_conv1d.weight [4, 10240] type=0 off=6426527552
+T blk.57.ssm_dt.bias [48] type=0 off=6426691392
+T blk.57.ssm_norm.weight [128] type=0 off=6426691584
+T blk.57.ssm_out.weight [6144, 5120] type=18 off=6426692096
+T blk.58.attn_gate.weight [5120, 6144] type=17 off=6438734336
+T blk.58.attn_norm.weight [5120] type=0 off=6447827456
+T blk.58.attn_qkv.weight [5120, 10240] type=16 off=6447847936
+T blk.58.ffn_down.weight [17408, 5120] type=18 off=6461364736
+T blk.58.ffn_gate.weight [5120, 17408] type=18 off=6495484416
+T blk.58.ffn_up.weight [5120, 17408] type=18 off=6529604096
+T blk.58.post_attention_norm.weight [5120] type=0 off=6563723776
+T blk.58.ssm_a [48] type=0 off=6563744256
+T blk.58.ssm_alpha.weight [5120, 48] type=8 off=6563744448
+T blk.58.ssm_beta.weight [5120, 48] type=8 off=6564005568
+T blk.58.ssm_conv1d.weight [4, 10240] type=0 off=6564266688
+T blk.58.ssm_dt.bias [48] type=0 off=6564430528
+T blk.58.ssm_norm.weight [128] type=0 off=6564430720
+T blk.58.ssm_out.weight [6144, 5120] type=22 off=6564431232
+T blk.59.attn_k.weight [5120, 1024] type=18 off=6574507392
+T blk.59.attn_k_norm.weight [256] type=0 off=6576514432
+T blk.59.attn_norm.weight [5120] type=0 off=6576515456
+T blk.59.attn_output.weight [6144, 5120] type=18 off=6576535936
+T blk.59.attn_q.weight [5120, 12288] type=16 off=6588578176
+T blk.59.attn_q_norm.weight [256] type=0 off=6604798336
+T blk.59.attn_v.weight [5120, 1024] type=23 off=6604799360
+T blk.59.ffn_down.weight [17408, 5120] type=18 off=6607584640
+T blk.59.ffn_gate.weight [5120, 17408] type=18 off=6641704320
+T blk.59.ffn_up.weight [5120, 17408] type=18 off=6675824000
+T blk.59.post_attention_norm.weight [5120] type=0 off=6709943680
+T blk.60.attn_gate.weight [5120, 6144] type=16 off=6709964160
+T blk.60.attn_norm.weight [5120] type=0 off=6718074240
+T blk.60.attn_qkv.weight [5120, 10240] type=22 off=6718094720
+T blk.60.ffn_down.weight [17408, 5120] type=18 off=6734888320
+T blk.60.ffn_gate.weight [5120, 17408] type=18 off=6769008000
+T blk.60.ffn_up.weight [5120, 17408] type=18 off=6803127680
+T blk.60.post_attention_norm.weight [5120] type=0 off=6837247360
+T blk.60.ssm_a [48] type=0 off=6837267840
+T blk.60.ssm_alpha.weight [5120, 48] type=8 off=6837268032
+T blk.60.ssm_beta.weight [5120, 48] type=8 off=6837529152
+T blk.60.ssm_conv1d.weight [4, 10240] type=0 off=6837790272
+T blk.60.ssm_dt.bias [48] type=0 off=6837954112
+T blk.60.ssm_norm.weight [128] type=0 off=6837954304
+T blk.60.ssm_out.weight [6144, 5120] type=18 off=6837954816
+T blk.61.attn_gate.weight [5120, 6144] type=16 off=6849997056
+T blk.61.attn_norm.weight [5120] type=0 off=6858107136
+T blk.61.attn_qkv.weight [5120, 10240] type=16 off=6858127616
+T blk.61.ffn_down.weight [17408, 5120] type=22 off=6871644416
+T blk.61.ffn_gate.weight [5120, 17408] type=22 off=6900193536
+T blk.61.ffn_up.weight [5120, 17408] type=22 off=6928742656
+T blk.61.post_attention_norm.weight [5120] type=0 off=6957291776
+T blk.61.ssm_a [48] type=0 off=6957312256
+T blk.61.ssm_alpha.weight [5120, 48] type=8 off=6957312448
+T blk.61.ssm_beta.weight [5120, 48] type=8 off=6957573568
+T blk.61.ssm_conv1d.weight [4, 10240] type=0 off=6957834688
+T blk.61.ssm_dt.bias [48] type=0 off=6957998528
+T blk.61.ssm_norm.weight [128] type=0 off=6957998720
+T blk.61.ssm_out.weight [6144, 5120] type=18 off=6957999232
+T blk.62.attn_gate.weight [5120, 6144] type=22 off=6970041472
+T blk.62.attn_norm.weight [5120] type=0 off=6980117632
+T blk.62.attn_qkv.weight [5120, 10240] type=17 off=6980138112
+T blk.62.ffn_down.weight [17408, 5120] type=22 off=6995293312
+T blk.62.ffn_gate.weight [5120, 17408] type=22 off=7023842432
+T blk.62.ffn_up.weight [5120, 17408] type=22 off=7052391552
+T blk.62.post_attention_norm.weight [5120] type=0 off=7080940672
+T blk.62.ssm_a [48] type=0 off=7080961152
+T blk.62.ssm_alpha.weight [5120, 48] type=8 off=7080961344
+T blk.62.ssm_beta.weight [5120, 48] type=8 off=7081222464
+T blk.62.ssm_conv1d.weight [4, 10240] type=0 off=7081483584
+T blk.62.ssm_dt.bias [48] type=0 off=7081647424
+T blk.62.ssm_norm.weight [128] type=0 off=7081647616
+T blk.62.ssm_out.weight [6144, 5120] type=18 off=7081648128
+T blk.63.attn_k.weight [5120, 1024] type=21 off=7093690368
+T blk.63.attn_k_norm.weight [256] type=0 off=7095943168
+T blk.63.attn_norm.weight [5120] type=0 off=7095944192
+T blk.63.attn_output.weight [6144, 5120] type=18 off=7095964672
+T blk.63.attn_q.weight [5120, 12288] type=22 off=7108006912
+T blk.63.attn_q_norm.weight [256] type=0 off=7128159232
+T blk.63.attn_v.weight [5120, 1024] type=12 off=7128160256
+T blk.63.ffn_down.weight [17408, 5120] type=21 off=7131109376
+T blk.63.ffn_gate.weight [5120, 17408] type=11 off=7169406976
+T blk.63.ffn_up.weight [5120, 17408] type=23 off=7207704576
+T blk.63.post_attention_norm.weight [5120] type=0 off=7255054336

@@ -1,0 +1,43 @@
+as --64 -I . -o build/test-check_qwen35_prepare.o tests/check_qwen35_prepare.s
+as --64 -I . -o build/qwen35.o src/qwen35.s
+as --64 -I . -o build/qwen35_accept.o src/qwen35_accept.s
+as --64 -I . -o build/qwen35_attention.o src/qwen35_attention.s
+as --64 -I . -o build/qwen35_project.o src/qwen35_project.s
+as --64 -I . -o build/placement.o src/placement.s
+as --64 -I . -o build/placement_matvec.o src/placement_matvec.s
+as --64 -I . -o build/weights.o src/weights.s
+as --64 -I . -o build/cuda.o src/cuda.s
+as --64 -I . -o build/test-check_placement.o tests/check_placement.s
+./build/check-qwen35-math
+ld -o build/check-qwen35-decode /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_decode.o build/test-test_support.o build/qwen35_decode.o build/weights.o build/test-oracle_row.o build/test-oracle_tables.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+qwen35 CPU math fixture: tiled GDN, carried state, head splits, FP64 norm sums, and stored activations passed
+as --64 -I . -o build/test-check_qwen35_graph.o tests/check_qwen35_graph.s
+as --64 -I . -o build/test-check_qwen35_placement.o tests/check_qwen35_placement.s
+cp build/test-check_qwen35_graph.o build/test-qwen35_fixture.o
+objcopy --redefine-sym main=qwen35_fixture_unused_main --redefine-sym qwen35_project=qwen35_fixture_project build/test-qwen35_fixture.o
+ld -o build/check-qwen35-ptx /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_ptx.o build/test-test_support.o build/qwen35_ptx.o build/qwen35_decode.o build/weights.o build/ptx.o build/ptx_q4.o build/ptx_q6.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+as --64 -I . -o build/test-check_qwen35_reference.o tests/check_qwen35_reference.s
+as --64 -I . -o build/token_ids.o src/token_ids.s
+as --64 -I . -o build/test-check_qwen35_accept.o tests/check_qwen35_accept.s
+as --64 -I . -o build/tool-qwen35_decode.o tools/qwen35_decode.s
+ld -o build/check-qwen35-prepare /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_prepare.o build/test-test_support.o build/qwen35.o build/qwen35_accept.o build/qwen35_run.o build/qwen35_step.o build/qwen35_math.o build/qwen35_delta.o build/qwen35_attention.o build/qwen35_conv.o build/qwen35_project.o build/rope.o build/qwen35_plan.o build/qwen35_place.o build/qwen35_ptx.o build/qwen35_decode.o build/placement.o build/placement_matvec.o build/gguf.o build/weights.o build/heap.o build/sys.o build/fmt.o build/ptx.o build/ptx_q4.o build/ptx_q6.o build/cuda.o build/cuda_runtime.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+ld -o build/check-placement /usr/lib/crt1.o /usr/lib/crti.o build/test-check_placement.o build/test-test_support.o build/placement.o build/placement_matvec.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+./build/check-qwen35-decode
+qwen35 CPU decode fixture: ten additional layouts and retained independent IQ1/IQ2 oracle rows passed
+ld -o build/check-qwen35-graph /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_graph.o build/test-test_support.o build/qwen35.o build/qwen35_run.o build/qwen35_step.o build/qwen35_math.o build/qwen35_delta.o build/qwen35_attention.o build/qwen35_conv.o build/qwen35_decode.o build/weights.o build/heap.o build/gguf.o build/sys.o build/fmt.o build/ptx.o build/rope.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+ld -o build/check-qwen35-placement /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_placement.o build/test-test_support.o build/qwen35.o build/qwen35_run.o build/qwen35_step.o build/qwen35_math.o build/qwen35_delta.o build/qwen35_attention.o build/qwen35_conv.o build/qwen35_decode.o build/weights.o build/heap.o build/gguf.o build/sys.o build/fmt.o build/ptx.o build/rope.o build/test-qwen35_fixture.o build/qwen35_plan.o build/qwen35_place.o build/qwen35_project.o build/qwen35_ptx.o build/placement.o build/placement_matvec.o build/cuda_runtime.o build/ptx_q4.o build/ptx_q6.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+./build/check-qwen35-ptx
+qwen35 static kernel fixture: all 13 model formats emit bounded native PTX; no driver calls
+ld -o build/check-qwen35-reference /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_reference.o build/test-test_support.o build/token_ids.o build/heap.o build/sys.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+ld -o build/check-qwen35-accept /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_accept.o build/test-test_support.o build/qwen35_accept.o build/token_ids.o build/heap.o build/sys.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+ld -o build/qwen35-decode /usr/lib/crt1.o /usr/lib/crti.o build/tool-qwen35_decode.o build/qwen35_accept.o build/qwen35.o build/qwen35_run.o build/qwen35_step.o build/qwen35_math.o build/qwen35_delta.o build/qwen35_attention.o build/qwen35_conv.o build/qwen35_decode.o build/weights.o build/heap.o build/gguf.o build/sys.o build/fmt.o build/ptx.o build/rope.o build/qwen35_plan.o build/qwen35_place.o build/qwen35_project.o build/qwen35_ptx.o build/placement.o build/placement_matvec.o build/token_ids.o build/cuda.o build/cuda_runtime.o build/ptx_q4.o build/ptx_q6.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
+./build/check-placement
+placement CPU fixture: layer hop, peer exchange, per-die event workers, and failures passed
+./build/check-qwen35-graph
+qwen35 CPU graph fixture: linear/full attention, FFN, FP16 caches, position commits, and poisoned-step cleanup passed
+./build/check-qwen35-placement
+qwen35 CPU placement fixture: production graph/transport, upload ownership, retained cleanup failure, and capacity rejection passed; GPU calls=0
+./build/check-qwen35-reference
+qwen35 archived fixture: 40 raw prompt IDs and exactly 32 generated IDs load; this is reference preparation, not model execution
+./build/check-qwen35-accept
+qwen35 acceptance CPU fixture: valid boundary, wrong IDs, wrong position, step failure, and wrong counts checked; no model/driver execution

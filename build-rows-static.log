@@ -1,0 +1,3 @@
+as --64 -I . -o build/qwen35.o src/qwen35.s
+as --64 -I . -o build/test-check_qwen35_prepare.o tests/check_qwen35_prepare.s
+ld -o build/check-qwen35-prepare /usr/lib/crt1.o /usr/lib/crti.o build/test-check_qwen35_prepare.o build/test-test_support.o build/qwen35.o build/gguf.o build/heap.o build/sys.o build/fmt.o build/ptx.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o

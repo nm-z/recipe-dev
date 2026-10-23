@@ -1,0 +1,21 @@
+Model: archy:/home/nate/models/qwen27b/Qwen3.8-27B-UD-IQ2_XXS.gguf
+Model bytes: 7266070528
+Architecture: qwen35
+Required tensors: 851
+Layers: 64, with 48 gated-delta and 16 full-attention layers
+Canonical outputs: archy:/home/nate/codex/flashnext/recipe-exch/q27-raw/stderr.log and q27-final/stderr.log
+Original launcher: archy:/home/nate/codex/flashnext/recipe-exch-large-pairs.sh
+Original invocation: recipe-exch/{raw,final}/release/recipe run draft-check.rs --cfg stored --device nv2.nv3
+Prompt source: first 40 raw integers from archy:/home/nate/codex/flashnext/ref5k/reference.ids
+Prompt source code: archy:/home/nate/codex/flashnext/draft-check.rs
+Settings: BUDGET=32, DRAFT=0, MTP unset, temperature=0, no stop IDs, context=80, empty requested split
+Observed canonical placement: split=[130,130]
+Raw output timings: prefill_seconds=2.731, generation_seconds=5.458
+Final output timings: prefill_seconds=2.740, generation_seconds=5.338
+Stored profile: FP32 model arithmetic and sums, FP64 norm accumulation, FP16 KV, chained RoPE, libm math, step=256
+Reference source: sentry:/data/work/flashnext/recipe-exch-raw-src/{recipe.rs,amd-nv-cpu.ll,build.rs,reference.rs,cli.rs,Cargo.toml}
+Retained dependency binding: sentry:/data/work/flashnext/recipe-exch-raw/release/recipe.d
+Alternate layer outputs: archy:/home/nate/codex/flashnext/ab/q27-recipe-baseline-clean.err and q27-c0d-clean.err, with split=[129,1] and the same 32 IDs
+Applicability: retained scripts, source dependency paths, source chronology, model metadata, and identical archived output arrays
+Limits: no current hardware rerun, original exit receipt, immutable invocation manifest, or source hash claim
+The archived launchers stop and restart services and use obsolete device mapping. Do not execute them.
