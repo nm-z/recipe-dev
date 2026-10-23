@@ -1,0 +1,8 @@
+b73eca6e766bc2503326b993538c60d50f3c59c65573b19710971567ad9b7920  src/ptx_q6.s
+f9be964c57b6986e9d0f4b51103f6affec73b8f3637a30f07316424202b9f222  ptx_q6.o
+4b9bef4e6927a683d842e33d82d55a57a4268ddc4f75ceb864d10faa78a9f2b1  check_q6.rs
+f8061617c99e5a1b6f9137039e8da67fe0a07ee5315aa4463e7f499b91c5d1d0  check_q6
+e431d14ede5e63d18c2250ab280bcc2358c9a8c80fe0f65935e66a506337d86a  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/negative-guard/result.log
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/negative-guard/stderr.log
+30af4aa3ae7fccb8822bfadf1f8ce25be790599f69e367f6d0a3e9b13fb73b35  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/negative-guard/negative-guard.ptx
+4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/negative-guard/exit.txt

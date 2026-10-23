@@ -1,0 +1,1 @@
+tensor=output.weight type=14 rows=151936 cols=1536 bytes=191439360 file_offset=5950496

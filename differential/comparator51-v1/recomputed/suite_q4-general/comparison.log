@@ -1,0 +1,2 @@
+index=4 reference=5.332299232e0 actual=5.332351685e0 reference_bits=40aaa232 actual_bits=40aaa2a0 relative_error=9.836673659e-6
+format=q4 rows=7 cols=256 values=7 mismatches=1 bit_mismatches=7 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=9.836673659e-6

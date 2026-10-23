@@ -1,0 +1,8 @@
+b73eca6e766bc2503326b993538c60d50f3c59c65573b19710971567ad9b7920  src/ptx_q6.s
+f9be964c57b6986e9d0f4b51103f6affec73b8f3637a30f07316424202b9f222  ptx_q6.o
+4b9bef4e6927a683d842e33d82d55a57a4268ddc4f75ceb864d10faa78a9f2b1  check_q6.rs
+f8061617c99e5a1b6f9137039e8da67fe0a07ee5315aa4463e7f499b91c5d1d0  check_q6
+564a12465e83e2eefb019aca7f33f65955dfa20a4cd928ce3970a1bda6338110  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/positive/result.log
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/positive/stderr.log
+22c327b4c0a088f65c61d95778e4e8f15a32204be8f420262bc02d9ab64057ba  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/positive/positive.ptx
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/positive/exit.txt

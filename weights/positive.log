@@ -1,0 +1,5 @@
+f16 patterns=65536 direct=0 row=0 guards=0
+bf16 patterns=65536 mismatches=0 guards=0
+f32 values=522 mismatches=0 guards=0
+quantized cases=144 q4_K=48 q6_K=48 q8_0=48 mismatches=0 guards=0 embedding_columns=1536
+invalid cases=71 wrong_status=0 output_writes=0 zero_length=6

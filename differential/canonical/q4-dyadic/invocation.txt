@@ -1,0 +1,4 @@
+HOME=/home/nate
+CUDA_VISIBLE_DEVICES=unset
+RECIPE_DEVICE=nv4
+assembly_visibility=4

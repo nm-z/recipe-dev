@@ -1,0 +1,87 @@
+.version 7.0
+.target sm_52
+.address_size 64
+.const .align 1 .b8 iq4_levels[16] = {129,152,173,191,207,221,234,246,1,13,25,38,53,69,89,113};
+.visible .entry iq4_test(.param .u64 w, .param .u64 x, .param .u64 y, .param .u32 rows, .param .u32 cols)
+{
+.reg .pred %p<4>;
+.reg .b16 %h<2>;
+.reg .b32 %r<20>;
+.reg .b64 %a<20>;
+.reg .f32 %f<8>;
+ld.param.u64 %a1, [w];
+ld.param.u64 %a2, [x];
+ld.param.u64 %a3, [y];
+ld.param.u32 %r1, [rows];
+ld.param.u32 %r2, [cols];
+mov.u32 %r3, %ctaid.x;
+mov.u32 %r4, %ntid.x;
+mov.u32 %r5, %tid.x;
+mul.wide.u32 %a16, %r3, %r4;
+cvt.u64.u32 %a19, %r5;
+add.u64 %a16, %a16, %a19;
+shr.u64 %a16, %a16, 5;
+cvt.u64.u32 %a18, %r1;
+and.b32 %r8, %r5, 31;
+setp.ge.u64 %p1, %a16, %a18;
+@%p1 bra DONE;
+cvt.u32.u64 %r7, %a16;
+shr.u32 %r9, %r2, 5;
+and.b32 %r10, %r2, 31;
+setp.ne.u32 %p3, %r10, 0;
+@%p3 add.u32 %r9, %r9, 1;
+mul.lo.u32 %r9, %r9, 18;
+mul.wide.u32 %a4, %r7, %r9;
+add.u64 %a4, %a1, %a4;
+mov.u64 %a11, iq4_levels;
+cvt.u64.u32 %a17, %r8;
+cvt.u64.u32 %a18, %r2;
+mov.f32 %f1, 0f00000000;
+LOOP:
+setp.ge.u64 %p2, %a17, %a18;
+@%p2 bra REDUCE;
+cvt.u32.u64 %r10, %a17;
+shr.u32 %r11, %r10, 5;
+mul.wide.u32 %a5, %r11, 18;
+add.u64 %a5, %a4, %a5;
+and.b32 %r12, %r10, 15;
+cvt.u64.u32 %a6, %r12;
+add.u64 %a6, %a5, %a6;
+ld.global.u8 %r13, [%a6+2];
+and.b32 %r14, %r10, 31;
+shr.u32 %r14, %r14, 4;
+shl.b32 %r14, %r14, 2;
+shr.u32 %r13, %r13, 0;
+and.b32 %r13, %r13, 15;
+cvt.u64.u32 %a7, %r13;
+add.u64 %a7, %a11, %a7;
+ld.const.s8 %r15, [%a7];
+ld.global.b16 %h1, [%a5];
+cvt.f32.f16 %f2, %h1;
+cvt.rn.f32.s32 %f3, %r15;
+mul.f32 %f3, %f3, %f2;
+mul.wide.u32 %a8, %r10, 4;
+add.u64 %a8, %a2, %a8;
+ld.global.f32 %f4, [%a8];
+fma.rn.f32 %f1, %f3, %f4, %f1;
+add.u64 %a17, %a17, 32;
+bra LOOP;
+REDUCE:
+shfl.sync.bfly.b32 %f5, %f1, 16, 31, 0xffffffff;
+add.f32 %f1, %f1, %f5;
+shfl.sync.bfly.b32 %f5, %f1, 8, 31, 0xffffffff;
+add.f32 %f1, %f1, %f5;
+shfl.sync.bfly.b32 %f5, %f1, 4, 31, 0xffffffff;
+add.f32 %f1, %f1, %f5;
+shfl.sync.bfly.b32 %f5, %f1, 2, 31, 0xffffffff;
+add.f32 %f1, %f1, %f5;
+shfl.sync.bfly.b32 %f5, %f1, 1, 31, 0xffffffff;
+add.f32 %f1, %f1, %f5;
+setp.ne.u32 %p3, %r8, 0;
+@%p3 bra DONE;
+mul.wide.u32 %a9, %r7, 4;
+add.u64 %a9, %a3, %a9;
+st.global.f32 [%a9], %f1;
+DONE:
+ret;
+}

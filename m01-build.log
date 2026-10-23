@@ -1,0 +1,13 @@
+as --64 -o build/args.o src/args.s
+as --64 -o build/bpe_meta.o src/bpe_meta.s
+as --64 -o build/bpe_unicode.o src/bpe_unicode.s
+as --64 -o build/cuda.o src/cuda.s
+as --64 -o build/elf.o src/elf.s
+as --64 -o build/fmt.o src/fmt.s
+as --64 -o build/gguf.o src/gguf.s
+as --64 -o build/heap.o src/heap.s
+as --64 -o build/m02_sys.o src/m02_sys.s
+as --64 -o build/main.o src/main.s
+as --64 -o build/ptx.o src/ptx.s
+as --64 -o build/sys.o src/sys.s
+ld -o recipe -dynamic-linker /lib64/ld-linux-x86-64.so.2 build/args.o build/bpe_meta.o build/bpe_unicode.o build/cuda.o build/elf.o build/fmt.o build/gguf.o build/heap.o build/m02_sys.o build/main.o build/ptx.o build/sys.o -lc

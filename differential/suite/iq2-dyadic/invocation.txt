@@ -1,0 +1,4 @@
+reference_mask=unset
+reference_device=nv4
+assembly_mask=4
+expected_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d

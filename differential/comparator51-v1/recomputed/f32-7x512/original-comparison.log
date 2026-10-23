@@ -1,0 +1,7 @@
+index=1 reference=-5.866987705e-1 actual=-5.866988301e-1 reference_bits=bf1631e4 actual_bits=bf1631e5 relative_error=1.015932669e-7
+index=2 reference=2.100529373e-1 actual=2.100524902e-1 reference_bits=3e57181e actual_bits=3e571800 relative_error=2.128200832e-6
+index=3 reference=5.935152173e-1 actual=5.935154557e-1 reference_bits=3f17f09d actual_bits=3f17f0a1 relative_error=4.017059245e-7
+index=4 reference=-1.461420059e0 actual=-1.461420298e0 reference_bits=bfbb0fd0 actual_bits=bfbb0fd2 relative_error=1.631417179e-7
+index=5 reference=-5.820116997e-1 actual=-5.820110440e-1 reference_bits=bf14feb8 actual_bits=bf14fead relative_error=1.126525623e-6
+index=6 reference=9.999859333e-1 actual=9.999861121e-1 reference_bits=3f7fff14 actual_bits=3f7fff17 relative_error=1.788164497e-7
+format=f32 values=7 mismatches=6 bit_mismatches=6 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=2.128200832e-6

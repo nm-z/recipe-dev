@@ -1,0 +1,16 @@
+98639647b943d331de85f3cb348a7318593d22e299fa4b4480548f78e3fd5cbc  candidate39/src/ptx.s
+4c201ec1018fa64e3ee16e9c5ecac59b6699fef1a41d5a65066577819400e891  candidate39/ptx.o
+195885ed0bb67c3b4a2d15cd3b646a1d3187f6d606fd51f841504be6d406519c  candidate39/asm_matvec
+2e2ff22ad407564e61fe913aa448c4bdc3204bf3cd30901f839ca43f22596bb1  asm_matvec.rs
+a6c83322fe851b4b0c1c7289a8a8d5691073bade9e1cca9c996a19a44e8dde85  compare.rs
+d9a002ce3d21ef54af62431e257183266608a14d9465971f868fc7dc875bbbef  compare
+89549bbbddc3345033ae8d7d48a2a4af58ed8f1a23ff3d3196c9e5f5ccfd9df9  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/assembly-output.bin
+e20394571c5733b9383605cbd35eabdd88ad2981e7a7b79794304de2fb56b7bf  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/input.bin
+89549bbbddc3345033ae8d7d48a2a4af58ed8f1a23ff3d3196c9e5f5ccfd9df9  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/recipe-output.bin
+23e8587a864279fb5ecaa93458f4ab3e869e8accadc5fa91fe750cff0ec744e8  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/weights.bin
+aa233863d023ba1495b8fb289e23b73e54c7f448391fa64be738d4bfb92cd887  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/shape.txt
+f30d39f80bbab8e3f29114b0f9963a617c11e28ca20c7bd455c2232d5dbb9a15  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/assembly.stdout
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/assembly.stderr
+8cd74a1a080758bafc48c66c6ee8a45724661c715c39ea58e68073f8bbc642d2  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/comparison.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/assembly.exit
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-7x512/comparison.exit

@@ -1,0 +1,12 @@
+device=nv0 ordinal=0 sm=52 uuid=GPU-c767d250-4454-d181-d648-8706b5f2fb64
+mode=negative-table rows=0 cols=32 mismatches=0 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=1 cols=0 mismatches=0 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=1 cols=1 mismatches=1 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=3 cols=31 mismatches=2 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=7 cols=32 mismatches=5 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=9 cols=33 mismatches=6 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=17 cols=63 mismatches=11 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=33 cols=65 mismatches=23 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=129 cols=512 mismatches=129 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table rows=1024 cols=4096 mismatches=1024 guard_mismatches=0 ptx_bytes=2026
+mode=negative-table total_mismatches=1201

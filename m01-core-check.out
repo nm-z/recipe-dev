@@ -1,0 +1,4 @@
+formats: integer boundaries, IEEE special values, and 512 seeded float round trips passed
+heap: alignment, free-list reuse, large mappings, reset, and overflow passed
+mapping: Qwen GGUF size and magic, unmap, ENOENT, and empty file passed
+arguments: argv bounds, exact env lookup, and string equality passed

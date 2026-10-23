@@ -1,0 +1,29 @@
+case=f32-dyadic reference_exit=0 assembly_exit=0 comparison_exit=0
+format=f32 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=q8-dyadic reference_exit=0 assembly_exit=0 comparison_exit=0
+format=q8 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=q4-dyadic reference_exit=0 assembly_exit=0 comparison_exit=0
+format=q4 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=q6-dyadic reference_exit=0 assembly_exit=0 comparison_exit=0
+format=q6 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=iq2-dyadic reference_exit=0 assembly_exit=0 comparison_exit=0
+format=iq2 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=iq1-dyadic reference_exit=0 assembly_exit=0 comparison_exit=0
+format=iq1 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=iq4-dyadic reference_exit=0 assembly_exit=0 comparison_exit=0
+format=iq4 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=f32-general reference_exit=0 assembly_exit=0 comparison_exit=1
+format=f32 values=7 mismatches=6 bit_mismatches=6 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=5.913397783e-7
+case=q8-general reference_exit=0 assembly_exit=0 comparison_exit=1
+format=q8 values=7 mismatches=1 bit_mismatches=5 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=4.635342260e-6
+sha256sum: make_fixture.make_fixture.85d48c15a65dc8b0-cgu.0.rcgu.o: No such file or directory
+case=q4-general reference_exit=0 assembly_exit=0 comparison_exit=1
+format=q4 values=7 mismatches=1 bit_mismatches=7 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=9.836673659e-6
+case=q6-general reference_exit=0 assembly_exit=0 comparison_exit=1
+format=q6 values=7 mismatches=1 bit_mismatches=6 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=1.021005834e-6
+case=iq2-general reference_exit=0 assembly_exit=0 comparison_exit=1
+format=iq2 values=7 mismatches=3 bit_mismatches=7 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=2.306179809e-6
+case=iq1-general reference_exit=0 assembly_exit=0 comparison_exit=0
+format=iq1 values=7 mismatches=0 bit_mismatches=5 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=6.107310328e-7
+case=iq4-general reference_exit=0 assembly_exit=0 comparison_exit=0
+format=iq4 values=7 mismatches=0 bit_mismatches=7 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=4.048525082e-7

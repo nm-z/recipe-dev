@@ -1,0 +1,6 @@
+candidate39 case=f32-general assembly_exit=0 comparison_exit=0
+format=f32 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+candidate39 case=f32-7x512 assembly_exit=0 comparison_exit=0
+format=f32 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+candidate39 case=f32-33x256 assembly_exit=0 comparison_exit=0
+format=f32 values=33 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0

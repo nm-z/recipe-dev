@@ -1,0 +1,2 @@
+format=q6 row_boundary_cases=756 cursor_boundary_cases=361 emitted_sequences=6 max_row_stride=3523215360 max_weight_extent=15132094744441651200 giant_allocations=0 GPU_launches=0
+format=iq2 row_boundary_cases=756 cursor_boundary_cases=896 emitted_sequences=6 max_row_stride=1107296256 max_weight_extent=4755801205395947520 giant_allocations=0 GPU_launches=0

@@ -1,0 +1,11 @@
+warning: value assigned to `dt` is never read
+  --> probe_q6.rs:40:428
+   |
+40 | ...&mut dt as*mut u64).cast()];for iteration in 0..32{dt=timing_base+iteration*16;ck(cuda_launch(program[1],rows.div_ceil(256/lanes)...
+   |                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: 1 warning emitted
+

@@ -1,0 +1,8 @@
+7aeacabf3eedc0d192b3669d35a5997499f274735a1999fa435b23c3b3d3d7a4  src/ptx_iq2.s
+920724462a6321a62406c4752f26cc1ebbdd7f8fd4b638661d4469b1706a84d9  ptx_iq2.o
+3bfdb4600644cd31e121ccbb6b272af8e58bc174c471ccc989a9e10236745b4f  check_iq2.rs
+9685e9df05fda80ff60a238784c93647a7079bdadff8157656f73d503e4c6680  check_iq2
+ad00700d7cfc1f8fc449491a50b31f511663ded98ae8e562ef64f82fb551d951  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/iq2/negative-sign/result.log
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/iq2/negative-sign/stderr.log
+a2eeaa87a2ac4c7d1869d664a71e6844b5b18eae0e83ebc126b60f0b5a8a75a8  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/iq2/negative-sign/negative-sign.ptx
+4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/iq2/negative-sign/exit.txt

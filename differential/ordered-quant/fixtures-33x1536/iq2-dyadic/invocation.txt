@@ -1,0 +1,4 @@
+HOME=/home/nate
+reference_visibility=unset
+reference_device=nv4
+assembly_visibility=4

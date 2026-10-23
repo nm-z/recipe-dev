@@ -1,0 +1,3 @@
+ebed8797462ffc11138fc7ca3f26864ac9fa89cde6bedf75af61cc3c3d5a5822  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-general/shape.txt
+247682cbb883e0c75dfa45f99b461deec1a3015d6322a23bc22efd637434a443  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-general/recipe-output.bin
+247682cbb883e0c75dfa45f99b461deec1a3015d6322a23bc22efd637434a443  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-general/assembly-output.bin

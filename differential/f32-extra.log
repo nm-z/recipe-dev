@@ -1,0 +1,4 @@
+case=f32-7x512 reference_exit=0 assembly_exit=0 comparison_exit=1
+format=f32 values=7 mismatches=6 bit_mismatches=6 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=2.128200832e-6
+case=f32-33x256 reference_exit=0 assembly_exit=0 comparison_exit=1
+format=f32 values=33 mismatches=28 bit_mismatches=28 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=2.322187303e-6

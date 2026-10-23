@@ -1,0 +1,16 @@
+98639647b943d331de85f3cb348a7318593d22e299fa4b4480548f78e3fd5cbc  candidate39/src/ptx.s
+4c201ec1018fa64e3ee16e9c5ecac59b6699fef1a41d5a65066577819400e891  candidate39/ptx.o
+195885ed0bb67c3b4a2d15cd3b646a1d3187f6d606fd51f841504be6d406519c  candidate39/asm_matvec
+2e2ff22ad407564e61fe913aa448c4bdc3204bf3cd30901f839ca43f22596bb1  asm_matvec.rs
+a6c83322fe851b4b0c1c7289a8a8d5691073bade9e1cca9c996a19a44e8dde85  compare.rs
+d9a002ce3d21ef54af62431e257183266608a14d9465971f868fc7dc875bbbef  compare
+aad9734afcd2b451d5aa96b70f083030411ffe01ba6567e4637c376b5c229827  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/assembly-output.bin
+4f6ab786c204405c67397c5d251ff3ba0eacb399e0596e6e86f5a33491eb825c  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/input.bin
+aad9734afcd2b451d5aa96b70f083030411ffe01ba6567e4637c376b5c229827  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/recipe-output.bin
+01d23a0801de6c348faef53d9af009f3cbc5a5f2969c156f32e71347ce97765f  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/weights.bin
+21de0efec87a38864198b6bc4b7a156c51ee66f4d6207e31e378aa63c313d48c  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/shape.txt
+97fe4aabea779cb939437b2d40646699e309917531e1f6ce99660e7cfb6807e4  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/assembly.stdout
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/assembly.stderr
+f70c75011e23002cda1cd274702c0987c69424dc2b2ca0a9b659053780f11523  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/comparison.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/assembly.exit
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  /home/nate/codex/asm-port/recipe-exch/differential/candidate39/f32-33x256/comparison.exit

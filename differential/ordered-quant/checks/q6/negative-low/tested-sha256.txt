@@ -1,0 +1,8 @@
+b73eca6e766bc2503326b993538c60d50f3c59c65573b19710971567ad9b7920  src/ptx_q6.s
+f9be964c57b6986e9d0f4b51103f6affec73b8f3637a30f07316424202b9f222  ptx_q6.o
+4b9bef4e6927a683d842e33d82d55a57a4268ddc4f75ceb864d10faa78a9f2b1  check_q6.rs
+f8061617c99e5a1b6f9137039e8da67fe0a07ee5315aa4463e7f499b91c5d1d0  check_q6
+9241b962488e1b81eec69d2c71158deee4e44f679b7570f2f1dce8e939c91b2b  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/negative-low/result.log
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/negative-low/stderr.log
+130e82ccae05e5cff2ba2409d7c0c358a736465ddbc1426aa0ca513ba04cf05f  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/negative-low/negative-low.ptx
+4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865  /home/nate/codex/asm-port/recipe-exch/differential/ordered-quant/checks/q6/negative-low/exit.txt

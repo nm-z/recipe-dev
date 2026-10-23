@@ -1,0 +1,1 @@
+format=f32 rows=7 cols=256 values=7 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0

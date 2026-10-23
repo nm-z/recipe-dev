@@ -1,0 +1,2 @@
+device=nv4 ordinal=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=iq1 rows=7 cols=256 values=7 guard_mismatches=0 ptx_bytes=45731

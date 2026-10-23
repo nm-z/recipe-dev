@@ -1,0 +1,35 @@
+AS = as
+
+build/%.o: src/%.s
+	@mkdir -p build
+	$(AS) --64 $< -o $@
+
+build/check-q6: tests/check_q6.rs build/ptx.o build/ptx_q6.o build/cuda.o build/cuda_runtime.o
+	rustc --edition 2024 -O $< -C link-arg=build/ptx_q6.o -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o $@
+
+build/check-iq2: tests/check_iq2.rs tests/fixtures/iq-codebooks.txt build/ptx.o build/ptx_iq2.o build/cuda.o build/cuda_runtime.o
+	rustc --edition 2024 -O $< -C link-arg=build/ptx_iq2.o -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o $@
+
+build/check-ordered_bounds: tests/check_ordered_bounds.rs build/ptx.o build/ptx_q6.o build/ptx_iq2.o
+	rustc --edition 2024 -O $< -C link-arg=build/ptx.o -C link-arg=build/ptx_q6.o -C link-arg=build/ptx_iq2.o -C relocation-model=static -o $@
+
+build/check-unroll_access: tests/check_unroll_access.rs build/ptx.o build/ptx_q6.o build/ptx_iq2.o
+	rustc --edition 2024 -O $< -C link-arg=build/ptx.o -C link-arg=build/ptx_q6.o -C link-arg=build/ptx_iq2.o -C relocation-model=static -o $@
+
+check-q6: build/check-q6
+	@mkdir -p build/q6
+	cd build/q6 && EXPECTED_GPU_UUID="$(EXPECTED_GPU_UUID)" ../check-q6 positive
+	cd build/q6 && for mode in negative-high negative-low negative-scale negative-guard negative-fast-high negative-fast-low negative-fast-input; do EXPECTED_GPU_UUID="$(EXPECTED_GPU_UUID)" ../check-q6 "$$mode"; result=$$?; test $$result -eq 1 || exit 1; done
+
+check-iq2: build/check-iq2
+	@mkdir -p build/iq2
+	cd build/iq2 && EXPECTED_GPU_UUID="$(EXPECTED_GPU_UUID)" ../check-iq2 positive
+	cd build/iq2 && for mode in negative-grid negative-sign negative-parity negative-scale negative-guard negative-fast-input; do EXPECTED_GPU_UUID="$(EXPECTED_GPU_UUID)" ../check-iq2 "$$mode"; result=$$?; test $$result -eq 1 || exit 1; done
+
+check-ordered-bounds: build/check-ordered_bounds
+	cd build && ./check-ordered_bounds
+
+check-unroll-access: build/check-unroll_access
+	cd build && ./check-unroll_access
+
+.PHONY: check-q6 check-iq2 check-ordered-bounds check-unroll-access

@@ -1,0 +1,2 @@
+index=0 reference=inf actual=inf reference_bits=7f800000 actual_bits=7f800000 relative_error=NaN
+format=f16 rows=1 cols=1 values=1 mismatches=1 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=1 max_relative_error=0.000000000e0

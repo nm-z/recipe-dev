@@ -1,0 +1,1 @@
+uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d sm_count=16 max_threads=1024 shared_bytes=0 const_bytes=0 local_bytes=0 registers_per_thread=32 ptx_version=52 binary_version=52 cache_mode_ca=0 occupancy_blocks_per_sm_256=8 GPU_launches=0

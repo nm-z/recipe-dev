@@ -1,0 +1,3 @@
+ebed8797462ffc11138fc7ca3f26864ac9fa89cde6bedf75af61cc3c3d5a5822  /home/nate/codex/asm-port/recipe-exch/differential/canonical/q6-dyadic/shape.txt
+094c5188bb97ec88c704b16572d5de0450593d544c1da50cb81e5b86d4b6c837  /home/nate/codex/asm-port/recipe-exch/differential/canonical/q6-dyadic/recipe-output.bin
+094c5188bb97ec88c704b16572d5de0450593d544c1da50cb81e5b86d4b6c837  /home/nate/codex/asm-port/recipe-exch/differential/canonical/q6-dyadic/assembly-output.bin

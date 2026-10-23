@@ -1,0 +1,11 @@
+--- original-authority/check_iq2.rs	2026-10-01 04:46:01.036640943 -0700
++++ tests/check_iq2.rs	2026-10-01 05:21:38.535335433 -0700
+@@ -26,7 +26,7 @@
+ fn sign_index(row: usize, block: usize, group: usize, lane: usize) -> u32 { ((row*29+block*31+group*11+lane*23)%128) as u32 }
+ fn scale(row: usize, block: usize, group: usize) -> u32 { ((row*3+block*5+group*7)%16) as u32 }
+ fn archive_grid() -> Vec<i64> {
+-	let source=std::fs::read_to_string("/home/nate/codex/asm-port/recipe-exch/iq-tables/recipe-cdac5019.rs").unwrap();
++	let source=include_str!("fixtures/iq-codebooks.txt");
+ 	let at=source.find("const IQ2_XXS:").unwrap();let rest=&source[at..];let start=rest.find("= [").unwrap()+3;let end=rest[start..].find("];").unwrap()+start;
+ 	let keys:Vec<u16>=rest[start..end].split(',').map(str::trim).filter(|s|!s.is_empty()).map(|s|s.parse().unwrap()).collect();
+ 	assert_eq!(keys.len(),256);

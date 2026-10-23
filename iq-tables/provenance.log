@@ -1,0 +1,3 @@
+iq2 grid_entries=256 table_bytes=2048 recipe_differences=0
+iq1 grid_entries=2048 table_bytes=16384 recipe_differences=0
+iq2 signs=128 parity_differences=0

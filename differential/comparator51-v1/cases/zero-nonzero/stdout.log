@@ -1,0 +1,2 @@
+index=0 reference=0.000000000e0 actual=1.401298464e-45 reference_bits=00000000 actual_bits=00000001 relative_error=0.000000000e0
+format=q6 rows=1 cols=1 values=1 mismatches=1 bit_mismatches=1 zero_reference_mismatches=1 nonfinite_mismatches=0 max_relative_error=0.000000000e0

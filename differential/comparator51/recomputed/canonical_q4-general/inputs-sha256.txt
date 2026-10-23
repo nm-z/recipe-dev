@@ -1,0 +1,3 @@
+ebed8797462ffc11138fc7ca3f26864ac9fa89cde6bedf75af61cc3c3d5a5822  /home/nate/codex/asm-port/recipe-exch/differential/canonical/q4-general/shape.txt
+e1027af0f3e1a96c7677085b97cd00f328b194d192bfb895c6b30e9741ba75fa  /home/nate/codex/asm-port/recipe-exch/differential/canonical/q4-general/recipe-output.bin
+770d09c74e402939129e24879b0ee9bc8ba9c3616e438cf557f12e29ddaf8ddf  /home/nate/codex/asm-port/recipe-exch/differential/canonical/q4-general/assembly-output.bin

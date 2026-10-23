@@ -1,0 +1,8 @@
+mkdir -p build/q6
+cd build/q6 && EXPECTED_GPU_UUID="GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d" ../check-q6 positive
+cd build/q6 && for mode in negative-high negative-low negative-scale negative-guard negative-fast-high negative-fast-low negative-fast-input; do EXPECTED_GPU_UUID="GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d" ../check-q6 "$mode"; result=$?; test $result -eq 1 || exit 1; done
+mkdir -p build/iq2
+cd build/iq2 && EXPECTED_GPU_UUID="GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d" ../check-iq2 positive
+cd build/iq2 && for mode in negative-grid negative-sign negative-parity negative-scale negative-guard negative-fast-input; do EXPECTED_GPU_UUID="GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d" ../check-iq2 "$mode"; result=$?; test $result -eq 1 || exit 1; done
+cd build && ./check-ordered_bounds
+cd build && ./check-unroll_access

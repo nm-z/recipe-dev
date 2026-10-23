@@ -1,0 +1,2 @@
+format=q6 input_access_cases=135 packed_access_cases=1152 vector_loads=4 access_failures=0 GPU_launches=0
+format=iq2 input_access_cases=86 packed_access_cases=2048 vector_loads=2 access_failures=0 GPU_launches=0

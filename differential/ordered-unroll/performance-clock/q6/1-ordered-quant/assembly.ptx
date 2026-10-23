@@ -1,0 +1,124 @@
+.version 7.0
+.target sm_52
+.address_size 64
+.visible .entry differential_matvec(.param .u64 w, .param .u64 x, .param .u64 y, .param .u32 rows, .param .u32 cols,.param .u64 timing)
+{
+.reg .pred %p<4>;
+.reg .b16 %h<2>;
+.reg .b32 %r<26>;
+.reg .b64 %a<20>;
+.reg .f32 %f<10>;
+.reg .b64 %stamp<4>;
+.reg .u32 %stamp_tid;
+.reg .pred %stamp_zero;
+ld.param.u64 %stamp1,[timing];
+mov.u32 %stamp_tid,%tid.x;
+setp.eq.u32 %stamp_zero,%stamp_tid,0;
+@%stamp_zero mov.u64 %stamp2,%globaltimer;
+@%stamp_zero atom.global.min.u64 %stamp3,[%stamp1],%stamp2;
+ld.param.u64 %a1,[w];
+ld.param.u64 %a2,[x];
+ld.param.u64 %a3,[y];
+ld.param.u32 %r1,[rows];
+ld.param.u32 %r2,[cols];
+mov.u32 %r3,%ctaid.x;
+mov.u32 %r4,%ntid.x;
+mov.u32 %r5,%tid.x;
+mul.wide.u32 %a12,%r3,%r4;
+cvt.u64.u32 %a15,%r5;
+add.u64 %a12,%a12,%a15;
+cvt.u64.u32 %a14,%r1;
+setp.ge.u64 %p1,%a12,%a14;
+@%p1 bra DONE;
+cvt.u32.u64 %r7,%a12;
+shr.u32 %r9,%r2,8;
+and.b32 %r10,%r2,255;
+setp.ne.u32 %p3,%r10,0;
+@%p3 add.u32 %r9,%r9,1;
+mul.lo.u32 %r9,%r9,210;
+mul.wide.u32 %a4,%r7,%r9;
+add.u64 %a4,%a1,%a4;
+cvt.u64.u32 %a14,%r2;
+mov.u64 %a13,0;
+mov.f32 %f1,0f00000000;
+BLOCK:
+setp.ge.u64 %p2,%a13,%a14;
+@%p2 bra STORE;
+cvt.u32.u64 %r10,%a13;
+shr.u32 %r12,%r10,8;
+mul.wide.u32 %a5,%r12,210;
+add.u64 %a5,%a4,%a5;
+ld.global.b16 %h1,[%a5+208];
+cvt.f32.f16 %f2,%h1;
+add.u64 %a15,%a13,256;
+setp.gt.u64 %p3,%a15,%a14;
+selp.u64 %a15,%a14,%a15,%p3;
+mov.f32 %f8,0f00000000;
+GROUP:
+setp.ge.u64 %p2,%a13,%a15;
+@%p2 bra BLOCK_END;
+cvt.u32.u64 %r10,%a13;
+and.b32 %r11,%r10,255;
+shr.u32 %r21,%r11,4;
+cvt.u64.u32 %a8,%r21;
+add.u64 %a8,%a5,%a8;
+ld.global.s8 %r22,[%a8+192];
+cvt.rn.f32.s32 %f3,%r22;
+mul.rn.f32 %f3,%f3,%f2;
+add.u64 %a16,%a13,16;
+setp.gt.u64 %p3,%a16,%a15;
+selp.u64 %a16,%a15,%a16,%p3;
+LOOP:
+setp.ge.u64 %p2,%a13,%a16;
+@%p2 bra GROUP;
+cvt.u32.u64 %r10,%a13;
+and.b32 %r11,%r10,255;
+shr.u32 %r13,%r11,7;
+shr.u32 %r14,%r11,5;
+and.b32 %r14,%r14,3;
+and.b32 %r8,%r11,31;
+and.b32 %r15,%r14,1;
+shl.b32 %r15,%r15,5;
+shl.b32 %r16,%r13,6;
+add.u32 %r16,%r16,%r15;
+add.u32 %r16,%r16,%r8;
+cvt.u64.u32 %a6,%r16;
+add.u64 %a6,%a5,%a6;
+ld.global.u8 %r17,[%a6];
+shr.u32 %r18,%r14,1;
+shl.b32 %r18,%r18,2;
+shr.u32 %r17,%r17,%r18;
+and.b32 %r17,%r17,15;
+shl.b32 %r16,%r13,5;
+add.u32 %r16,%r16,%r8;
+cvt.u64.u32 %a7,%r16;
+add.u64 %a7,%a5,%a7;
+ld.global.u8 %r19,[%a7+128];
+shl.b32 %r20,%r14,1;
+shr.u32 %r19,%r19,%r20;
+and.b32 %r19,%r19,3;
+shl.b32 %r19,%r19,4;
+or.b32 %r17,%r17,%r19;
+sub.s32 %r17,%r17,32;
+cvt.rn.f32.s32 %f4,%r17;
+mul.rn.f32 %f4,%f3,%f4;
+mul.wide.u32 %a9,%r10,4;
+add.u64 %a9,%a2,%a9;
+ld.global.f32 %f5,[%a9];
+fma.rn.f32 %f8,%f4,%f5,%f8;
+add.u64 %a13,%a13,1;
+bra LOOP;
+BLOCK_END:
+add.rn.f32 %f1,%f1,%f8;
+bra BLOCK;
+STORE:
+mul.wide.u32 %a10,%r7,4;
+add.u64 %a10,%a3,%a10;
+st.global.f32 [%a10],%f1;
+DONE:
+bar.sync 0;
+@%stamp_zero mov.u64 %stamp2,%globaltimer;
+add.u64 %stamp1,%stamp1,8;
+@%stamp_zero atom.global.max.u64 %stamp3,[%stamp1],%stamp2;
+ret;
+}

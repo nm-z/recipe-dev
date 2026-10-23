@@ -1,0 +1,15 @@
+mode=positive total_mismatches=0
+mode=negative-guard total_mismatches=9
+mode=negative-high total_mismatches=15
+mode=negative-low total_mismatches=16
+mode=negative-scale total_mismatches=1220
+mode=negative-fast-high total_mismatches=1220
+mode=negative-fast-low total_mismatches=1220
+mode=negative-fast-input total_mismatches=1220
+mode=positive total_mismatches=0
+mode=negative-guard total_mismatches=9
+mode=negative-grid total_mismatches=886
+mode=negative-sign total_mismatches=1348
+mode=negative-parity total_mismatches=1348
+mode=negative-scale total_mismatches=1350
+mode=negative-fast-input total_mismatches=1348

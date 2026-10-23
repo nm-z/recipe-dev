@@ -1,0 +1,16 @@
+case=output rank=1 variant=warp measured_units=32 instrumented_device_span_rate_per_s=1.518877829e2 lanes_per_row=32 clock=globaltimer reduction=atomic_min_max
+format=q6 rows=151936 cols=1536 values=151936 mismatches=26419 bit_mismatches=134946 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=9.102730819e-3
+case=output rank=2 variant=scalar measured_units=32 instrumented_device_span_rate_per_s=1.359274230e1 lanes_per_row=1 clock=globaltimer reduction=atomic_min_max
+format=q6 rows=151936 cols=1536 values=151936 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=output rank=3 variant=scalar measured_units=32 instrumented_device_span_rate_per_s=1.342194249e1 lanes_per_row=1 clock=globaltimer reduction=atomic_min_max
+format=q6 rows=151936 cols=1536 values=151936 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=output rank=4 variant=warp measured_units=32 instrumented_device_span_rate_per_s=1.548010621e2 lanes_per_row=32 clock=globaltimer reduction=atomic_min_max
+format=q6 rows=151936 cols=1536 values=151936 mismatches=26419 bit_mismatches=134946 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=9.102730819e-3
+case=ffn-down rank=1 variant=warp measured_units=32 instrumented_device_span_rate_per_s=1.755815260e3 lanes_per_row=32 clock=globaltimer reduction=atomic_min_max
+format=q6 rows=1536 cols=8960 values=1536 mismatches=367 bit_mismatches=1424 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=6.227368130e-4
+case=ffn-down rank=2 variant=scalar measured_units=32 instrumented_device_span_rate_per_s=4.584262411e2 lanes_per_row=1 clock=globaltimer reduction=atomic_min_max
+format=q6 rows=1536 cols=8960 values=1536 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=ffn-down rank=3 variant=scalar measured_units=32 instrumented_device_span_rate_per_s=4.584195162e2 lanes_per_row=1 clock=globaltimer reduction=atomic_min_max
+format=q6 rows=1536 cols=8960 values=1536 mismatches=0 bit_mismatches=0 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=0.000000000e0
+case=ffn-down rank=4 variant=warp measured_units=32 instrumented_device_span_rate_per_s=1.757296294e3 lanes_per_row=32 clock=globaltimer reduction=atomic_min_max
+format=q6 rows=1536 cols=8960 values=1536 mismatches=367 bit_mismatches=1424 zero_reference_mismatches=0 nonfinite_mismatches=0 max_relative_error=6.227368130e-4

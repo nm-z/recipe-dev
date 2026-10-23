@@ -1,0 +1,4 @@
+rows boundary_cases=756 old_alias_row=0 wide_row=134217728 rows_1_guard_rejects=true
+columns boundary_cases=416 old_wrap_cases=61 widest_next_cursor=4294967326
+offsets max_row_stride=3523215360 max_weight_extent=15132094744441651200 max_x_y_extent=17179869180 fit_u64=true
+proof emitted_sequences=5 giant_allocations=0 GPU_launches=0

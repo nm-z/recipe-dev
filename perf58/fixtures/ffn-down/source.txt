@@ -1,0 +1,1 @@
+tensor=blk.0.ffn_down.weight type=14 rows=1536 cols=8960 bytes=11289600 file_offset=328668704

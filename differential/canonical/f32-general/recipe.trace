@@ -1,0 +1,21 @@
+bind block 0 layer, node 0 Contraction, input 256x1, output 7x1, offset=0 count=1792, source=-1 tensor weights [256, 7]
+native schedule block=512 waves=16 registers=4 shared=2560 contractions=[Some(NativeContractionTiles { forward: Tile { m: 2, n: 8, k: 256 }, gradient: Tile { m: 256, n: 8, k: 1 }, previous: Tile { m: 2, n: 44, k: 7 }, gradient_shape: Tile { m: 256, n: 7, k: 1 }, parameters: 1792 })] attention=[None]
+layout node 0 slot 0 bytes 28 last 0 retained true source -1 second -2
+precision node 0 block 0 layer, node 0 Contraction, input 256x1, output 7x1, offset=0 count=1792, source=-1 fp32 kv fp32 device=nv4 stored_formats=fp32:1792 stored_bytes=7168 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+native artifact key=recipe-native-2fbb8b0af03b3137 target=sm_52 arithmetic=fp32 loss=none rows=1 cache=hit path=/home/nate/.cache/recipe/native/recipe-native-2fbb8b0af03b3137/artifact.cubin
+native load key=recipe-native-2fbb8b0af03b3137 path=/home/nate/.cache/recipe/native/recipe-native-2fbb8b0af03b3137/artifact.cubin entrypoints=recipe_model_forward
+route layer fp32 -> generic IR
+allocate 1024 bytes on nv4 at 0xf04760000, 1501298688 free after
+allocate 7188 bytes on nv4 at 0xf04760400, 1501298688 free after
+allocate 36 bytes on nv4 at 0xf04762200, 1501298688 free after
+allocate 568 bytes on nv4 at 0xf04762400, 1501298688 free after
+native tape device=nv4 mode=inference rows=1 values=36 contexts=568 weights=7188 adjoints=1
+allocate 1 bytes on nv4 at 0xf04762800, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04762a00, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04762c00, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04762e00, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04763000, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04763200, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04763400, 1501298688 free after
+allocate 24 bytes on nv4 at 0xf04763600, 1501298688 free after
+clocks window 0..1 ticks device=archy:nv4
