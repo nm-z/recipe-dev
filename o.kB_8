@@ -1,0 +1,26 @@
+kB_8 loop 0x578-0x1f78: 625 instr
+  DEPBAR   3
+  ISETP    3
+  BFE      6
+  LOP32I   82
+  F2F      2
+  SSY      3
+  ISCADD   8
+  FFMA     3
+  I2F      6
+  MOV      19
+  XMAD     31
+  SHL      23
+  FMUL     5
+  MEMBAR   1
+  LEA      2
+  IADD32I  6
+  BAR      1
+  BRA      4
+  IADD     134
+  SYNC     6
+  STS      97
+  SHR      59
+  LDS      111
+  FADD     1
+  LDG      9

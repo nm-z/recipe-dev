@@ -1,0 +1,27 @@
+kC_8 loop 0x480-0x12b0: 341 instr
+  DEPBAR   3
+  ISETP    3
+  BFE      48
+  LOP32I   82
+  ISCADD   2
+  F2F      2
+  SSY      3
+  I2F      4
+  SHL      7
+  MOV      20
+  FFMA     69
+  XMAD     9
+  FMUL     6
+  MEMBAR   1
+  LEA      10
+  IADD32I  6
+  BAR      1
+  IADD     5
+  BRA      4
+  STS      3
+  SYNC     6
+  SHR      11
+  LDS      18
+  LDG      9
+  @!P2     2
+  FADD     7
