@@ -1,0 +1,8 @@
+special %tid.x
+special %ctaid.x
+special %ntid.x
+special %nctaid.x
+st.global.b32 +0
+ld.volatile.global.b32 +0
+ld.volatile.global.b32 +0
+ld.global.cg.f32 +0

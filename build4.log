@@ -1,0 +1,61 @@
+warning: Cargo.toml: unused manifest key: encoding
+warning: Cargo.toml: unused manifest key: precision
+warning: Cargo.toml: unused manifest key: storage
+warning: `recipe` (manifest) generated 3 warnings
+   Compiling recipe v0.1.0 (/home/nate/work/fl-derive-transport)
+warning: unused variable: `die`
+     --> recipe.rs:21270:49
+      |
+21270 | ...   require(plan.budgets.iter().enumerate().all(|(die, budget)| budget.free_bytes == 0 || budget.reserve_bytes >= 4 << 20), "ex...
+      |                                                     ^^^ help: if this is intentional, prefix it with an underscore: `_die`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `name` is never used
+     --> recipe.rs:13963:5
+      |
+13958 | impl ActivationStep {
+      | ------------------- method in this implementation
+...
+13963 |     fn name(self) -> &'static str {
+      |        ^^^^
+      |
+      = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `blocks` and `tensors` are never read
+     --> recipe.rs:17212:2
+      |
+17208 | pub struct Bound {
+      |            ----- fields in this struct
+...
+17212 |     blocks: usize,
+      |     ^^^^^^
+17213 |     tensors: usize,
+      |     ^^^^^^^
+
+warning: field `sequence` is never read
+     --> recipe.rs:20802:2
+      |
+20789 | struct ExpertExecution {
+      |        --------------- field in this struct
+...
+20802 |     sequence: usize,
+      |     ^^^^^^^^
+
+warning: function `contains_moe` is never used
+     --> recipe.rs:24333:4
+      |
+24333 | fn contains_moe(block: &Block) -> bool {
+      |    ^^^^^^^^^^^^
+
+warning: associated function `upload_weights` is never used
+     --> recipe.rs:28521:5
+      |
+28467 | impl Buffer {
+      | ----------- associated function in this implementation
+...
+28521 |     fn upload_weights(runtime: &'static Gpu, graph: &Graph, precision: Compute, inference: bool) -> Result<Self> {
+      |        ^^^^^^^^^^^^^^
+
+warning: `recipe` (lib) generated 6 warnings (run `cargo fix --lib -p recipe` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 1m 41s

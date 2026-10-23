@@ -1,0 +1,7 @@
+BUILD_EXIT=0
+PROBE_BUILD_EXIT=0
+worker bytes 10144179
+PROBE_EXIT=0
+PTXAS_EXIT=0
+Can't open perl script "/home/nate/claude/ptxmatch/ptxmatch.pl": No such file or directory
+MATCHER_EXIT=2

@@ -1,0 +1,14 @@
+special %tid.x
+special %ctaid.x
+special %ntid.x
+special %nctaid.x
+ld.global.cg.u32 +0
+ld.global.cg.u32 +4
+ld.global.cg.u32 +0
+st.volatile.global.u32 +4
+ld.global.cg.f32 +0
+st.volatile.global.f32 +0
+st.volatile.global.u32 +0
+ld.global.cg.f32 +0
+st.volatile.global.f32 +0
+call p2p_publish

@@ -1,0 +1,15 @@
+Lower the expert split transport from LLVM IR (nm-z/recipe-dev#1091)
+
+split_send, split_local_combine, split_return, and split_combine are generated
+from Rust LLVM IR instead of the hand-written block in barrier.ptx. Transport
+geometry (positions, packet rows, top-k, die count, payload bytes, return tag)
+comes from constants that the expert packet allocation and worker scratch also
+read; the host's minimum packet width uses EXPERT_SPLIT_MIN_PACKET_ROWS.
+Plain IR loads and stores carry every memory operation except the .cg cache
+loads, which LLVM cannot spell and are single-instruction inline asm. The
+conditional copy and return loads use a clamped index and a select, so the
+loads and stores keep the transport's order without branches. The lowered PTX
+is cached under the native cache directory by a hash of the IR.
+
+Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01LfDcCAHL8kjQyrCYaRBN86

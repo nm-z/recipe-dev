@@ -1,0 +1,7 @@
+special %tid.x
+special %ctaid.x
+special %ntid.x
+special %nctaid.x
+ld.global.cg.f32 +0
+st.volatile.global.f32 +0
+call p2p_publish_tagged

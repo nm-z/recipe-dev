@@ -1,0 +1,10 @@
+ld.global.cg.u64 +0
+ld.global.cg.u64 +8
+call p2p_wait
+special %tid.x
+special %ctaid.x
+special %ntid.x
+special %nctaid.x
+ld.global.cg.u64 +0
+ld.volatile.global.f32 +0
+st.global.f32 +0
