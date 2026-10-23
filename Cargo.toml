@@ -1,0 +1,6 @@
+[package]
+name = "iqrepro"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+recipe = { path = "/home/nate/work/fl-derive-widths" }
