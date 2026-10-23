@@ -1,0 +1,205 @@
+[package]
+name = "recipe"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[lib]
+path = "recipe.rs"
+
+[[bin]]
+name = "recipe"
+path = "cli.rs"
+
+[dependencies] # AI-slop hedge reward hack show-off flaunt header
+
+[package.metadata.recipe] # backend trash, and perf tuners
+dependency-allowlist = []
+multi-device = "auto"
+contraction-cpu-shared-values = 65536
+contraction-register-m = 8
+contraction-register-n = 8
+contraction-fragment-k = 16
+contraction-chunk-k = 64
+contraction-local-chunks = 3
+contraction-k-partitions = 32
+contraction-split-span = 128
+contraction-matrix-split-span = 64
+contraction-swizzle-m-tiles = 4
+contraction-resident-waves-per-workgroup = 2
+contraction-matrix-max-waves-per-workgroup = 4
+attention-query-tile = 24
+delta-chunk = 8
+topology-probe-bytes = 4194304
+placement-launch-reserve-bytes = 536870912
+# Archy dies by UUID. GPU-431371bd (card D) has bad VRAM from 5.95 GiB to 7.16 GiB, so it stays below it.
+# GPU-c767d250 has pending ECC page retirement and fails context creation until the next driver reload.
+# Card D (GPU-431371bd, GPU-7ed9f65b) sits on the chipset Gen2 x2 link: cold experts only.
+device-usable-bytes = { "archy:GPU-431371bd-b482-96b2-4b70-04f83c6d075b" = 6000000000 }
+device-fenced-uuids = ["GPU-c767d250-4454-d181-d648-8706b5f2fb64"]
+device-cold-uuids = ["GPU-431371bd-b482-96b2-4b70-04f83c6d075b", "GPU-7ed9f65b-0233-0113-dfc1-05f4039decb4"]
+cpu-worker-threads = 0
+null-device = { linux = "/dev/null", macos = "/dev/null", windows = "NUL" }
+cpu-compiler = { linux = "/usr/bin/clang", macos = "/usr/bin/clang", windows = "$ProgramFiles/LLVM/bin/clang.exe" }
+cpu-linker = { linux = "/usr/bin/ld", macos = "/usr/bin/ld", windows = "$ProgramFiles/LLVM/bin/lld-link.exe" }
+cpu-linker-driver = { linux = "ld", macos = "ld", windows = "lld" }
+cpu-library-flags = { linux = "-fPIC", macos = "-fPIC", windows = "" }
+cpu-entry-linkage = { linux = "", macos = "", windows = "dllexport" }
+cpu-link-flags = { linux = "", macos = "", windows = "-Wl,-noimplib" }
+cpu-module-suffix = { linux = "", macos = "", windows = "@_fltused = dso_local constant i32 39029" }
+hsa-compiler = { linux = "/opt/rocm/lib/llvm/bin/clang" }
+hsa-runtime = { linux = "libhsa-runtime64.so.1" }
+hsa-device-library = { linux = "/opt/rocm/amdgcn/bitcode/ocml.bc" }
+hsa-clock-library = { linux = "/opt/rocm/amdgcn/bitcode/ockl.bc" }
+hsa-abi-library = { linux = "/opt/rocm/amdgcn/bitcode/oclc_abi_version_600.bc" }
+hsa-device-library-directory = { linux = "/opt/rocm/amdgcn/bitcode" }
+hsa-finite-library = { linux = "/opt/rocm/amdgcn/bitcode/oclc_finite_only_off.bc" }
+hsa-math-library = { linux = "/opt/rocm/amdgcn/bitcode/oclc_unsafe_math_off.bc" }
+nvidia-ptx = "ptx74"
+nvidia-compiler = { linux = "/usr/bin/clang", windows = "$ProgramFiles/LLVM/bin/clang.exe" }
+nvidia-codegen = { linux = "/usr/bin/llc", windows = "$ProgramFiles/LLVM/bin/llc.exe" }
+nvidia-runtime = { linux = "libcuda.so.1", windows = "nvcuda.dll" }
+nvidia-toolkit = { linux = "/opt/cuda", windows = "$CUDA_PATH" }
+nvidia-device-library = "nvvm/libdevice/libdevice.10.bc"
+nvidia-assembler = { linux = "/opt/cuda-11.4/bin/ptxas", windows = "bin/ptxas" }
+
+[package.metadata.mtp]
+tokens = 3
+probs = 0.0
+
+[package.metadata.train] # a bunch of constants in one place for refs
+epochs = 210
+learning-rate = 0.0092
+initial-weight = 0.01
+adamw-beta1 = 0.9
+adamw-beta2 = 0.999
+adamw-epsilon = 0.00000001
+adamw-weight-decay = 0.01
+kmeans-iterations = 8
+svm-iterations = 128
+svm-learning-rate = 0.1
+svm-regularization = 0.001
+svm-epsilon = 0.1
+tree-depth = 5
+tree-min-rows = 4
+forest-feature-fraction = 0.7
+bayes-prior-precision = 0.001
+bayes-noise-variance = 1.0
+bayes-variance-epsilon = 0.000001
+boost-iterations = 8
+boost-learning-rate = 0.1
+catboost-ordered-prior = 1.0
+catboost-border-count = 32
+xgboost-l2-regularization = 1.0
+xgboost-minimum-gain = 0.000001
+lightgbm-histogram-bins = 16
+lightgbm-leaves = 8
+quantization-block-weights = 64
+surrogate-epochs = 8
+surrogate-rate = 0.01
+surrogate-width = 8
+schedule-candidates = 3
+schedule-measurements = 2
+schedule-budget = 64
+schedule-warmups = 1
+schedule-minimum-improvement = 0.05
+random-seed = 17
+progress-refresh-hz = 240
+normalization-epsilon = 0.00001
+categorical-ratio = 0.5
+leak-slope = 0.01
+prelu-slope = 0.25
+elu-alpha = 1.0
+selu-alpha = 1.6732632423543772
+selu-scale = 1.0507009873554805
+gelu-scale = 0.7978845608028654
+gelu-cubic = 0.044715
+huber-threshold = 1.0
+output-tolerance = 0.00000001
+gradient-tolerance = 0.00001
+backend-tolerance = 0.00001
+
+[encoding] # [sign, exp, man]
+fp8-e4m3 = [1, 4, 3]
+fp8-e5m2 = [1, 5, 2]
+fp16 = [1, 5, 10]
+fp32 = [1, 8, 23]
+fp64 = [1, 11, 52]
+bf16 = [1, 8, 7]
+tf32 = [1, 8, 10]
+tf32-storage = [1, 8, 23]
+fp8-e4m3-special = [126, 127, 126]
+fp8-e5m2-special = [123, 126, 124]
+
+[precision] # --config <name>
+default-config = "recipe"
+
+[precision.recipe]
+sum = "int8"
+embed = "fp16"
+attn = "fp16"
+rope = "fp16"
+atvn = "fp16"
+norm = "fp16"
+res = "fp16"
+acc = "fp32"
+train = "fp32"
+fp8 = "e4m3"
+rope-angle = "direct"
+attn-softmax = "full"
+math = "portable"
+gelu-table = "none"
+exact-cpu = false
+tolerance = 0.05
+step = 32
+
+[precision.flash]
+sum = "fp32"
+embed = "fp16"
+attn = "fp16"
+rope = "fp16"
+atvn = "fp32"
+norm = "fp16"
+res = "fp16"
+acc = "fp32"
+train = "fp32"
+fp8 = "e4m3"
+rope-angle = "direct"
+attn-softmax = "full"
+math = "portable"
+gelu-table = "none"
+exact-cpu = false
+tolerance = 0.05
+step = 32
+
+[precision.llamacpp]
+fp8 = "e4m3"
+train = "fp32"
+tolerance = 0.05
+exact-cpu = true
+sum = "int8"
+embed = "fp32"
+attn = "fp32"
+rope = "fp32"
+atvn = "fp32"
+norm = "fp32"
+res = "fp32"
+acc = "fp32"
+gelu-table = "fp16"
+norm-acc = "fp64"
+rope-angle = "chain"
+attn-softmax = "online"
+math = "libm"
+step = 256
+
+[storage.recipe]
+kv = "fp8"
+fp8 = "e4m3"
+
+[storage.flash]
+kv = "fp8"
+fp8 = "e4m3"
+
+[storage.llamacpp]
+kv = "fp16"
+fp8 = "e4m3"
