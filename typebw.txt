@@ -1,0 +1,11 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 8129 MiB):
+  Device 0: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+TYPE F16   m=32768 k=2048 n=1  weights_MB=  134.22     1029.1 us    130.4 GB/s
+TYPE F16   m=32768 k=2048 n=8  weights_MB=  134.22     5725.2 us     23.4 GB/s
+TYPE Q8_0  m=32768 k=2048 n=1  weights_MB=   71.30      587.0 us    121.5 GB/s
+TYPE Q8_0  m=32768 k=2048 n=8  weights_MB=   71.30     1122.2 us     63.5 GB/s
+TYPE Q4_K  m=32768 k=2048 n=1  weights_MB=   37.75      550.3 us     68.6 GB/s
+TYPE Q4_K  m=32768 k=2048 n=8  weights_MB=   37.75     1689.9 us     22.3 GB/s
+TYPE Q6_K  m=32768 k=2048 n=1  weights_MB=   55.05      724.0 us     76.0 GB/s

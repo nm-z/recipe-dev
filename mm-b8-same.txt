@@ -1,0 +1,34 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 8129 MiB):
+  Device 0: Tesla M60, compute capability 5.2, VMM: yes, VRAM: 8129 MiB
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+ggml_cuda_graph_set_enabled: disabling CUDA graphs due to GPU architecture
+tokens_per_step=8 expert_ids=same-for-all-tokens (union 4)
+weights_buffer_MiB=628
+CAT dense+attn+conv matmuls (Q4_K/Q6_K)    nodes= 78    14418.1 us/step
+CAT MoE gate+up mul_mat_id (Q4_K)          nodes= 44    20754.3 us/step
+CAT MoE down mul_mat_id (Q6_K)             nodes= 22     9741.6 us/step
+CAT lm_head (Q6_K)                         nodes=  1     2882.3 us/step
+CAT ALL matmuls in one graph               nodes=145    48122.7 us/step
+OP  ffn_gate  Q4_K m=7168 k=2048 (dense L0)      weights_read_MB=  8.258    387.51 us     21.3 GB/s
+OP  ffn_down  Q6_K m=2048 k=7168 (dense L0)      weights_read_MB= 12.042    307.22 us     39.2 GB/s
+OP  shortconv in_proj  Q4_K m=6144 k=2048        weights_read_MB=  7.078    338.94 us     20.9 GB/s
+OP  shortconv out_proj Q4_K m=2048 k=2048        weights_read_MB=  2.359    126.23 us     18.7 GB/s
+OP  attn q    Q4_K m=2048 k=2048                 weights_read_MB=  2.359    125.29 us     18.8 GB/s
+OP  attn k    Q4_K m=512  k=2048                 weights_read_MB=  0.590     43.71 us     13.5 GB/s
+OP  attn o    Q4_K m=2048 k=2048                 weights_read_MB=  2.359    127.00 us     18.6 GB/s
+OP  lm_head   Q6_K m=65536 k=2048                weights_read_MB=110.100   2890.61 us     38.1 GB/s
+OP  MoE gate_exps Q4_K m=1792 k=2048 (4 of 32)   weights_read_MB=  8.258    476.33 us     17.3 GB/s
+OP  MoE down_exps Q6_K m=2048 k=1792 (4 of 32)   weights_read_MB= 12.042    448.09 us     26.9 GB/s

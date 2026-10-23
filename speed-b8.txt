@@ -1,0 +1,17 @@
+N=1 req=1 predicted_n=300 per_session_tps=62.38551788012758
+N=1 TOTAL tokens=300 wall=5.02s total_tps=59.80
+N=4 req=1 predicted_n=300 per_session_tps=27.462033279759407
+N=4 req=2 predicted_n=300 per_session_tps=27.463685475953937
+N=4 req=3 predicted_n=300 per_session_tps=27.46081507005447
+N=4 req=4 predicted_n=300 per_session_tps=27.459922289338316
+N=4 TOTAL tokens=1200 wall=11.49s total_tps=104.43
+N=8 req=1 predicted_n=300 per_session_tps=11.663069903331094
+N=8 req=2 predicted_n=300 per_session_tps=11.662201941518697
+N=8 req=3 predicted_n=300 per_session_tps=11.661801212390497
+N=8 req=4 predicted_n=300 per_session_tps=11.66288883983628
+N=8 req=5 predicted_n=300 per_session_tps=11.661945398927655
+N=8 req=6 predicted_n=300 per_session_tps=11.662487153711892
+N=8 req=7 predicted_n=300 per_session_tps=11.663199107854984
+N=8 req=8 predicted_n=300 per_session_tps=11.662731892360553
+N=8 TOTAL tokens=2400 wall=26.58s total_tps=90.31
+VRAM_GPU1_MiB=5210

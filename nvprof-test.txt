@@ -1,0 +1,4 @@
+==202828== NVPROF is profiling process 202828, command: ./bench
+======== Profiling result:
+No kernels were profiled.
+======== Error: incompatible CUDA driver version.
