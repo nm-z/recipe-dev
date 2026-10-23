@@ -1,0 +1,15 @@
+{
+  "issue": "nm-z/recipe-asm#52",
+  "format": "f16",
+  "rows": 33,
+  "cols": 257,
+  "reference": "archy:/home/nate/codex/asm-port/recipe-fuse/differential/m04-final.sha256",
+  "reference_manifest_sha256": "c08aef5122592d51348e029757ff4c078ab5cf2a960612dc466a941f673465e5",
+  "files": {
+    "shape.txt": "67e862830aaa871f08e9e98bccd74c44f3b33bf82709db02cce756cac45172a4",
+    "weights.bin": "855f65cf0b2379eb9890b9890f9a4cc846ed7e3fdd91a0b49af49ff66fb70347",
+    "input.bin": "01d9b0b1eb864280fc16259a45dfed3246b4f27aa8c92741636adf448e158f5f",
+    "recipe-output.bin": "1e83415e6b11d008dca489eaefb307f50d7545768438aacd2649299868ff5d19"
+  },
+  "relative_tolerance": 1.0e-06
+}
