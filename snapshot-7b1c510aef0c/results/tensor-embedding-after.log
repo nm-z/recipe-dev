@@ -1,0 +1,1 @@
+qwen2.5-1.5b-instruct-q4_k_m.gguf name=token_embd.weight status=0 table_end=5950493 data_start=5950496 map=0x7f4f1e400000 descriptor_data=0x7f4f2a03ee20 expected_data=0x7f4f2a03ee20 returned_file_offset=197389856 expected_file_offset=197389856 pointer_match=1 descriptor_match=1 head_match=1 tail_match=1 head8=02091a15eff5e09d tail8=7af75d672b988c88 type=12 byte_length=131272704

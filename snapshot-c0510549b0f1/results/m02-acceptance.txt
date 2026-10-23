@@ -1,0 +1,14 @@
+source_sha256=c0510549b0f157774f93b265d1fd55585589c82892b339394bc3716caacc4577
+build_exit=0
+qwen25 recipe=0 ref=0 cmp=0 lines=339
+qwen27 recipe=0 ref=0 cmp=0 lines=851
+flashnext-explicit recipe=0 ref=0 cmp=0 lines=1224
+flashnext-discovered recipe=0 cmp=0 lines=1224
+alignment24 recipe=0 ref=0 cmp=0 lines=2
+tensor-offset1 cli_exit=1 expected=1
+tensor-payload-truncated cli_exit=1 expected=1
+tensor-table-truncated cli_exit=1 expected=1
+tensor-invalid-align0 cli_exit=1 expected=1
+tensor-invalid-align7 cli_exit=1 expected=1
+lookup=0 truncated_u32=0 truncated_array=0
+overall=0

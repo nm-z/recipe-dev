@@ -1,0 +1,44 @@
+bind block 0 dconv, node 0 Dconv, input 2x1536, output 2x1536, offset=0 count=2, source=-1 tensor identity [2]
+bind block 1 layer, node 1 Contraction, input 2x1536, output 1x1536, offset=2 count=2, source=0 tensor left [2, 1]
+bind block 1 layer, node 2 Contraction, input 2x1536, output 1x1536, offset=4 count=2, source=0 tensor right [2, 1]
+native schedule block=512 waves=16 registers=4 shared=6144 contractions=[None, Some(NativeContractionTiles { forward: Tile { m: 1024, n: 2, k: 2 }, gradient: Tile { m: 2, n: 2, k: 1536 }, previous: Tile { m: 1024, n: 2, k: 1 }, gradient_shape: Tile { m: 2, n: 1, k: 1536 }, parameters: 2 }), Some(NativeContractionTiles { forward: Tile { m: 1024, n: 2, k: 2 }, gradient: Tile { m: 2, n: 2, k: 1536 }, previous: Tile { m: 1024, n: 2, k: 1 }, gradient_shape: Tile { m: 2, n: 1, k: 1536 }, parameters: 2 }), None] attention=[None, None, None, None]
+layout node 0 slot 0 bytes 1024 last 2 retained false source -1 second -2
+layout node 1 slot 1024 bytes 512 last 3 retained false source 0 second -2
+layout node 2 slot 1544 bytes 512 last 3 retained false source 0 second -2
+layout node 3 slot 2064 bytes 512 last 3 retained true source 1 second 2
+precision node 0 block 0 dconv, node 0 Dconv, input 2x1536, output 2x1536, offset=0 count=2, source=-1 fp32 kv fp32 device=nv4 stored_formats=fp32:2 stored_bytes=8 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+precision node 1 block 1 layer, node 1 Contraction, input 2x1536, output 1x1536, offset=2 count=2, source=0 fp32 kv fp32 device=nv4 stored_formats=fp32:2 stored_bytes=8 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+precision node 2 block 1 layer, node 2 Contraction, input 2x1536, output 1x1536, offset=4 count=2, source=0 fp32 kv fp32 device=nv4 stored_formats=fp32:2 stored_bytes=8 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+precision node 3 block 1 ensemble, node 3 Elementwise, input 1x1536, output 1x1536, offset=6 count=0, source=1 fp32 kv fp32 device=nv4
+contraction node 1 takes the general body: packed false segments None int 0 kernel 0 inputs 2
+contraction node 2 takes the general body: packed false segments None int 0 kernel 0 inputs 2
+native artifact key=recipe-native-ff13840598c2e394 target=sm_52 arithmetic=fp32 loss=none rows=1 cache=hit path=/home/nate/.cache/recipe/native/recipe-native-ff13840598c2e394/artifact.cubin
+native load key=recipe-native-ff13840598c2e394 path=/home/nate/.cache/recipe/native/recipe-native-ff13840598c2e394/artifact.cubin entrypoints=recipe_model_forward
+route dconv fp32 -> generic IR
+route layer fp32 -> generic IR
+route ensemble fp32 -> generic IR
+allocate 12288 bytes on nv4 at 0xf04760000, 1501298688 free after
+allocate 68 bytes on nv4 at 0xf04763000, 1501298688 free after
+allocate 2580 bytes on nv4 at 0xf04763200, 1501298688 free after
+allocate 200 bytes on nv4 at 0xf04763e00, 1501298688 free after
+native tape device=nv4 mode=inference rows=1 values=2580 contexts=200 weights=68 adjoints=1
+allocate 1 bytes on nv4 at 0xf04764000, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04764200, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04764400, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04764600, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04764800, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04764a00, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04764c00, 1501298688 free after
+allocate 24 bytes on nv4 at 0xf04764e00, 1501298688 free after
+clocks window 0..128 ticks n0:5120 n1:5120 n2:4096 device=archy:nv4
+clocks window 128..256 ticks n0:5120 n1:5120 n2:5120 device=archy:nv4
+clocks window 256..384 ticks n0:5120 n1:5120 n2:4096 device=archy:nv4
+clocks window 384..512 ticks n0:5120 n1:4096 n2:5120 device=archy:nv4
+clocks window 512..640 ticks n0:5120 n1:5120 n2:4096 device=archy:nv4
+clocks window 640..768 ticks n0:5120 n1:5120 n2:4096 device=archy:nv4
+clocks window 768..896 ticks n0:5120 n1:4096 n2:5120 device=archy:nv4
+clocks window 896..1024 ticks n0:5120 n1:5120 n2:4096 device=archy:nv4
+clocks window 1024..1152 ticks n0:5120 n1:5120 n2:4096 device=archy:nv4
+clocks window 1152..1280 ticks n0:5120 n1:5120 n2:4096 device=archy:nv4
+clocks window 1280..1408 ticks n0:5120 n1:5120 n2:5120 device=archy:nv4
+clocks window 1408..1536 ticks n0:5120 n1:5120 n2:4096 device=archy:nv4

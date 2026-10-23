@@ -1,0 +1,4 @@
+
+thread 'main' (3540631) panicked at check_transformer_recipe.rs:161:5:
+usage: check [--validate-fixtures] ROOT [MODE]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

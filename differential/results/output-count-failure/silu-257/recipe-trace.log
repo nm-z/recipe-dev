@@ -1,0 +1,42 @@
+bind block 0 dconv, node 0 Dconv, input 2x257, output 2x257, offset=0 count=2, source=-1 tensor identity [2]
+bind block 1 layer, node 1 Contraction, input 2x257, output 1x257, offset=2 count=2, source=0 tensor left [2, 1]
+bind block 1 layer, node 3 Contraction, input 2x257, output 1x257, offset=4 count=2, source=0 tensor right [2, 1]
+native schedule block=512 waves=16 registers=4 shared=1545 contractions=[None, Some(NativeContractionTiles { forward: Tile { m: 258, n: 2, k: 2 }, gradient: Tile { m: 2, n: 2, k: 257 }, previous: Tile { m: 258, n: 2, k: 1 }, gradient_shape: Tile { m: 2, n: 1, k: 257 }, parameters: 2 }), None, Some(NativeContractionTiles { forward: Tile { m: 258, n: 2, k: 2 }, gradient: Tile { m: 2, n: 2, k: 257 }, previous: Tile { m: 258, n: 2, k: 1 }, gradient_shape: Tile { m: 2, n: 1, k: 257 }, parameters: 2 }), None] attention=[None, None, None, None, None]
+layout node 0 slot 0 bytes 1024 last 3 retained false source -1 second -2
+layout node 1 slot 1024 bytes 512 last 2 retained false source 0 second -2
+layout node 2 slot 1544 bytes 512 last 4 retained false source 1 second -2
+layout node 3 slot 2064 bytes 512 last 4 retained false source 0 second -2
+layout node 4 slot 2584 bytes 512 last 4 retained true source 2 second 3
+precision node 0 block 0 dconv, node 0 Dconv, input 2x257, output 2x257, offset=0 count=2, source=-1 fp32 kv fp32 device=nv4 stored_formats=fp32:2 stored_bytes=8 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+precision node 1 block 1 layer, node 1 Contraction, input 2x257, output 1x257, offset=2 count=2, source=0 fp32 kv fp32 device=nv4 stored_formats=fp32:2 stored_bytes=8 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+precision node 2 block 1 layer, node 2 Elementwise, input 1x257, output 1x257, offset=4 count=0, source=1 fp32 kv fp32 device=nv4
+precision node 3 block 1 layer, node 3 Contraction, input 2x257, output 1x257, offset=4 count=2, source=0 fp32 kv fp32 device=nv4 stored_formats=fp32:2 stored_bytes=8 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+precision node 4 block 1 ensemble, node 4 Elementwise, input 1x257, output 1x257, offset=6 count=0, source=2 fp32 kv fp32 device=nv4
+contraction node 1 takes the general body: packed false segments None int 0 kernel 0 inputs 2
+contraction node 3 takes the general body: packed false segments None int 0 kernel 0 inputs 2
+native artifact key=recipe-native-082a84ea43b89ee9 target=sm_52 arithmetic=fp32 loss=none rows=1 cache=miss path=/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/artifact.cubin
+native source key=recipe-native-082a84ea43b89ee9 path=/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.ll
+native compiler key=recipe-native-082a84ea43b89ee9 role=NVIDIA LLVM IR compiler command="/usr/bin/clang" "-target" "nvptx64-nvidia-cuda" "-march=sm_52" "-Xclang" "-target-feature" "-Xclang" "+ptx71" "-O2" "-emit-llvm" "-c" "-x" "ir" "/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.ll" "-Xclang" "-mlink-builtin-bitcode" "-Xclang" "/opt/cuda/nvvm/libdevice/libdevice.10.bc" "-o" "/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.bc"
+native compiler key=recipe-native-082a84ea43b89ee9 role=NVIDIA PTX code generator command="/usr/bin/llc" "-mtriple=nvptx64-nvidia-cuda" "-mcpu=sm_52" "-mattr=+ptx71" "-O2" "-o" "/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.cubin" "/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.bc"
+native compiler key=recipe-native-082a84ea43b89ee9 role=NVIDIA PTX assembler command="/opt/cuda-11.4/bin/ptxas" "-arch=sm_52" "-O3" "-c" "-o" "/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.o.cubin" "/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.ptx"
+native compiler key=recipe-native-082a84ea43b89ee9 role=NVIDIA linker command="/opt/cuda-11.4/bin/nvlink" "-arch=sm_52" "/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.o.cubin" "-o" "/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/.recipe-native-3428907-0.cubin"
+native load key=recipe-native-082a84ea43b89ee9 path=/home/nate/.cache/recipe/native/recipe-native-082a84ea43b89ee9/artifact.cubin entrypoints=recipe_model_forward
+route dconv fp32 -> generic IR
+route layer fp32 -> generic IR
+route ensemble fp32 -> generic IR
+allocate 2056 bytes on nv4 at 0xf04760000, 1501298688 free after
+allocate 68 bytes on nv4 at 0xf04760a00, 1501298688 free after
+allocate 3100 bytes on nv4 at 0xf04760c00, 1501298688 free after
+allocate 216 bytes on nv4 at 0xf04761a00, 1501298688 free after
+native tape device=nv4 mode=inference rows=1 values=3100 contexts=216 weights=68 adjoints=1
+allocate 1 bytes on nv4 at 0xf04761c00, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04761e00, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04762000, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04762200, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04762400, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04762600, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04762800, 1501298688 free after
+allocate 24 bytes on nv4 at 0xf04762a00, 1501298688 free after
+clocks window 0..128 ticks n0:4096 n1:4096 n2:3072 n3:5120 device=archy:nv4
+clocks window 128..256 ticks n0:5120 n1:4096 n2:3072 n3:4096 device=archy:nv4
+clocks window 256..257 ticks n0:5120 n1:2048 n2:4096 n3:2048 device=archy:nv4

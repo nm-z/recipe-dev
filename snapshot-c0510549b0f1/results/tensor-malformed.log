@@ -1,0 +1,7 @@
+tensor-align32.gguf name=second status=0 table_end=132 data_start=160 map=0x7f66b55f1000 descriptor_data=0x7f66b55f10c0 expected_data=0x7f66b55f10c0 returned_file_offset=192 expected_file_offset=192 pointer_match=1 descriptor_match=1 head_match=1 tail_match=1 head8=00000040 tail8=00000040 type=0 byte_length=4
+tensor-align24.gguf name=second status=0 table_end=132 data_start=144 map=0x7f66b55f1000 descriptor_data=0x7f66b55f10a8 expected_data=0x7f66b55f10a8 returned_file_offset=168 expected_file_offset=168 pointer_match=1 descriptor_match=1 head_match=1 tail_match=1 head8=00000040 tail8=00000040 type=0 byte_length=4
+tensor-offset1.gguf status=-22 descriptor_data=0
+tensor-payload-truncated.gguf status=-22 descriptor_data=0
+tensor-table-truncated.gguf status=-22 descriptor_data=0
+tensor-invalid-align0.gguf status=-22 descriptor_data=0
+tensor-invalid-align7.gguf status=-22 descriptor_data=0

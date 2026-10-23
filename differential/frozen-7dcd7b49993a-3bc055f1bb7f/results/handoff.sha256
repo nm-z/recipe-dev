@@ -1,0 +1,4 @@
+4dedcc2dca4110ce8b0d36f7a89d10930bbe6c3444674dc217e7dc04d0f191be  m04-40-49-50-handoff.md
+7dcd7b49993a2d569cce3ba5a469fc15c4ab67d64dad0a833b5b4541bd71c626  src/ptx_attention.s
+3bc055f1bb7f658684a82045c3238783e409cd8fda21e6a41a3c5faf574e8f4e  src/ptx_transformer.s
+a4f1735db9c0ba2973da3cd5fcc6fd01cff24926144cf1c953f27ccfc7fdd2c6  src/rope.s

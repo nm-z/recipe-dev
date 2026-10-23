@@ -1,0 +1,31 @@
+bind block 0 attn, node 0 Contraction, input 40x1, output 40x1, offset=0 count=1600, source=-1 tensor qkv [40, 40]
+native schedule block=512 waves=16 registers=4 shared=1680 contractions=[Some(NativeContractionTiles { forward: Tile { m: 2, n: 40, k: 40 }, gradient: Tile { m: 40, n: 40, k: 1 }, previous: Tile { m: 2, n: 40, k: 40 }, gradient_shape: Tile { m: 40, n: 40, k: 1 }, parameters: 1600 }), None] attention=[None, Some(Tile { m: 1, n: 1, k: 8 })]
+layout node 0 slot 0 bytes 160 last 1 retained false source -1 second -2
+layout node 1 slot 168 bytes 96 last 1 retained true source 0 second -2
+precision node 0 block 0 attn, node 0 Contraction, input 40x1, output 40x1, offset=0 count=1600, source=-1 fp32 kv fp32 device=nv4 stored_formats=fp32:1600 stored_bytes=6400 packed=false shard_rows=0:0:0 shard_terms=0:0:0 run_key=f32
+precision node 1 block 0 attn, node 1 Attention, input 40x1, output 24x1, offset=1600 count=0, source=0 fp32 kv fp32 device=nv4
+contraction node 0 takes the general body: packed false segments None int 0 kernel 0 inputs 40
+native artifact key=recipe-native-bb4212a85c70cd5b target=sm_52 arithmetic=fp32 loss=none rows=1 cache=miss path=/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/artifact.cubin
+native source key=recipe-native-bb4212a85c70cd5b path=/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.ll
+native compiler key=recipe-native-bb4212a85c70cd5b role=NVIDIA LLVM IR compiler command="/usr/bin/clang" "-target" "nvptx64-nvidia-cuda" "-march=sm_52" "-Xclang" "-target-feature" "-Xclang" "+ptx71" "-O2" "-emit-llvm" "-c" "-x" "ir" "/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.ll" "-Xclang" "-mlink-builtin-bitcode" "-Xclang" "/opt/cuda/nvvm/libdevice/libdevice.10.bc" "-o" "/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.bc"
+native compiler key=recipe-native-bb4212a85c70cd5b role=NVIDIA PTX code generator command="/usr/bin/llc" "-mtriple=nvptx64-nvidia-cuda" "-mcpu=sm_52" "-mattr=+ptx71" "-O2" "-o" "/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.cubin" "/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.bc"
+native compiler key=recipe-native-bb4212a85c70cd5b role=NVIDIA PTX assembler command="/opt/cuda-11.4/bin/ptxas" "-arch=sm_52" "-O3" "-c" "-o" "/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.o.cubin" "/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.ptx"
+native compiler key=recipe-native-bb4212a85c70cd5b role=NVIDIA linker command="/opt/cuda-11.4/bin/nvlink" "-arch=sm_52" "/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.o.cubin" "-o" "/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/.recipe-native-3429698-0.cubin"
+native load key=recipe-native-bb4212a85c70cd5b path=/home/nate/.cache/recipe/native/recipe-native-bb4212a85c70cd5b/artifact.cubin entrypoints=recipe_model_forward
+route attn fp32 -> generic IR
+allocate 160 bytes on nv4 at 0xf04760000, 1501298688 free after
+allocate 6420 bytes on nv4 at 0xf04760200, 1501298688 free after
+allocate 264 bytes on nv4 at 0xf04761c00, 1501298688 free after
+allocate 920 bytes on nv4 at 0xf04761e00, 1501298688 free after
+native tape device=nv4 mode=inference rows=1 values=264 contexts=920 weights=6420 adjoints=1
+allocate 1 bytes on nv4 at 0xf04762200, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04762400, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04762600, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04762800, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04762a00, 1501298688 free after
+allocate 4 bytes on nv4 at 0xf04762c00, 1501298688 free after
+allocate 1 bytes on nv4 at 0xf04762e00, 1501298688 free after
+allocate 24 bytes on nv4 at 0xf04763000, 1501298688 free after
+clocks window 0..1 ticks n0:6144 device=archy:nv4
+values node 0 block 0 attn, node 0 Contraction, input 40x1, output 40x1, offset=0 count=1600, source=-1 40x1 first [-0.17499999701976776, 0.2874999940395355, -0.5874999761581421] last [-0.38749998807907104, 0.07500000298023224, 0.5375000238418579] at 0 [-0.17499999701976776, 0.2874999940395355, -0.5874999761581421] ending [-0.17499999701976776, 0.2874999940395355, -0.5874999761581421] row 0 [-0.17499999701976776, 0.2874999940395355, -0.5874999761581421, -0.125, 0.3375000059604645, -0.5375000238418579, -0.07500000298023224, 0.4000000059604645, -0.4749999940395355, -0.012500000186264515, 0.44999998807907104, -0.42500001192092896, 0.03750000149011612, 0.5, -0.36250001192092896, 0.10000000149011612, 0.5625, -0.3125, 0.15000000596046448, 0.612500011920929, -0.26249998807907104, 0.21250000596046448, -0.6625000238418579, -0.20000000298023224, 0.26249998807907104, -0.612500011920929, -0.15000000596046448, 0.3125, -0.550000011920929, -0.08749999850988388, 0.375, -0.5, -0.03750000149011612, 0.42500001192092896, -0.44999998807907104, 0.02500000037252903, 0.48750001192092896, -0.38749998807907104, 0.07500000298023224, 0.5375000238418579] sum -0.8374999789521098
+values node 1 block 0 attn, node 1 Attention, input 40x1, output 24x1, offset=1600 count=0, source=0 24x1 first [-0.03750000149011612, 0.42500001192092896, -0.44999998807907104] last [-0.38749998807907104, 0.07500000298023224, 0.5375000238418579] at 0 [-0.03750000149011612, 0.42500001192092896, -0.44999998807907104] ending [-0.03750000149011612, 0.42500001192092896, -0.44999998807907104] row 0 [-0.03750000149011612, 0.42500001192092896, -0.44999998807907104, 0.02500000037252903, 0.48750001192092896, -0.38749998807907104, 0.07500000298023224, 0.5375000238418579, -0.03750000149011612, 0.42500001192092896, -0.44999998807907104, 0.02500000037252903, 0.48750001192092896, -0.38749998807907104, 0.07500000298023224, 0.5375000238418579, -0.03750000149011612, 0.42500001192092896, -0.44999998807907104, 0.02500000037252903, 0.48750001192092896, -0.38749998807907104, 0.07500000298023224, 0.5375000238418579] sum 2.0250002201646566

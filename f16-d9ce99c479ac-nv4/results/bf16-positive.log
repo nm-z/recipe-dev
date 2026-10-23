@@ -1,0 +1,19 @@
+format=bf16 mode=positive device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=positive case=all_encodings rows=65536 cols=1 input_subnormals=254 expected_nan=254 mismatches=0 guard_mismatches=0 upload_mismatches=0 ptx_bytes=1378
+format=bf16 mode=positive case=normal rows=0 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=1 cols=0 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=3 cols=3 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=7 cols=31 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=9 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=17 cols=47 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=33 cols=257 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=65 cols=511 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=129 cols=1003 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=normal rows=19 cols=6143 mismatches=0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=positive case=subnormal rows=1 cols=1 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=80006000 first_reference_bits=80006000
+format=bf16 mode=positive case=subnormal rows=7 cols=17 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=004ae000 first_reference_bits=004ae000
+format=bf16 mode=positive case=subnormal rows=9 cols=33 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=00544000 first_reference_bits=00544000
+format=bf16 mode=positive case=subnormal rows=17 cols=257 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=0010e000 first_reference_bits=0010e000
+format=bf16 mode=positive case=subnormal rows=33 cols=1003 mismatches=0 guard_mismatches=0 upload_mismatches=0 first_actual_bits=0054e000 first_reference_bits=0054e000
+format=bf16 mode=positive total_mismatches=0 total_guard_mismatches=0

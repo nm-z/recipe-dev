@@ -1,0 +1,9 @@
+device=nv4 visible_ordinal=4 driver_device=4 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=unset
+case=silu-direct-1 mode=positive values=1 criterion=bitwise_F32 bit_mismatches=1 relative_gt_1e-6=0 max_relative_error=8.905710787042e-7 max_absolute_error=3.725290298462e-9 guard_mismatches=0 upload_mismatches=0
+case=silu-direct-31 mode=positive values=31 criterion=bitwise_F32 bit_mismatches=18 relative_gt_1e-6=4 max_relative_error=4.829553000722e-6 max_absolute_error=4.768371582031e-7 guard_mismatches=0 upload_mismatches=0
+case=silu-direct-33 mode=positive values=33 criterion=bitwise_F32 bit_mismatches=20 relative_gt_1e-6=4 max_relative_error=4.838985721427e-6 max_absolute_error=9.536743164062e-7 guard_mismatches=0 upload_mismatches=0
+case=silu-direct-127 mode=positive values=127 criterion=bitwise_F32 bit_mismatches=70 relative_gt_1e-6=18 max_relative_error=8.346135456364e-6 max_absolute_error=1.192092895508e-7 guard_mismatches=0 upload_mismatches=0
+case=silu-direct-128 mode=positive values=128 criterion=bitwise_F32 bit_mismatches=72 relative_gt_1e-6=18 max_relative_error=8.402719425560e-6 max_absolute_error=4.768371582031e-7 guard_mismatches=0 upload_mismatches=0
+case=add-direct-1 mode=positive values=1 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-31 mode=positive values=31 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+mode=positive cases=7 criterion=bitwise_F32 total_mismatches=181

@@ -1,0 +1,27 @@
+device=nv4 visible_ordinal=4 driver_device=4 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=unset
+case=rmsnorm-1 mode=frozen-positive values=1 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-31 mode=frozen-positive values=31 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-33 mode=frozen-positive values=33 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-257 mode=frozen-positive values=257 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-1536 mode=frozen-positive values=1536 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-1 mode=frozen-positive values=1 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-31 mode=frozen-positive values=31 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-33 mode=frozen-positive values=33 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-127 mode=frozen-positive values=127 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=add-direct-128 mode=frozen-positive values=128 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=1 effective_key_tile=1
+case=attention-h3-kv1-d8-t1-r0 key_tile=1 tile_count=1 score_values=3 rescale_values=3 denominator_values=3 total_f32=9 total_bytes=36
+case=attention-h3-kv1-d8-t1-r0 mode=frozen-positive values=24 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=7 effective_key_tile=7
+case=attention-h6-kv2-d32-t7-r0 key_tile=7 tile_count=1 score_values=42 rescale_values=6 denominator_values=6 total_f32=54 total_bytes=216
+case=attention-h6-kv2-d32-t7-r0 mode=frozen-positive values=192 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=33 effective_key_tile=33
+case=attention-h4-kv4-d33-t33-r0 key_tile=33 tile_count=1 score_values=132 rescale_values=4 denominator_values=4 total_f32=140 total_bytes=560
+case=attention-h4-kv4-d33-t33-r0 mode=frozen-positive values=132 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+retained_plan_key_tile=6 effective_key_tile=6
+case=attention-h12-kv2-d128-t17-r0 key_tile=6 tile_count=3 score_values=204 rescale_values=36 denominator_values=12 total_f32=252 total_bytes=1008
+case=attention-h12-kv2-d128-t17-r0 mode=frozen-positive values=1536 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h3-kv1-d8-t8-r8 mode=frozen-positive values=256 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h4-kv2-d32-t34-r16 mode=frozen-positive values=6528 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h6-kv2-d64-t8-r64 mode=frozen-positive values=4096 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+mode=positive cases=17 criterion=bitwise_F32 total_mismatches=0

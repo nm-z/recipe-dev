@@ -1,0 +1,9 @@
+build_status=0
+qwen25 recipe=0 ref=0 cmp=0 lines=339 sha256=cd6b9ad9d95f04681a5aaec07a888a5c71858f75538f437e44e8c2db14f14b6b
+qwen27 recipe=0 ref=0 cmp=0 lines=851 sha256=a3bddd86733783fe5e227d69727b4986455ea662680114341d7d560ed48d8490
+flashnext-explicit recipe=0 ref=0 cmp=0 lines=1224 sha256=141bf6cbfb404a7af4752692af0c7d433ba0344e957d9874c12fa80a82f19acc
+flashnext-discovered recipe=0 cmp=0 lines=1224 sha256=141bf6cbfb404a7af4752692af0c7d433ba0344e957d9874c12fa80a82f19acc
+sizes q25=0 q27=0 f1=0 f2=0 f3=0
+lookup=0 truncated_u32=0 truncated_array=0
+file_size qwen25=file_size=1117320736 qwen27=file_size=7266070528 flash=file_size=10946624,file_size=49990818368,file_size=22544696352
+overall=0

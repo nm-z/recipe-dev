@@ -1,0 +1,7 @@
+device=nv4 visible_ordinal=4 driver_device=4 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=unset
+case=rmsnorm-1 mode=negative-rmsnorm-legacy values=1 criterion=bitwise_F32 bit_mismatches=1 relative_gt_1e-6=0 max_relative_error=8.195638412367e-8 max_absolute_error=7.450580596924e-9 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-31 mode=negative-rmsnorm-legacy values=31 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-33 mode=negative-rmsnorm-legacy values=33 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-257 mode=negative-rmsnorm-legacy values=257 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-1536 mode=negative-rmsnorm-legacy values=1536 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+mode=negative-rmsnorm-legacy cases=5 criterion=bitwise_F32 total_mismatches=1

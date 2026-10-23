@@ -1,0 +1,13 @@
+src/cuda.s: OK
+src/cuda_runtime.s: OK
+src/ptx.s: OK
+src/ptx_attention.s: OK
+src/ptx_transformer.s: OK
+src/rope.s: OK
+check_rope_table.rs: OK
+check_transformer_recipe.rs: OK
+make_fixtures.rs: OK
+recipe_reference.rs: OK
+private-tests/check_attention.rs: OK
+private-tests/check_transformer.rs: OK
+private-tests/cuda_identity.rs: OK

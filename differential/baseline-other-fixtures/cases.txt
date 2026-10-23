@@ -1,0 +1,7 @@
+attention-h3-kv1-d8-t1-r0
+attention-h6-kv2-d32-t7-r0
+attention-h4-kv4-d33-t33-r0
+attention-h12-kv2-d128-t17-r0
+rope-h3-kv1-d8-t8-r8
+rope-h4-kv2-d32-t34-r16
+rope-h6-kv2-d64-t8-r64

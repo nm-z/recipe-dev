@@ -1,0 +1,1 @@
+device=nv4 visible_ordinal=4 driver_device=4 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=unset

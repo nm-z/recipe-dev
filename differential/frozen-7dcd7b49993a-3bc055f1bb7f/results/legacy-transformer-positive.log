@@ -1,0 +1,14 @@
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+kernel=recipe_rmsnorm n=1 mismatches=0 guard_mismatches=0 max_scaled_error=2.500000047e-9
+kernel=recipe_rmsnorm n=31 mismatches=0 guard_mismatches=0 max_scaled_error=2.391179819e-8
+kernel=recipe_rmsnorm n=32 mismatches=0 guard_mismatches=0 max_scaled_error=3.581105652e-8
+kernel=recipe_rmsnorm n=33 mismatches=0 guard_mismatches=0 max_scaled_error=4.808707516e-8
+kernel=recipe_rmsnorm n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=5.609524603e-8
+kernel=recipe_silu_mul n=1 mismatches=0 guard_mismatches=0 max_scaled_error=5.558649839e-11
+kernel=recipe_silu_mul n=31 mismatches=0 guard_mismatches=0 max_scaled_error=2.697636594e-8
+kernel=recipe_silu_mul n=32 mismatches=0 guard_mismatches=0 max_scaled_error=2.697636594e-8
+kernel=recipe_silu_mul n=33 mismatches=0 guard_mismatches=0 max_scaled_error=5.348942860e-8
+kernel=recipe_silu_mul n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=7.359481628e-8
+kernel=recipe_rope:dim=128:rope=128:pos=0 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=128:pos=63 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+kernel=recipe_rope:dim=128:rope=64:pos=8191 n=1536 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0

@@ -1,0 +1,11 @@
+device=nv4 visible_ordinal=4 driver_device=4 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=unset
+case=rmsnorm-31 mode=positive values=31 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-33 mode=positive values=33 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-257 mode=positive values=257 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+case=rmsnorm-1536 mode=positive values=1536 criterion=bitwise_F32 bit_mismatches=0 relative_gt_1e-6=0 max_relative_error=0.000000000000e0 max_absolute_error=0.000000000000e0 guard_mismatches=0 upload_mismatches=0
+
+thread 'main' (3434315) panicked at check_transformer_recipe.rs:199:13:
+assertion `left == right` failed: Recipe input projection differs from supplied operator input
+  left: 1
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

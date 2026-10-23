@@ -1,0 +1,3 @@
+src/rope.s: Assembler messages:
+src/rope.s:195: Error: operand type mismatch for `vfmadd213sd'
+src/rope.s:200: Error: operand type mismatch for `vfmadd213sd'

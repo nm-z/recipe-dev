@@ -1,0 +1,6 @@
+mode=negative-rmsnorm exit=1
+mode=negative-rmsnorm-legacy exit=1
+mode=negative-rope exit=1
+mode=negative-attention exit=1
+mode=negative-add exit=1
+key_tile=4294967295 exit=0

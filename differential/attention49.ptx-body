@@ -1,0 +1,314 @@
+
+.address_size 64
+.func (.param .f32 result) recipe_exp_f32(.param .f32 input)
+{
+.reg .pred %p;
+.reg .b32 %r<6>;
+.reg .f32 %f<8>;
+ld.param.f32 %f1,[input];
+setp.nan.f32 %p,%f1,%f1;
+@%p bra RETURN;
+setp.gt.f32 %p,%f1,0f42b17218;
+@%p bra OVERFLOW;
+setp.lt.f32 %p,%f1,0fc2cff1b5;
+@%p bra ZERO;
+mul.rn.f32 %f2,%f1,0f3fb8aa3b;
+add.rn.f32 %f2,%f2,0f3f000000;
+cvt.rmi.s32.f32 %r1,%f2;
+cvt.rn.f32.s32 %f2,%r1;
+mul.rn.f32 %f3,%f2,0f3f317218;
+sub.rn.f32 %f3,%f1,%f3;
+mul.rn.f32 %f4,%f2,0f2f51cf7a;
+sub.rn.f32 %f3,%f3,%f4;
+fma.rn.f32 %f4,%f3,0f37d00d01,0f39500d01;
+fma.rn.f32 %f4,%f4,%f3,0f3ab60b61;
+fma.rn.f32 %f4,%f4,%f3,0f3c088889;
+fma.rn.f32 %f4,%f4,%f3,0f3d2aaaab;
+fma.rn.f32 %f4,%f4,%f3,0f3e2aaaab;
+fma.rn.f32 %f4,%f4,%f3,0f3f000000;
+fma.rn.f32 %f4,%f4,%f3,0f3f800000;
+mul.rn.f32 %f4,%f3,%f4;
+add.rn.f32 %f4,%f4,0f3f800000;
+shr.s32 %r2,%r1,1;
+sub.s32 %r3,%r1,%r2;
+add.s32 %r2,%r2,127;
+max.s32 %r2,%r2,0;
+min.s32 %r2,%r2,254;
+shl.b32 %r2,%r2,23;
+mov.b32 %f5,%r2;
+add.s32 %r3,%r3,127;
+max.s32 %r3,%r3,0;
+min.s32 %r3,%r3,254;
+shl.b32 %r3,%r3,23;
+mov.b32 %f6,%r3;
+mul.rn.f32 %f1,%f4,%f5;
+mul.rn.f32 %f1,%f1,%f6;
+bra RETURN;
+OVERFLOW:
+mov.f32 %f1,0f7f800000;
+bra RETURN;
+ZERO:
+mov.f32 %f1,0f00000000;
+RETURN:
+st.param.f32 [result],%f1;
+ret;
+}
+.visible .entry recipe_attention_scores(.param .u64 q,.param .u64 k,.param .u64 scores,.param .u32 heads,.param .u32 kv_heads,.param .u32 dim,.param .u32 tokens)
+{
+.reg .pred %p;
+.reg .b32 %r<13>;
+.reg .b64 %a<13>;
+.reg .f32 %f<7>;
+mov.u32 %r1,%tid.x;
+setp.ne.u32 %p,%r1,0;
+@%p bra DONE;
+ld.param.u64 %a1,[q];
+ld.param.u64 %a2,[k];
+ld.param.u64 %a3,[scores];
+ld.param.u32 %r1,[heads];
+ld.param.u32 %r2,[kv_heads];
+ld.param.u32 %r3,[dim];
+ld.param.u32 %r4,[tokens];
+mov.u32 %r5,%ctaid.x;
+setp.ge.u32 %p,%r5,%r1;
+@%p bra DONE;
+setp.eq.u32 %p,%r2,0;
+@%p bra DONE;
+div.u32 %r6,%r1,%r2;
+div.u32 %r6,%r5,%r6;
+mul.wide.u32 %a4,%r5,%r3;
+mul.wide.u32 %a5,%r2,%r3;
+mul.wide.u32 %a6,%r6,%r3;
+cvt.rn.f32.u32 %f5,%r3;
+sqrt.rn.f32 %f5,%f5;
+mov.u32 %r7,0;
+TOKEN:
+setp.ge.u32 %p,%r7,%r4;
+@%p bra DONE;
+cvt.u64.u32 %a7,%r7;
+mul.lo.u64 %a7,%a7,%a5;
+add.u64 %a7,%a7,%a6;
+mov.u32 %r8,0;
+mov.f32 %f1,0f00000000;
+DOT:
+setp.ge.u32 %p,%r8,%r3;
+@%p bra STORE;
+cvt.u64.u32 %a8,%r8;
+add.u64 %a9,%a4,%a8;
+shl.b64 %a9,%a9,2;
+add.u64 %a9,%a9,%a1;
+ld.global.f32 %f2,[%a9];
+add.u64 %a9,%a7,%a8;
+shl.b64 %a9,%a9,2;
+add.u64 %a9,%a9,%a2;
+ld.global.f32 %f3,[%a9];
+mul.rn.f32 %f4,%f2,%f3;
+add.rn.f32 %f1,%f1,%f4;
+add.u32 %r8,%r8,1;
+bra DOT;
+STORE:
+div.rn.f32 %f1,%f1,%f5;
+mul.wide.u32 %a10,%r5,%r4;
+cvt.u64.u32 %a11,%r7;
+add.u64 %a10,%a10,%a11;
+shl.b64 %a10,%a10,2;
+add.u64 %a10,%a10,%a3;
+st.global.f32 [%a10],%f1;
+add.u32 %r7,%r7,1;
+bra TOKEN;
+DONE:
+ret;
+}
+.visible .entry recipe_attention_softmax(.param .u64 scores,.param .u32 tokens,.param .u32 key_tile)
+{
+.reg .pred %p;
+.reg .b32 %r<14>;
+.reg .b64 %a<14>;
+.reg .f32 %f<10>;
+mov.u32 %r1,%tid.x;
+setp.ne.u32 %p,%r1,0;
+@%p bra DONE;
+ld.param.u64 %a1,[scores];
+ld.param.u32 %r1,[tokens];
+ld.param.u32 %r2,[key_tile];
+setp.eq.u32 %p,%r2,0;
+@%p bra DONE;
+mov.u32 %r3,%ctaid.x;
+mov.u32 %r4,%nctaid.x;
+div.u32 %r5,%r1,%r2;
+rem.u32 %r6,%r1,%r2;
+setp.ne.u32 %p,%r6,0;
+selp.u32 %r6,1,0,%p;
+add.u32 %r5,%r5,%r6;
+mul.wide.u32 %a2,%r3,%r1;
+shl.b64 %a2,%a2,2;
+add.u64 %a2,%a2,%a1;
+mul.wide.u32 %a3,%r4,%r1;
+shl.b64 %a3,%a3,2;
+add.u64 %a3,%a3,%a1;
+mul.wide.u32 %a4,%r3,%r5;
+shl.b64 %a4,%a4,2;
+add.u64 %a4,%a4,%a3;
+mul.wide.u32 %a5,%r4,%r5;
+cvt.u64.u32 %a6,%r3;
+add.u64 %a5,%a5,%a6;
+shl.b64 %a5,%a5,2;
+add.u64 %a5,%a5,%a3;
+mov.f32 %f1,0fff800000;
+mov.f32 %f2,0f00000000;
+mov.u32 %r7,0;
+mov.u32 %r8,0;
+TILE:
+setp.ge.u32 %p,%r7,%r1;
+@%p bra STORE_DEN;
+sub.u32 %r9,%r1,%r7;
+min.u32 %r9,%r9,%r2;
+add.u32 %r9,%r9,%r7;
+mov.f32 %f3,%f1;
+mov.u32 %r10,%r7;
+MAX:
+setp.ge.u32 %p,%r10,%r9;
+@%p bra RESCALE;
+mul.wide.u32 %a7,%r10,4;
+add.u64 %a7,%a7,%a2;
+ld.global.f32 %f4,[%a7];
+setp.gt.f32 %p,%f4,%f3;
+selp.f32 %f3,%f4,%f3,%p;
+add.u32 %r10,%r10,1;
+bra MAX;
+RESCALE:
+sub.rn.f32 %f4,%f1,%f3;
+{
+.param .f32 ei;
+.param .f32 eo;
+st.param.f32 [ei],%f4;
+call.uni (eo),recipe_exp_f32,(ei);
+ld.param.f32 %f4,[eo];
+}
+mul.rn.f32 %f2,%f2,%f4;
+mul.wide.u32 %a7,%r8,4;
+add.u64 %a7,%a7,%a4;
+st.global.f32 [%a7],%f4;
+mov.f32 %f1,%f3;
+mov.u32 %r10,%r7;
+EXP:
+setp.ge.u32 %p,%r10,%r9;
+@%p bra NEXT;
+mul.wide.u32 %a7,%r10,4;
+add.u64 %a7,%a7,%a2;
+ld.global.f32 %f4,[%a7];
+sub.rn.f32 %f4,%f4,%f1;
+{
+.param .f32 ei;
+.param .f32 eo;
+st.param.f32 [ei],%f4;
+call.uni (eo),recipe_exp_f32,(ei);
+ld.param.f32 %f4,[eo];
+}
+st.global.f32 [%a7],%f4;
+add.rn.f32 %f2,%f2,%f4;
+add.u32 %r10,%r10,1;
+bra EXP;
+NEXT:
+mov.u32 %r7,%r9;
+add.u32 %r8,%r8,1;
+bra TILE;
+STORE_DEN:
+st.global.f32 [%a5],%f2;
+DONE:
+ret;
+}
+.visible .entry recipe_attention_values(.param .u64 scores,.param .u64 v,.param .u64 y,.param .u32 heads,.param .u32 kv_heads,.param .u32 dim,.param .u32 tokens,.param .u32 key_tile)
+{
+.reg .pred %p;
+.reg .b32 %r<19>;
+.reg .b64 %a<20>;
+.reg .f32 %f<6>;
+ld.param.u64 %a1,[scores];
+ld.param.u64 %a2,[v];
+ld.param.u64 %a3,[y];
+ld.param.u32 %r1,[heads];
+ld.param.u32 %r2,[kv_heads];
+ld.param.u32 %r3,[dim];
+ld.param.u32 %r4,[tokens];
+ld.param.u32 %r5,[key_tile];
+setp.eq.u32 %p,%r5,0;
+@%p bra DONE;
+mov.u32 %r6,%ctaid.x;
+mov.u32 %r7,%ntid.x;
+mov.u32 %r8,%tid.x;
+mul.wide.u32 %a4,%r6,%r7;
+cvt.u64.u32 %a5,%r8;
+add.u64 %a4,%a4,%a5;
+mul.wide.u32 %a5,%r1,%r3;
+setp.ge.u64 %p,%a4,%a5;
+@%p bra DONE;
+cvt.u64.u32 %a5,%r3;
+div.u64 %a6,%a4,%a5;
+rem.u64 %a7,%a4,%a5;
+cvt.u32.u64 %r6,%a6;
+cvt.u32.u64 %r7,%a7;
+div.u32 %r8,%r1,%r2;
+div.u32 %r8,%r6,%r8;
+mul.wide.u32 %a8,%r8,%r3;
+add.u64 %a8,%a8,%a7;
+mul.wide.u32 %a9,%r2,%r3;
+div.u32 %r9,%r4,%r5;
+rem.u32 %r10,%r4,%r5;
+setp.ne.u32 %p,%r10,0;
+selp.u32 %r10,1,0,%p;
+add.u32 %r9,%r9,%r10;
+mul.wide.u32 %a10,%r6,%r4;
+shl.b64 %a10,%a10,2;
+add.u64 %a10,%a10,%a1;
+mul.wide.u32 %a11,%r1,%r4;
+shl.b64 %a11,%a11,2;
+add.u64 %a11,%a11,%a1;
+mul.wide.u32 %a12,%r6,%r9;
+shl.b64 %a12,%a12,2;
+add.u64 %a12,%a12,%a11;
+mul.wide.u32 %a13,%r1,%r9;
+add.u64 %a13,%a13,%a6;
+shl.b64 %a13,%a13,2;
+add.u64 %a13,%a13,%a11;
+mov.f32 %f1,0f00000000;
+mov.u32 %r11,0;
+mov.u32 %r12,0;
+TILE:
+setp.ge.u32 %p,%r11,%r4;
+@%p bra WRITE;
+mul.wide.u32 %a14,%r12,4;
+add.u64 %a14,%a14,%a12;
+ld.global.f32 %f2,[%a14];
+mul.rn.f32 %f1,%f1,%f2;
+sub.u32 %r13,%r4,%r11;
+min.u32 %r13,%r13,%r5;
+add.u32 %r13,%r13,%r11;
+KEY:
+setp.ge.u32 %p,%r11,%r13;
+@%p bra NEXT;
+mul.wide.u32 %a14,%r11,4;
+add.u64 %a14,%a14,%a10;
+ld.global.f32 %f2,[%a14];
+cvt.u64.u32 %a15,%r11;
+mul.lo.u64 %a15,%a15,%a9;
+add.u64 %a15,%a15,%a8;
+shl.b64 %a15,%a15,2;
+add.u64 %a15,%a15,%a2;
+ld.global.f32 %f3,[%a15];
+mul.rn.f32 %f4,%f2,%f3;
+add.rn.f32 %f1,%f1,%f4;
+add.u32 %r11,%r11,1;
+bra KEY;
+NEXT:
+add.u32 %r12,%r12,1;
+bra TILE;
+WRITE:
+ld.global.f32 %f2,[%a13];
+div.rn.f32 %f1,%f1,%f2;
+shl.b64 %a16,%a4,2;
+add.u64 %a16,%a16,%a3;
+st.global.f32 [%a16],%f1;
+DONE:
+ret;
+}

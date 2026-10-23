@@ -1,0 +1,16 @@
+error[E0369]: cannot add `Block` to `Block`
+  --> /home/nate/codex/asm-port/recipe-predict/differential/recipe_reference.rs:23:48
+   |
+23 |         "add" => (common.ensemble([scale(1.0).fp(32) + scale(f64::from(scalar)).fp(32)]), file.plan()),
+   |                                    ----------------- ^ ------------------------------- Block
+   |                                    |
+   |                                    Block
+   |
+note: `Block` does not implement `Add`
+  --> recipe.rs:13840:0
+   |
+   = note: `Block` is defined in another crate
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0369`.

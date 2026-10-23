@@ -1,0 +1,4 @@
+
+thread 'main' (3440850) panicked at recipe.rs:14294:9:
+activation requires a preceding block
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

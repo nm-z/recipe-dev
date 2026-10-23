@@ -1,0 +1,21 @@
+device=nv4,selected_ordinal=0,driver_device=0,sm=52,uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+f16 positive_cases=17 format=f16 mode=positive total_mismatches=0 total_guard_mismatches=0
+format=f16 mode=negative-convert total_mismatches=65885 total_guard_mismatches=0
+format=f16 mode=negative-sign total_mismatches=32093 total_guard_mismatches=0
+format=f16 mode=negative-subnormal total_mismatches=2113 total_guard_mismatches=0
+format=f16 mode=negative-stride total_mismatches=336 total_guard_mismatches=0
+format=f16 mode=negative-column-guard total_mismatches=63841 total_guard_mismatches=0
+format=f16 mode=negative-row-guard total_mismatches=0 total_guard_mismatches=16
+bf16 positive_cases=17 format=bf16 mode=positive total_mismatches=0 total_guard_mismatches=0
+format=bf16 mode=negative-convert total_mismatches=65758 total_guard_mismatches=0
+format=bf16 mode=negative-sign total_mismatches=32989 total_guard_mismatches=0
+format=bf16 mode=negative-subnormal total_mismatches=321 total_guard_mismatches=0
+format=bf16 mode=negative-stride total_mismatches=336 total_guard_mismatches=0
+format=bf16 mode=negative-column-guard total_mismatches=65633 total_guard_mismatches=0
+format=bf16 mode=negative-row-guard total_mismatches=0 total_guard_mismatches=16
+format=bf16 case=real row=0 cols=2560 actual=-8.297325373e-1 reference=-8.297325373e-1 relative_error=0.000000000e0 mismatch=0 upload_mismatches=0
+format=bf16 case=real row=256 cols=2560 actual=6.211495399e-2 reference=6.211495399e-2 relative_error=0.000000000e0 mismatch=0 upload_mismatches=0
+format=bf16 case=real row=511 cols=2560 actual=6.471523643e-2 reference=6.471523643e-2 relative_error=0.000000000e0 mismatch=0 upload_mismatches=0
+format=bf16 case=real tensor=blk.47.indexer.q_proj.weight type=30 selected_rows=[0, 256, 511] tensor_file_offset=22542074912 max_relative_error=0.000000000e0 guard_mismatches=0
+max_fixture_weight_bytes=1019738
+log_audit_exit=0

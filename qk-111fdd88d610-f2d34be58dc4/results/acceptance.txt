@@ -1,0 +1,18 @@
+device=nv0,ordinal=0,sm=52,uuid=GPU-c767d250-4454-d181-d648-8706b5f2fb64
+q5 positive_cases=10 format=q5_k mode=positive total_mismatches=0
+format=q5_k mode=negative-high total_mismatches=1220
+format=q5_k mode=negative-low total_mismatches=1220
+format=q5_k mode=negative-scale total_mismatches=1220
+format=q5_k real_row=0 cols=6144 actual=1.590180993e-1 reference=1.590180993e-1 relative_error=0.000000000e0 mismatch=0
+format=q5_k real_row=1280 cols=6144 actual=-8.541212231e-2 reference=-8.541212231e-2 relative_error=0.000000000e0 mismatch=0
+format=q5_k real_row=2559 cols=6144 actual=1.355676949e-1 reference=1.355676949e-1 relative_error=0.000000000e0 mismatch=0
+format=q5_k source=/home/nate/mnt/sentry-models/unsloth/Qwen3.8-Flash-Next-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00002-of-00003.gguf:blk.23.attn_output.weight tensor_file_offset=49980004928 selected_rows=[0, 1280, 2559] packed_fnv64=86d39fc1b48a9e8e max_relative_error=0.000000000e0 guard_mismatches=0
+q3 positive_cases=10 format=q3_k mode=positive total_mismatches=0
+format=q3_k mode=negative-high total_mismatches=1217
+format=q3_k mode=negative-low total_mismatches=1219
+format=q3_k mode=negative-scale total_mismatches=1214
+format=q3_k real_row=0 cols=5120 actual=5.216610432e-2 reference=5.216610432e-2 relative_error=0.000000000e0 mismatch=0
+format=q3_k real_row=124160 cols=5120 actual=-8.126363158e-2 reference=-8.126363158e-2 relative_error=0.000000000e0 mismatch=0
+format=q3_k real_row=248319 cols=5120 actual=-1.170806438e-1 reference=-1.170806438e-1 relative_error=0.000000000e0 mismatch=0
+format=q3_k source=/home/nate/models/qwen27b/Qwen3.8-27B-UD-IQ2_XXS.gguf:output.weight tensor_file_offset=10995712 selected_rows=[0, 124160, 248319] packed_fnv64=8c9292a03d53ac18 max_relative_error=0.000000000e0 guard_mismatches=0
+log_audit_exit=0

@@ -1,0 +1,89 @@
+.func (.param .f32 result) recipe_tanh_f32(.param .f32 input)
+{
+.reg .pred %p;
+.reg .b32 %r<6>;
+.reg .f32 %f<5>;
+.reg .f64 %d<17>;
+ld.param.f32 %f1,[input];
+mov.b32 %r1,%f1;
+shr.u32 %r2,%r1,23;
+and.b32 %r2,%r2,255;
+shl.b32 %r3,%r1,1;
+setp.eq.u32 %p,%r2,255;
+@%p bra NONFINITE;
+setp.lt.u32 %p,%r2,115;
+@%p bra SMALL;
+setp.gt.u32 %p,%r3,2183158118;
+@%p bra SATURATE;
+cvt.f64.f32 %d1,%f1;
+mul.rn.f64 %d2,%d1,%d1;
+mul.rn.f64 %d3,%d2,%d2;
+mul.rn.f64 %d4,%d3,%d3;
+mul.rn.f64 %d5,%d2,0d3FC30877B8B72D33;
+add.rn.f64 %d5,%d5,0d3FF0000000000000;
+mul.rn.f64 %d6,%d2,0d3F14101377ABB729;
+add.rn.f64 %d6,%d6,0d3F7694AA09AE9E5E;
+mul.rn.f64 %d7,%d2,0d3E12533756E546F7;
+add.rn.f64 %d7,%d7,0d3E9E0392B1DB0018;
+mul.rn.f64 %d8,%d2,0d3C9B06BE534182DE;
+add.rn.f64 %d8,%d8,0d3D6D62E5ABE6AE8A;
+mul.rn.f64 %d9,%d3,%d6;
+add.rn.f64 %d5,%d5,%d9;
+mul.rn.f64 %d9,%d3,%d8;
+add.rn.f64 %d7,%d7,%d9;
+mul.rn.f64 %d9,%d4,%d7;
+add.rn.f64 %d5,%d5,%d9;
+mul.rn.f64 %d10,%d2,0d3FDED99131B0EBEA;
+add.rn.f64 %d10,%d10,0d3FF0000000000000;
+mul.rn.f64 %d11,%d2,0d3F47CBDACA0E9FCC;
+add.rn.f64 %d11,%d11,0d3FA0D27ED6C95A69;
+mul.rn.f64 %d12,%d2,0d3E5A6F707C5C71AB;
+add.rn.f64 %d12,%d12,0d3EDB4E60B892578E;
+mul.rn.f64 %d13,%d2,0d3D0CA8230677AA01;
+add.rn.f64 %d13,%d13,0d3DC35A8B6E2CD94C;
+mul.rn.f64 %d14,%d3,%d11;
+add.rn.f64 %d10,%d10,%d14;
+mul.rn.f64 %d14,%d3,%d13;
+add.rn.f64 %d12,%d12,%d14;
+mul.rn.f64 %d14,%d4,%d12;
+add.rn.f64 %d10,%d10,%d14;
+mul.rn.f64 %d15,%d1,%d5;
+div.rn.f64 %d16,%d15,%d10;
+cvt.rn.f32.f64 %f1,%d16;
+bra RETURN;
+NONFINITE:
+shl.b32 %r4,%r1,9;
+setp.eq.u32 %p,%r4,0;
+@%p bra UNIT;
+add.rn.f32 %f1,%f1,%f1;
+bra RETURN;
+SMALL:
+setp.lt.u32 %p,%r2,102;
+@%p bra TINY;
+mul.rn.f32 %f2,%f1,%f1;
+mul.rn.f32 %f2,%f2,0fbeaaaaab;
+fma.rn.f32 %f1,%f1,%f2,%f1;
+bra RETURN;
+TINY:
+setp.eq.u32 %p,%r3,0;
+@%p bra RETURN;
+neg.f32 %f2,%f1;
+abs.f32 %f3,%f1;
+fma.rn.f32 %f1,%f2,%f3,%f1;
+bra RETURN;
+SATURATE:
+and.b32 %r4,%r1,0x80000000;
+or.b32 %r5,%r4,0x3f800000;
+mov.b32 %f1,%r5;
+or.b32 %r5,%r4,0x33000000;
+mov.b32 %f2,%r5;
+sub.rn.f32 %f1,%f1,%f2;
+bra RETURN;
+UNIT:
+and.b32 %r4,%r1,0x80000000;
+or.b32 %r5,%r4,0x3f800000;
+mov.b32 %f1,%r5;
+RETURN:
+st.param.f32 [result],%f1;
+ret;
+}

@@ -1,0 +1,22 @@
+case=rmsnorm-1 reference_exit=0 reused=1
+case=rmsnorm-31 reference_exit=0 reused=1
+case=rmsnorm-33 reference_exit=0 reused=1
+case=rmsnorm-257 reference_exit=0 reused=1
+case=rmsnorm-1536 reference_exit=0 reused=1
+case=silu-1 reference_exit=0 reused=1
+case=silu-31 reference_exit=101
+case=silu-33 reference_exit=101
+case=silu-257 reference_exit=101
+case=silu-1536 reference_exit=101
+case=add-1 reference_exit=0 reused=1
+case=add-31 reference_exit=101
+case=add-33 reference_exit=101
+case=add-257 reference_exit=101
+case=add-1536 reference_exit=101
+case=attention-h3-kv1-d8-t1-r0 reference_exit=0
+case=attention-h6-kv2-d32-t7-r0 reference_exit=0
+case=attention-h4-kv4-d33-t33-r0 reference_exit=0
+case=attention-h12-kv2-d128-t17-r0 reference_exit=0
+case=rope-h3-kv1-d8-t8-r8 reference_exit=0
+case=rope-h4-kv2-d32-t34-r16 reference_exit=0
+case=rope-h6-kv2-d64-t8-r64 reference_exit=0

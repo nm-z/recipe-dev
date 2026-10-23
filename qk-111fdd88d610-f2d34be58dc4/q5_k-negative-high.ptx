@@ -1,0 +1,116 @@
+.version 7.0
+.target sm_52
+.address_size 64
+.visible .entry q5_k_test(.param .u64 w, .param .u64 x, .param .u64 y, .param .u32 rows, .param .u32 cols)
+{
+.reg .pred %p<4>;
+.reg .b16 %h<3>;
+.reg .b32 %r<26>;
+.reg .b64 %a<12>;
+.reg .f32 %f<10>;
+ld.param.u64 %a1, [w];
+ld.param.u64 %a2, [x];
+ld.param.u64 %a3, [y];
+ld.param.u32 %r1, [rows];
+ld.param.u32 %r2, [cols];
+mov.u32 %r3, %ctaid.x;
+mov.u32 %r4, %ntid.x;
+mov.u32 %r5, %tid.x;
+mad.lo.u32 %r6, %r3, %r4, %r5;
+shr.u32 %r7, %r6, 5;
+and.b32 %r8, %r5, 31;
+setp.ge.u32 %p1, %r7, %r1;
+@%p1 bra DONE;
+shr.u32 %r9, %r2, 8;
+and.b32 %r11, %r2, 255;
+setp.ne.u32 %p3, %r11, 0;
+@%p3 add.u32 %r9, %r9, 1;
+mul.lo.u32 %r9, %r9, 176;
+mul.wide.u32 %a4, %r7, %r9;
+add.u64 %a4, %a1, %a4;
+mov.u32 %r10, %r8;
+mov.f32 %f1, 0f00000000;
+LOOP:
+setp.ge.u32 %p2, %r10, %r2;
+@%p2 bra REDUCE;
+shr.u32 %r11, %r10, 8;
+mul.wide.u32 %a5, %r11, 176;
+add.u64 %a5, %a4, %a5;
+ld.global.b16 %h1, [%a5];
+ld.global.b16 %h2, [%a5+2];
+cvt.f32.f16 %f2, %h1;
+cvt.f32.f16 %f3, %h2;
+shr.u32 %r12, %r10, 5;
+and.b32 %r12, %r12, 7;
+cvt.u64.u32 %a6, %r12;
+add.u64 %a6, %a5, %a6;
+setp.lt.u32 %p3, %r12, 4;
+@!%p3 bra HIGH_SCALE;
+ld.global.u8 %r13, [%a6+4];
+ld.global.u8 %r14, [%a6+8];
+and.b32 %r13, %r13, 63;
+and.b32 %r14, %r14, 63;
+bra SCALE;
+HIGH_SCALE:
+ld.global.u8 %r15, [%a6+8];
+ld.global.u8 %r16, [%a6];
+ld.global.u8 %r17, [%a6+4];
+and.b32 %r13, %r15, 15;
+shr.u32 %r16, %r16, 6;
+shl.b32 %r16, %r16, 4;
+or.b32 %r13, %r13, %r16;
+shr.u32 %r14, %r15, 4;
+shr.u32 %r17, %r17, 6;
+shl.b32 %r17, %r17, 4;
+or.b32 %r14, %r14, %r17;
+SCALE:
+and.b32 %r18, %r10, 255;
+shr.u32 %r18, %r18, 6;
+shl.b32 %r18, %r18, 5;
+add.u32 %r18, %r18, %r8;
+cvt.u64.u32 %a7, %r18;
+add.u64 %a7, %a5, %a7;
+ld.global.u8 %r19, [%a7+48];
+and.b32 %r20, %r12, 1;
+shl.b32 %r20, %r20, 2;
+shr.u32 %r19, %r19, %r20;
+and.b32 %r19, %r19, 15;
+cvt.u64.u32 %a8, %r8;
+add.u64 %a8, %a5, %a8;
+ld.global.u8 %r21, [%a8+16];
+shr.u32 %r21, %r21, 0;
+and.b32 %r21, %r21, 1;
+shl.b32 %r21, %r21, 4;
+or.b32 %r19, %r19, %r21;
+cvt.rn.f32.u32 %f4, %r13;
+cvt.rn.f32.u32 %f5, %r14;
+cvt.rn.f32.u32 %f6, %r19;
+mul.f32 %f4, %f4, %f2;
+mul.f32 %f4, %f4, %f6;
+mul.f32 %f5, %f5, %f3;
+sub.f32 %f4, %f4, %f5;
+mul.wide.u32 %a9, %r10, 4;
+add.u64 %a9, %a2, %a9;
+ld.global.f32 %f7, [%a9];
+fma.rn.f32 %f1, %f4, %f7, %f1;
+add.u32 %r10, %r10, 32;
+bra LOOP;
+REDUCE:
+shfl.sync.bfly.b32 %f8, %f1, 16, 31, 0xffffffff;
+add.f32 %f1, %f1, %f8;
+shfl.sync.bfly.b32 %f8, %f1, 8, 31, 0xffffffff;
+add.f32 %f1, %f1, %f8;
+shfl.sync.bfly.b32 %f8, %f1, 4, 31, 0xffffffff;
+add.f32 %f1, %f1, %f8;
+shfl.sync.bfly.b32 %f8, %f1, 2, 31, 0xffffffff;
+add.f32 %f1, %f1, %f8;
+shfl.sync.bfly.b32 %f8, %f1, 1, 31, 0xffffffff;
+add.f32 %f1, %f1, %f8;
+setp.ne.u32 %p3, %r8, 0;
+@%p3 bra DONE;
+mul.wide.u32 %a10, %r7, 4;
+add.u64 %a10, %a3, %a10;
+st.global.f32 [%a10], %f1;
+DONE:
+ret;
+}

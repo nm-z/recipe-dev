@@ -1,0 +1,5 @@
+device=nv4 visible_ordinal=4 driver_device=4 uuid=906e6ede6cded0dd5110d1bb8bf2458d CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=unset
+case=rope-h3-kv1-d8-t8-r8 mode=negative-rope values=256 criterion=bitwise_F32 bit_mismatches=110 relative_gt_1e-6=110 max_relative_error=3.249022388278e1 max_absolute_error=1.051838606596e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h4-kv2-d32-t34-r16 mode=negative-rope values=6528 criterion=bitwise_F32 bit_mismatches=1568 relative_gt_1e-6=1568 max_relative_error=1.353202508890e2 max_absolute_error=1.319772005081e0 guard_mismatches=0 upload_mismatches=0
+case=rope-h6-kv2-d64-t8-r64 mode=negative-rope values=4096 criterion=bitwise_F32 bit_mismatches=1774 relative_gt_1e-6=1773 max_relative_error=4.595524948439e2 max_absolute_error=1.271673083305e0 guard_mismatches=0 upload_mismatches=0
+mode=negative-rope cases=3 criterion=bitwise_F32 total_mismatches=3452

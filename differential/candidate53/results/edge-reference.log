@@ -1,0 +1,7 @@
+case=silu-direct-1 reference_exit=0 reused=1
+case=silu-direct-31 reference_exit=0 reused=1
+case=silu-direct-33 reference_exit=0 reused=1
+case=silu-direct-127 reference_exit=0 reused=1
+case=silu-direct-128 reference_exit=0 reused=1
+case=silu-edge-positive reference_exit=0
+case=silu-edge-negative reference_exit=0

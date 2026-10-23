@@ -1,0 +1,1 @@
+reference=actual_Recipe_public_API operation=rmsnorm values=1 arithmetic=fp32 cache=fp32 profile=stored forwards=1

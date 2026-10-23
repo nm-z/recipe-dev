@@ -1,0 +1,46 @@
+AS = as
+LD = ld
+SOURCES = $(wildcard src/*.s)
+OBJECTS = $(SOURCES:src/%.s=build/%.o)
+
+recipe: $(OBJECTS)
+	$(LD) -o $@ -dynamic-linker /lib64/ld-linux-x86-64.so.2 $(OBJECTS) -lc
+
+build/%.o: src/%.s
+	@mkdir -p build
+	$(AS) --64 -o $@ $<
+
+clean:
+	rm -rf build recipe
+
+build/check-cuda: tests/check_cuda.rs build/ptx.o build/ptx_q4.o build/cuda.o build/cuda_runtime.o
+	rustc --edition 2024 -O $< -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o $@
+
+check-cuda: build/check-cuda
+	./build/check-cuda
+	./build/check-cuda --negative; test $$? -eq 1
+	./build/check-cuda --negative-nibble; test $$? -eq 1
+
+build/check-transformer: tests/check_transformer.rs build/ptx.o build/ptx_transformer.o build/rope.o build/cuda.o build/cuda_runtime.o
+	rustc --edition 2024 -O $< -C link-arg=build/ptx.o -C link-arg=build/ptx_transformer.o -C link-arg=build/rope.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o $@
+
+check-transformer: build/check-transformer
+	./build/check-transformer
+	./build/check-transformer --negative-rmsnorm; test $$? -eq 1
+	./build/check-transformer --negative-silu; test $$? -eq 1
+	./build/check-transformer --negative-rope; test $$? -eq 1
+
+build/check-attention: tests/check_attention.rs build/ptx.o build/ptx_attention.o build/cuda.o build/cuda_runtime.o
+	rustc --edition 2024 -O $< -C link-arg=build/ptx.o -C link-arg=build/ptx_attention.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o $@
+
+check-attention: build/check-attention
+	./build/check-attention
+	./build/check-attention --negative-gqa; test $$? -eq 1
+
+build/check-qwen-config: tests/check_qwen_config.rs build/qwen.o build/gguf.o build/sys.o build/fmt.o build/heap.o
+	rustc --edition 2024 -O $< -C link-arg=build/qwen.o -C link-arg=build/gguf.o -C link-arg=build/sys.o -C link-arg=build/fmt.o -C link-arg=build/heap.o -C relocation-model=static -o $@
+
+check-qwen-config: build/check-qwen-config
+	./build/check-qwen-config "$(MODEL)"
+
+.PHONY: clean check-cuda check-transformer check-attention check-qwen-config

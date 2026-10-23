@@ -1,0 +1,4 @@
+
+thread 'main' (3424656) panicked at recipe.rs:16721:80:
+tensor left [2, 1] hold 2 values; block 0 layer node 0 contracts 3072 inputs onto 1 outputs and takes 3072 values
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
