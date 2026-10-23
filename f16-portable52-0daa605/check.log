@@ -1,0 +1,13 @@
+cd build/f16-order && for format in f16 bf16; do for mode in recipe negative-fused; do case_dir="$format/$mode"; mkdir -p "$case_dir" || exit 1; cp ../../tests/fixtures/$format-order/shape.txt ../../tests/fixtures/$format-order/weights.bin ../../tests/fixtures/$format-order/input.bin ../../tests/fixtures/$format-order/recipe-output.bin "$case_dir/" || exit 1; NV4_UUID="GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d" ../check-f16 "$format" "$mode" "$case_dir"; result=$?; expected=0; test "$mode" != negative-fused || expected=1; test $result -eq $expected || exit 1; done; done
+format=f16 mode=recipe device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=recipe case=archived_recipe rows=33 cols=257 values=33 mismatches=0 bit_mismatches=0 max_relative_error=0.000000000e0 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=recipe total_mismatches=0 total_guard_mismatches=0
+format=f16 mode=negative-fused device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=f16 mode=negative-fused case=archived_recipe rows=33 cols=257 values=33 mismatches=3 bit_mismatches=27 max_relative_error=2.695802904e-6 guard_mismatches=0 upload_mismatches=0
+format=f16 mode=negative-fused total_mismatches=3 total_guard_mismatches=0
+format=bf16 mode=recipe device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=recipe case=archived_recipe rows=33 cols=257 values=33 mismatches=0 bit_mismatches=0 max_relative_error=0.000000000e0 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=recipe total_mismatches=0 total_guard_mismatches=0
+format=bf16 mode=negative-fused device=nv4 selected_ordinal=0 driver_device=0 sm=52 uuid=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+format=bf16 mode=negative-fused case=archived_recipe rows=33 cols=257 values=33 mismatches=3 bit_mismatches=27 max_relative_error=2.695802904e-6 guard_mismatches=0 upload_mismatches=0
+format=bf16 mode=negative-fused total_mismatches=3 total_guard_mismatches=0

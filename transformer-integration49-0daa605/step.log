@@ -1,0 +1,5 @@
+success_status=0 position=2 next_id=1 launches=42 syncs=1 cache_offsets=match attention_key_tile=2 attention_abi=v2
+prefill_status=0 position=2 next_id=99 launches=40
+launch_failure_status=77 position=1 next_id=99 syncs=1
+capacity_status=-28 launches=0
+token_status=-22 launches=0

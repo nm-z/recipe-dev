@@ -1,0 +1,103 @@
+as --64 -o build/bpe.o src/bpe.s
+as --64 -o build/bpe_unicode.o src/bpe_unicode.s
+as --64 -o build/gguf.o src/gguf.s
+as --64 -o build/sys.o src/sys.s
+as --64 -o build/fmt.o src/fmt.s
+rustc --edition 2024 -O tests/check_bpe_alloc.rs -C link-arg=build/bpe.o -C link-arg=build/bpe_unicode.o -C link-arg=build/gguf.o -C link-arg=build/sys.o -C link-arg=build/fmt.o -C relocation-model=static -o build/check-bpe-alloc
+rustc --edition 2024 -O tests/check_bpe_metadata.rs -C link-arg=build/bpe.o -C link-arg=build/bpe_unicode.o -C link-arg=build/gguf.o -C link-arg=build/sys.o -C link-arg=build/fmt.o -C relocation-model=static -o build/check-bpe-metadata
+./build/check-bpe-alloc
+init_allocation_failures=6 retained_allocations=0 error=-12
+init_rejected_repetitions=64 retained_allocations=0 error=-22
+encode_rejected_repetitions=128 allocation_failures=2 retained_allocations=0
+decode_rejected_repetitions=128 allocation_failures=1 retained_allocations=0
+other_live_allocation=preserved final_allocations=0 final_bytes=0
+./build/check-bpe-metadata
+case=absent_flags_and_ids init=0 ids=[65] retained_allocations=0
+case=bos_enabled_missing init=-22 retained_allocations=0
+case=bos_disabled_missing init=0 ids=[65] retained_allocations=0
+case=bos_integer_type_0 init=0 ids=[7, 65] retained_allocations=0
+case=bos_integer_type_1 init=0 ids=[7, 65] retained_allocations=0
+case=bos_integer_type_2 init=0 ids=[7, 65] retained_allocations=0
+case=bos_integer_type_3 init=0 ids=[7, 65] retained_allocations=0
+case=bos_integer_type_4 init=0 ids=[7, 65] retained_allocations=0
+case=bos_integer_type_5 init=0 ids=[7, 65] retained_allocations=0
+case=bos_integer_type_10 init=0 ids=[7, 65] retained_allocations=0
+case=bos_integer_type_11 init=0 ids=[7, 65] retained_allocations=0
+case=bos_boundary_0 init=0 ids=[0, 65] retained_allocations=0
+case=bos_boundary_255 init=0 ids=[255, 65] retained_allocations=0
+case=bos_negative_type_1 init=-22 retained_allocations=0
+case=bos_negative_type_3 init=-22 retained_allocations=0
+case=bos_negative_type_5 init=-22 retained_allocations=0
+case=bos_negative_type_11 init=-22 retained_allocations=0
+case=bos_range_type_2_flag_0 init=-22 retained_allocations=0
+case=bos_range_type_2_flag_1 init=-22 retained_allocations=0
+case=bos_range_type_3_flag_0 init=-22 retained_allocations=0
+case=bos_range_type_3_flag_1 init=-22 retained_allocations=0
+case=bos_range_type_4_flag_0 init=-22 retained_allocations=0
+case=bos_range_type_4_flag_1 init=-22 retained_allocations=0
+case=bos_range_type_5_flag_0 init=-22 retained_allocations=0
+case=bos_range_type_5_flag_1 init=-22 retained_allocations=0
+case=bos_range_type_10_flag_0 init=-22 retained_allocations=0
+case=bos_range_type_10_flag_1 init=-22 retained_allocations=0
+case=bos_range_type_11_flag_0 init=-22 retained_allocations=0
+case=bos_range_type_11_flag_1 init=-22 retained_allocations=0
+case=bos_wide_type_10 init=-22 retained_allocations=0
+case=bos_wide_type_11 init=-22 retained_allocations=0
+case=bos_nonscalar_or_noninteger_0 init=-22 retained_allocations=0
+case=bos_nonscalar_or_noninteger_1 init=-22 retained_allocations=0
+case=bos_nonscalar_or_noninteger_2 init=-22 retained_allocations=0
+case=bos_nonscalar_or_noninteger_3 init=-22 retained_allocations=0
+case=bos_nonscalar_or_noninteger_4 init=-22 retained_allocations=0
+case=bos_nonscalar_or_noninteger_5 init=-22 retained_allocations=0
+case=bos_nonscalar_or_noninteger_6 init=-22 retained_allocations=0
+case=bos_invalid_flag_0 init=-22 retained_allocations=0
+case=bos_invalid_flag_1 init=-22 retained_allocations=0
+case=bos_invalid_flag_2 init=-22 retained_allocations=0
+case=bos_invalid_flag_3 init=-22 retained_allocations=0
+case=bos_invalid_flag_4 init=-22 retained_allocations=0
+case=bos_invalid_flag_5 init=-22 retained_allocations=0
+case=eos_enabled_missing init=-22 retained_allocations=0
+case=eos_disabled_missing init=0 ids=[65] retained_allocations=0
+case=eos_integer_type_0 init=0 ids=[65, 7] retained_allocations=0
+case=eos_integer_type_1 init=0 ids=[65, 7] retained_allocations=0
+case=eos_integer_type_2 init=0 ids=[65, 7] retained_allocations=0
+case=eos_integer_type_3 init=0 ids=[65, 7] retained_allocations=0
+case=eos_integer_type_4 init=0 ids=[65, 7] retained_allocations=0
+case=eos_integer_type_5 init=0 ids=[65, 7] retained_allocations=0
+case=eos_integer_type_10 init=0 ids=[65, 7] retained_allocations=0
+case=eos_integer_type_11 init=0 ids=[65, 7] retained_allocations=0
+case=eos_boundary_0 init=0 ids=[65, 0] retained_allocations=0
+case=eos_boundary_255 init=0 ids=[65, 255] retained_allocations=0
+case=eos_negative_type_1 init=-22 retained_allocations=0
+case=eos_negative_type_3 init=-22 retained_allocations=0
+case=eos_negative_type_5 init=-22 retained_allocations=0
+case=eos_negative_type_11 init=-22 retained_allocations=0
+case=eos_range_type_2_flag_0 init=-22 retained_allocations=0
+case=eos_range_type_2_flag_1 init=-22 retained_allocations=0
+case=eos_range_type_3_flag_0 init=-22 retained_allocations=0
+case=eos_range_type_3_flag_1 init=-22 retained_allocations=0
+case=eos_range_type_4_flag_0 init=-22 retained_allocations=0
+case=eos_range_type_4_flag_1 init=-22 retained_allocations=0
+case=eos_range_type_5_flag_0 init=-22 retained_allocations=0
+case=eos_range_type_5_flag_1 init=-22 retained_allocations=0
+case=eos_range_type_10_flag_0 init=-22 retained_allocations=0
+case=eos_range_type_10_flag_1 init=-22 retained_allocations=0
+case=eos_range_type_11_flag_0 init=-22 retained_allocations=0
+case=eos_range_type_11_flag_1 init=-22 retained_allocations=0
+case=eos_wide_type_10 init=-22 retained_allocations=0
+case=eos_wide_type_11 init=-22 retained_allocations=0
+case=eos_nonscalar_or_noninteger_0 init=-22 retained_allocations=0
+case=eos_nonscalar_or_noninteger_1 init=-22 retained_allocations=0
+case=eos_nonscalar_or_noninteger_2 init=-22 retained_allocations=0
+case=eos_nonscalar_or_noninteger_3 init=-22 retained_allocations=0
+case=eos_nonscalar_or_noninteger_4 init=-22 retained_allocations=0
+case=eos_nonscalar_or_noninteger_5 init=-22 retained_allocations=0
+case=eos_nonscalar_or_noninteger_6 init=-22 retained_allocations=0
+case=eos_invalid_flag_0 init=-22 retained_allocations=0
+case=eos_invalid_flag_1 init=-22 retained_allocations=0
+case=eos_invalid_flag_2 init=-22 retained_allocations=0
+case=eos_invalid_flag_3 init=-22 retained_allocations=0
+case=eos_invalid_flag_4 init=-22 retained_allocations=0
+case=eos_invalid_flag_5 init=-22 retained_allocations=0
+case=both_enabled init=0 ids=[0, 65, 255] retained_allocations=0
+metadata_negative_cases=64 metadata_positive_cases=24 final_allocations=0

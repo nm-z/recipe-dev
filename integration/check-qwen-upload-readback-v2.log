@@ -1,0 +1,8 @@
+missing_model=-2 zero_capacity=-22 failed_output=0 close_null=0
+model_open=0 layers=28 width=1536 vocabulary=151936 tensors_uploaded=338 weight_bytes=980097536 load_seconds=1.758352
+
+thread 'main' (3347826) panicked at tests/check_qwen_model.rs:56:17:
+assertion `left == right` failed: tensor=blk.14.attn_q.weight offset=0 gpu=f284e0000 cpu=7f6324dbaa20
+  left: [19, 1, 117, 14, 240, 170, 255, 167, 168, 168, 255, 186, 194, 168, 117, 254, 22, 138, 7, 98, 137, 85, 70, 131, 89, 17, 38, 116, 97, 197, 49, 38, 168, 169, 120, 99, 120, 2, 137, 149, 154, 162, 96, 87, 53, 110, 89, 247, 195, 128, 165, 181, 212, 166, 168, 56, 112, 0, 216, 149, 5, 192, 149, 139]
+ right: [19, 4, 117, 14, 240, 175, 255, 167, 168, 173, 255, 186, 194, 253, 117, 254, 22, 138, 7, 98, 137, 69, 70, 131, 89, 94, 38, 116, 97, 128, 49, 38, 168, 169, 120, 99, 120, 18, 137, 149, 154, 230, 96, 87, 53, 106, 89, 247, 195, 133, 165, 181, 212, 163, 168, 56, 112, 197, 216, 149, 5, 149, 149, 139]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

@@ -1,0 +1,2 @@
+as --64 -o build/qwen_model.o src/qwen_model.s
+as --64 -o build/qwen_step.o src/qwen_step.s

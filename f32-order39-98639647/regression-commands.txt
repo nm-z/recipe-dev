@@ -1,0 +1,5 @@
+make build/check-qwen-decode 
+./build/check-f32-order 
+./build/check-f32-order --old-reduction 
+./build/check-legacy-matvec 
+./build/check-qwen-decode /home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf prompt.ids qwen-expected.ids 

@@ -1,0 +1,121 @@
+./build/check-transformer-fixtures
+
+running 5 tests
+test tests::accepts_selected_vector_cases ... ok
+test tests::rejects_empty_duplicate_and_invalid_ids ... ok
+test tests::rejects_bad_shapes ... ok
+test tests::rejects_unknown_and_inapplicable_modes ... ok
+test tests::rejects_short_long_and_missing_inputs ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+./build/check-transformer-recipe --validate-fixtures tests/fixtures/transformer/fixtures positive
+fixture_cases=17 mode=positive gpu_calls=0
+./build/check-rope-table
+dims=6 pos=0 base=10000 bit_mismatches=0
+dims=6 pos=0 base=1000000 bit_mismatches=0
+dims=6 pos=1 base=10000 bit_mismatches=0
+dims=6 pos=1 base=1000000 bit_mismatches=0
+dims=6 pos=7 base=10000 bit_mismatches=0
+dims=6 pos=7 base=1000000 bit_mismatches=0
+dims=6 pos=33 base=10000 bit_mismatches=0
+dims=6 pos=33 base=1000000 bit_mismatches=0
+dims=6 pos=8191 base=10000 bit_mismatches=0
+dims=6 pos=8191 base=1000000 bit_mismatches=0
+dims=6 pos=32767 base=10000 bit_mismatches=0
+dims=6 pos=32767 base=1000000 bit_mismatches=0
+dims=6 pos=4294967295 base=10000 bit_mismatches=0
+dims=6 pos=4294967295 base=1000000 bit_mismatches=0
+dims=8 pos=0 base=10000 bit_mismatches=0
+dims=8 pos=0 base=1000000 bit_mismatches=0
+dims=8 pos=1 base=10000 bit_mismatches=0
+dims=8 pos=1 base=1000000 bit_mismatches=0
+dims=8 pos=7 base=10000 bit_mismatches=0
+dims=8 pos=7 base=1000000 bit_mismatches=0
+dims=8 pos=33 base=10000 bit_mismatches=0
+dims=8 pos=33 base=1000000 bit_mismatches=0
+dims=8 pos=8191 base=10000 bit_mismatches=0
+dims=8 pos=8191 base=1000000 bit_mismatches=0
+dims=8 pos=32767 base=10000 bit_mismatches=0
+dims=8 pos=32767 base=1000000 bit_mismatches=0
+dims=8 pos=4294967295 base=10000 bit_mismatches=0
+dims=8 pos=4294967295 base=1000000 bit_mismatches=0
+dims=16 pos=0 base=10000 bit_mismatches=0
+dims=16 pos=0 base=1000000 bit_mismatches=0
+dims=16 pos=1 base=10000 bit_mismatches=0
+dims=16 pos=1 base=1000000 bit_mismatches=0
+dims=16 pos=7 base=10000 bit_mismatches=0
+dims=16 pos=7 base=1000000 bit_mismatches=0
+dims=16 pos=33 base=10000 bit_mismatches=0
+dims=16 pos=33 base=1000000 bit_mismatches=0
+dims=16 pos=8191 base=10000 bit_mismatches=0
+dims=16 pos=8191 base=1000000 bit_mismatches=0
+dims=16 pos=32767 base=10000 bit_mismatches=0
+dims=16 pos=32767 base=1000000 bit_mismatches=0
+dims=16 pos=4294967295 base=10000 bit_mismatches=0
+dims=16 pos=4294967295 base=1000000 bit_mismatches=0
+dims=18 pos=0 base=10000 bit_mismatches=0
+dims=18 pos=0 base=1000000 bit_mismatches=0
+dims=18 pos=1 base=10000 bit_mismatches=0
+dims=18 pos=1 base=1000000 bit_mismatches=0
+dims=18 pos=7 base=10000 bit_mismatches=0
+dims=18 pos=7 base=1000000 bit_mismatches=0
+dims=18 pos=33 base=10000 bit_mismatches=0
+dims=18 pos=33 base=1000000 bit_mismatches=0
+dims=18 pos=8191 base=10000 bit_mismatches=0
+dims=18 pos=8191 base=1000000 bit_mismatches=0
+dims=18 pos=32767 base=10000 bit_mismatches=0
+dims=18 pos=32767 base=1000000 bit_mismatches=0
+dims=18 pos=4294967295 base=10000 bit_mismatches=0
+dims=18 pos=4294967295 base=1000000 bit_mismatches=0
+dims=30 pos=0 base=10000 bit_mismatches=0
+dims=30 pos=0 base=1000000 bit_mismatches=0
+dims=30 pos=1 base=10000 bit_mismatches=0
+dims=30 pos=1 base=1000000 bit_mismatches=0
+dims=30 pos=7 base=10000 bit_mismatches=0
+dims=30 pos=7 base=1000000 bit_mismatches=0
+dims=30 pos=33 base=10000 bit_mismatches=0
+dims=30 pos=33 base=1000000 bit_mismatches=0
+dims=30 pos=8191 base=10000 bit_mismatches=0
+dims=30 pos=8191 base=1000000 bit_mismatches=0
+dims=30 pos=32767 base=10000 bit_mismatches=0
+dims=30 pos=32767 base=1000000 bit_mismatches=0
+dims=30 pos=4294967295 base=10000 bit_mismatches=0
+dims=30 pos=4294967295 base=1000000 bit_mismatches=0
+dims=64 pos=0 base=10000 bit_mismatches=0
+dims=64 pos=0 base=1000000 bit_mismatches=0
+dims=64 pos=1 base=10000 bit_mismatches=0
+dims=64 pos=1 base=1000000 bit_mismatches=0
+dims=64 pos=7 base=10000 bit_mismatches=0
+dims=64 pos=7 base=1000000 bit_mismatches=0
+dims=64 pos=33 base=10000 bit_mismatches=0
+dims=64 pos=33 base=1000000 bit_mismatches=0
+dims=64 pos=8191 base=10000 bit_mismatches=0
+dims=64 pos=8191 base=1000000 bit_mismatches=0
+dims=64 pos=32767 base=10000 bit_mismatches=0
+dims=64 pos=32767 base=1000000 bit_mismatches=0
+dims=64 pos=4294967295 base=10000 bit_mismatches=0
+dims=64 pos=4294967295 base=1000000 bit_mismatches=0
+dims=128 pos=0 base=10000 bit_mismatches=0
+dims=128 pos=0 base=1000000 bit_mismatches=0
+dims=128 pos=1 base=10000 bit_mismatches=0
+dims=128 pos=1 base=1000000 bit_mismatches=0
+dims=128 pos=7 base=10000 bit_mismatches=0
+dims=128 pos=7 base=1000000 bit_mismatches=0
+dims=128 pos=33 base=10000 bit_mismatches=0
+dims=128 pos=33 base=1000000 bit_mismatches=0
+dims=128 pos=8191 base=10000 bit_mismatches=0
+dims=128 pos=8191 base=1000000 bit_mismatches=0
+dims=128 pos=32767 base=10000 bit_mismatches=0
+dims=128 pos=32767 base=1000000 bit_mismatches=0
+dims=128 pos=4294967295 base=10000 bit_mismatches=0
+dims=128 pos=4294967295 base=1000000 bit_mismatches=0
+cases=98 values=3780 CPU_Glibc_chain_bit_mismatches=0 GPU_calls=0
+./build/check-qwen-step
+success_status=0 position=2 next_id=1 launches=42 syncs=1 cache_offsets=match attention_key_tile=2 attention_abi=v2
+prefill_status=0 position=2 next_id=99 launches=40
+launch_failure_status=77 position=1 next_id=99 syncs=1
+capacity_status=-28 launches=0
+token_status=-22 launches=0
+./build/check-qwen-score-bytes
+score_size_cases=48 rejected=17 planned_layout_cases=372 reserve=heads*(2*capacity+1)*4 example_bytes=1008 gpu_calls=0 allocations=0

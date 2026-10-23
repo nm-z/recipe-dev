@@ -1,0 +1,12 @@
+as --64 -o build/ptx.o src/ptx.s
+as --64 -o build/ptx_q4.o src/ptx_q4.s
+as --64 -o build/cuda.o src/cuda.s
+as --64 -o build/cuda_runtime.o src/cuda_runtime.s
+rustc --edition 2024 -O tests/check_contract_order.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-f32-order
+rustc --edition 2024 -O tests/check_cuda.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-cuda
+rustc --edition 2024 -O tests/check_legacy_matvec.rs -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-legacy-matvec
+rustc --edition 2024 -O tests/check_matvec_bounds.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C relocation-model=static -o build/check-matvec-bounds
+cd build && ./check-matvec-bounds
+f32_run_cases=1152 run_elements=32 tile_elements=1024
+extent_cases=84 rejected_unrepresentable_extents=13
+emitters=3 row_cases=378 cursor_cases=352 old_cursor_wraps=31 q8_max_row_stride=4563402718 giant_allocations=0 gpu_launches=0

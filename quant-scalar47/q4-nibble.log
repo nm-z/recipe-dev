@@ -1,0 +1,9 @@
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+q4_k rows=1 cols=256 mismatches=1 guard_mismatches=0 ptx_bytes=2754
+q4_k rows=7 cols=512 mismatches=7 guard_mismatches=0 ptx_bytes=2754
+q4_k rows=9 cols=768 mismatches=9 guard_mismatches=0 ptx_bytes=2754
+q4_k rows=33 cols=4096 mismatches=33 guard_mismatches=0 ptx_bytes=2754
+q4_k rows=1024 cols=4096 mismatches=1024 guard_mismatches=0 ptx_bytes=2754
+q4_k rows=9 cols=8192 mismatches=9 guard_mismatches=0 ptx_bytes=2754
+q4_k rows=9 cols=8448 mismatches=9 guard_mismatches=0 ptx_bytes=2754
+runtime invalid_device=rejected missing_entry=rejected resources=released target=sm_52

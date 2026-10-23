@@ -1,0 +1,30 @@
+{
+  "issue": 32,
+  "source": "/home/nate/Desktop/recipe-asm/src/weights.s",
+  "source_sha256": "030dca9879dbe311686d87be37f5eb4fe50ffaa9132eaad21dbca4cd5ef1f62a",
+  "old_instruction": "imul eax, eax, 34",
+  "new_instruction": "imul rax, rax, 34",
+  "bounds": [
+    {
+      "block": 126322567,
+      "column": 4042322144,
+      "byte_offset": 4294967278,
+      "old_u32_offset": 4294967278
+    },
+    {
+      "block": 126322568,
+      "column": 4042322176,
+      "byte_offset": 4294967312,
+      "old_u32_offset": 16
+    },
+    {
+      "block": 134217726,
+      "column": 4294967232,
+      "byte_offset": 4563402684,
+      "old_u32_offset": 268435388
+    }
+  ],
+  "large_allocation_performed": false,
+  "proof": "archy:/home/nate/codex/asm-port/recipe-lead/integration/weights-wide-offset-disassembly.txt",
+  "fixture_log": "archy:/home/nate/codex/asm-port/recipe-lead/integration/check-weights-wide-offset.log"
+}

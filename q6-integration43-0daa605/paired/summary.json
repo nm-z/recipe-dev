@@ -1,0 +1,43 @@
+{
+  "order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+  ],
+  "runs": [
+    {
+      "sample": "A1",
+      "decode_seconds": 2.663514,
+      "decode_steps": 23,
+      "matching_ids": 24,
+      "log_sha256": "a0afbf2c527f5fb99880c18c3d7725a7cd66f7b4249109f8482453cf3dfa2a9b"
+    },
+    {
+      "sample": "B1",
+      "decode_seconds": 6.378363,
+      "decode_steps": 23,
+      "matching_ids": 24,
+      "log_sha256": "8f79499efe7550c97608a098ff0f8d0f4b956da09b910c03c9d66d9e21ffd1aa"
+    },
+    {
+      "sample": "B2",
+      "decode_seconds": 6.314538,
+      "decode_steps": 23,
+      "matching_ids": 24,
+      "log_sha256": "c6535051187a8d5ba89a651691592ef4958c23606d7b6928594164bdce7a89a0"
+    },
+    {
+      "sample": "A2",
+      "decode_seconds": 2.680563,
+      "decode_steps": 23,
+      "matching_ids": 24,
+      "log_sha256": "5de9d8cfd053b9cfe36111de299434de8044b4a557acf8ff7da2d2589a5d2f49"
+    }
+  ],
+  "baseline_steps_per_second": 8.607660406090705,
+  "candidate_steps_per_second": 3.6240730153020184,
+  "candidate_over_baseline": 0.4210288097260036,
+  "device_uuid": "GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d",
+  "scope": "Two samples per variant; same Qwen model, prompt, physical device, and shared lock; no statistical generalization."
+}

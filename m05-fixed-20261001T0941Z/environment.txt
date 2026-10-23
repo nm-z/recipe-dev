@@ -1,0 +1,6 @@
+2026-10-01T02:42:37-07:00
+cwd=/home/nate/codex/asm-port/recipe-lead/m05-fixed-20261001T0941Z
+CUDA_DEVICE_ORDER=PCI_BUS_ID
+CUDA_VISIBLE_DEVICES=4
+EXPECTED_GPU_UUID=GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d
+lock=/home/nate/codex/asm-port/recipe-lead/../nv4.lock

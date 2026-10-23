@@ -1,0 +1,17 @@
+{
+  "issue": "nm-z/recipe-asm#39",
+  "shape": {
+    "rows": 7,
+    "cols": 256
+  },
+  "reference": "archy:/home/nate/codex/asm-port/recipe-exch/differential/f32-general-trace/retained-sha256.txt",
+  "reference_ir_sha256": "83930132ed69c9077ef31b5d9f88ac8a4cd923d5521aeceaeba71563591583d5",
+  "reference_cubin_sha256": "61498dd2a00a051bdbc3571b0883d04a3dc94cc818a737449e967c8866e962bc",
+  "reference_output_binding": "Trace output and original output have identical SHA-256 values.",
+  "files": {
+    "input.bin": "4f6ab786c204405c67397c5d251ff3ba0eacb399e0596e6e86f5a33491eb825c",
+    "old-reduction.ptx": "2d7774216101a1c234f5f962fd259b69e8e08fcd61771454c40b75e5e601c311",
+    "recipe-output.bin": "247682cbb883e0c75dfa45f99b461deec1a3015d6322a23bc22efd637434a443",
+    "weights.bin": "e469c213f34ca8b4528f484310de263a739401dfb588e721a0bf3294a795cc4f"
+  }
+}

@@ -1,0 +1,3 @@
+./build/check-qwen-config "/home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+qwen2 layers=28 width=1536 feed_forward=8960 heads=12 kv_heads=2 context=32768 rms_epsilon=0.000001 rope_base=1000000 head_dim=128 rope_dim=128 vocabulary=151936
+truncated_metadata=-22 unsupported_architecture=-95

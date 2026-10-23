@@ -1,0 +1,830 @@
+
+build/cuda.o:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+0000000000000000 <cuda_load>:
+   0:	53                   	push   rbx
+   1:	41 54                	push   r12
+   3:	41 55                	push   r13
+   5:	48 83 3d 00 00 00 00 	cmp    QWORD PTR [rip+0x0],0x0        # d <cuda_load+0xd>
+   c:	00 
+			8: R_X86_64_PC32	.bss+0x83
+   d:	75 5a                	jne    69 <cuda_load+0x69>
+   f:	48 8d 3d 00 00 00 00 	lea    rdi,[rip+0x0]        # 16 <cuda_load+0x16>
+			12: R_X86_64_PC32	.rodata-0x4
+  16:	be 02 00 00 00       	mov    esi,0x2
+  1b:	e8 00 00 00 00       	call   20 <cuda_load+0x20>
+			1c: R_X86_64_PLT32	dlopen-0x4
+  20:	48 85 c0             	test   rax,rax
+  23:	74 48                	je     6d <cuda_load+0x6d>
+  25:	48 89 c3             	mov    rbx,rax
+  28:	4c 8d 25 00 00 00 00 	lea    r12,[rip+0x0]        # 2f <cuda_load+0x2f>
+			2b: R_X86_64_PC32	.rodata+0x9
+  2f:	4c 8d 2d 00 00 00 00 	lea    r13,[rip+0x0]        # 36 <cuda_load+0x36>
+			32: R_X86_64_PC32	cu-0x4
+  36:	41 80 3c 24 00       	cmp    BYTE PTR [r12],0x0
+  3b:	74 25                	je     62 <cuda_load+0x62>
+  3d:	48 89 df             	mov    rdi,rbx
+  40:	4c 89 e6             	mov    rsi,r12
+  43:	e8 00 00 00 00       	call   48 <cuda_load+0x48>
+			44: R_X86_64_PLT32	dlsym-0x4
+  48:	48 85 c0             	test   rax,rax
+  4b:	74 29                	je     76 <cuda_load+0x76>
+  4d:	49 89 45 00          	mov    QWORD PTR [r13+0x0],rax
+  51:	49 83 c5 08          	add    r13,0x8
+  55:	49 ff c4             	inc    r12
+  58:	41 80 7c 24 ff 00    	cmp    BYTE PTR [r12-0x1],0x0
+  5e:	75 f5                	jne    55 <cuda_load+0x55>
+  60:	eb d4                	jmp    36 <cuda_load+0x36>
+  62:	48 89 1d 00 00 00 00 	mov    QWORD PTR [rip+0x0],rbx        # 69 <cuda_load+0x69>
+			65: R_X86_64_PC32	.bss+0x84
+  69:	31 c0                	xor    eax,eax
+  6b:	eb 18                	jmp    85 <cuda_load+0x85>
+  6d:	48 c7 c0 ff ff ff ff 	mov    rax,0xffffffffffffffff
+  74:	eb 0f                	jmp    85 <cuda_load+0x85>
+  76:	48 89 df             	mov    rdi,rbx
+  79:	e8 00 00 00 00       	call   7e <cuda_load+0x7e>
+			7a: R_X86_64_PLT32	dlclose-0x4
+  7e:	48 c7 c0 fe ff ff ff 	mov    rax,0xfffffffffffffffe
+  85:	41 5d                	pop    r13
+  87:	41 5c                	pop    r12
+  89:	5b                   	pop    rbx
+  8a:	c3                   	ret
+
+000000000000008b <write_line>:
+  8b:	48 89 c2             	mov    rdx,rax
+  8e:	48 29 f2             	sub    rdx,rsi
+  91:	b8 01 00 00 00       	mov    eax,0x1
+  96:	bf 02 00 00 00       	mov    edi,0x2
+  9b:	0f 05                	syscall
+  9d:	c3                   	ret
+
+000000000000009e <cuda_check_add>:
+  9e:	53                   	push   rbx
+  9f:	55                   	push   rbp
+  a0:	41 54                	push   r12
+  a2:	41 55                	push   r13
+  a4:	41 56                	push   r14
+  a6:	41 57                	push   r15
+  a8:	48 81 ec 88 00 00 00 	sub    rsp,0x88
+  af:	41 bf 01 00 00 00    	mov    r15d,0x1
+  b5:	e8 00 00 00 00       	call   ba <cuda_check_add+0x1c>
+			b6: R_X86_64_PLT32	cuda_load-0x4
+  ba:	48 85 c0             	test   rax,rax
+  bd:	0f 85 48 03 00 00    	jne    40b <cuda_check_add+0x36d>
+  c3:	4c 8d 35 00 00 00 00 	lea    r14,[rip+0x0]        # ca <cuda_check_add+0x2c>
+			c6: R_X86_64_PC32	cu-0x4
+  ca:	41 bf 02 00 00 00    	mov    r15d,0x2
+  d0:	31 ff                	xor    edi,edi
+  d2:	41 ff 16             	call   QWORD PTR [r14]
+  d5:	85 c0                	test   eax,eax
+  d7:	0f 85 2e 03 00 00    	jne    40b <cuda_check_add+0x36d>
+  dd:	41 bf 03 00 00 00    	mov    r15d,0x3
+  e3:	48 8d 3c 24          	lea    rdi,[rsp]
+  e7:	31 f6                	xor    esi,esi
+  e9:	41 ff 56 08          	call   QWORD PTR [r14+0x8]
+  ed:	85 c0                	test   eax,eax
+  ef:	0f 85 16 03 00 00    	jne    40b <cuda_check_add+0x36d>
+  f5:	41 bf 04 00 00 00    	mov    r15d,0x4
+  fb:	48 8d 7c 24 04       	lea    rdi,[rsp+0x4]
+ 100:	be 4b 00 00 00       	mov    esi,0x4b
+ 105:	8b 14 24             	mov    edx,DWORD PTR [rsp]
+ 108:	41 ff 56 10          	call   QWORD PTR [r14+0x10]
+ 10c:	85 c0                	test   eax,eax
+ 10e:	0f 85 f7 02 00 00    	jne    40b <cuda_check_add+0x36d>
+ 114:	48 8d 7c 24 08       	lea    rdi,[rsp+0x8]
+ 119:	be 4c 00 00 00       	mov    esi,0x4c
+ 11e:	8b 14 24             	mov    edx,DWORD PTR [rsp]
+ 121:	41 ff 56 10          	call   QWORD PTR [r14+0x10]
+ 125:	85 c0                	test   eax,eax
+ 127:	0f 85 de 02 00 00    	jne    40b <cuda_check_add+0x36d>
+ 12d:	41 bf 05 00 00 00    	mov    r15d,0x5
+ 133:	48 8d 7c 24 10       	lea    rdi,[rsp+0x10]
+ 138:	31 f6                	xor    esi,esi
+ 13a:	8b 14 24             	mov    edx,DWORD PTR [rsp]
+ 13d:	41 ff 56 18          	call   QWORD PTR [r14+0x18]
+ 141:	85 c0                	test   eax,eax
+ 143:	0f 85 c2 02 00 00    	jne    40b <cuda_check_add+0x36d>
+ 149:	8b 44 24 04          	mov    eax,DWORD PTR [rsp+0x4]
+ 14d:	6b c0 0a             	imul   eax,eax,0xa
+ 150:	03 44 24 08          	add    eax,DWORD PTR [rsp+0x8]
+ 154:	89 c5                	mov    ebp,eax
+ 156:	89 05 00 00 00 00    	mov    DWORD PTR [rip+0x0],eax        # 15c <cuda_check_add+0xbe>
+			158: R_X86_64_PC32	.bss+0x8c
+ 15c:	48 8d 3d 00 00 00 00 	lea    rdi,[rip+0x0]        # 163 <cuda_check_add+0xc5>
+			15f: R_X86_64_PC32	.bss+0x90
+ 163:	89 ee                	mov    esi,ebp
+ 165:	48 8d 15 00 00 00 00 	lea    rdx,[rip+0x0]        # 16c <cuda_check_add+0xce>
+			168: R_X86_64_PC32	.rodata+0x177
+ 16c:	48 8d 0d 00 00 00 00 	lea    rcx,[rip+0x0]        # 173 <cuda_check_add+0xd5>
+			16f: R_X86_64_PC32	.rodata+0x182
+ 173:	e8 00 00 00 00       	call   178 <cuda_check_add+0xda>
+			174: R_X86_64_PLT32	ptx_emit_elementwise-0x4
+ 178:	48 89 44 24 68       	mov    QWORD PTR [rsp+0x68],rax
+ 17d:	41 bf 06 00 00 00    	mov    r15d,0x6
+ 183:	48 8d 7c 24 18       	lea    rdi,[rsp+0x18]
+ 188:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 18f <cuda_check_add+0xf1>
+			18b: R_X86_64_PC32	.bss+0x90
+ 18f:	41 ff 56 20          	call   QWORD PTR [r14+0x20]
+ 193:	85 c0                	test   eax,eax
+ 195:	0f 85 70 02 00 00    	jne    40b <cuda_check_add+0x36d>
+ 19b:	41 bf 07 00 00 00    	mov    r15d,0x7
+ 1a1:	48 8d 7c 24 20       	lea    rdi,[rsp+0x20]
+ 1a6:	48 8b 74 24 18       	mov    rsi,QWORD PTR [rsp+0x18]
+ 1ab:	48 8d 15 00 00 00 00 	lea    rdx,[rip+0x0]        # 1b2 <cuda_check_add+0x114>
+			1ae: R_X86_64_PC32	.rodata+0x177
+ 1b2:	41 ff 56 28          	call   QWORD PTR [r14+0x28]
+ 1b6:	85 c0                	test   eax,eax
+ 1b8:	0f 85 4d 02 00 00    	jne    40b <cuda_check_add+0x36d>
+ 1be:	b8 09 00 00 00       	mov    eax,0x9
+ 1c3:	31 ff                	xor    edi,edi
+ 1c5:	be 00 00 c0 00       	mov    esi,0xc00000
+ 1ca:	ba 03 00 00 00       	mov    edx,0x3
+ 1cf:	41 ba 22 00 00 00    	mov    r10d,0x22
+ 1d5:	49 c7 c0 ff ff ff ff 	mov    r8,0xffffffffffffffff
+ 1dc:	45 31 c9             	xor    r9d,r9d
+ 1df:	0f 05                	syscall
+ 1e1:	41 bf 08 00 00 00    	mov    r15d,0x8
+ 1e7:	48 85 c0             	test   rax,rax
+ 1ea:	0f 88 1b 02 00 00    	js     40b <cuda_check_add+0x36d>
+ 1f0:	49 89 c4             	mov    r12,rax
+ 1f3:	4c 8d a8 00 00 40 00 	lea    r13,[rax+0x400000]
+ 1fa:	48 8d 98 00 00 80 00 	lea    rbx,[rax+0x800000]
+ 201:	31 c9                	xor    ecx,ecx
+ 203:	f3 48 0f 2a c1       	cvtsi2ss xmm0,rcx
+ 208:	f3 41 0f 11 04 8c    	movss  DWORD PTR [r12+rcx*4],xmm0
+ 20e:	48 8d 04 09          	lea    rax,[rcx+rcx*1]
+ 212:	f3 48 0f 2a c8       	cvtsi2ss xmm1,rax
+ 217:	f3 41 0f 11 4c 8d 00 	movss  DWORD PTR [r13+rcx*4+0x0],xmm1
+ 21e:	48 ff c1             	inc    rcx
+ 221:	48 81 f9 00 00 10 00 	cmp    rcx,0x100000
+ 228:	72 d9                	jb     203 <cuda_check_add+0x165>
+ 22a:	41 bf 09 00 00 00    	mov    r15d,0x9
+ 230:	48 8d 7c 24 28       	lea    rdi,[rsp+0x28]
+ 235:	be 00 00 40 00       	mov    esi,0x400000
+ 23a:	e8 00 00 00 00       	call   23f <cuda_check_add+0x1a1>
+			23b: R_X86_64_PLT32	cuda_alloc-0x4
+ 23f:	85 c0                	test   eax,eax
+ 241:	0f 85 c4 01 00 00    	jne    40b <cuda_check_add+0x36d>
+ 247:	48 8d 7c 24 30       	lea    rdi,[rsp+0x30]
+ 24c:	be 00 00 40 00       	mov    esi,0x400000
+ 251:	e8 00 00 00 00       	call   256 <cuda_check_add+0x1b8>
+			252: R_X86_64_PLT32	cuda_alloc-0x4
+ 256:	85 c0                	test   eax,eax
+ 258:	0f 85 ad 01 00 00    	jne    40b <cuda_check_add+0x36d>
+ 25e:	48 8d 7c 24 38       	lea    rdi,[rsp+0x38]
+ 263:	be 00 00 40 00       	mov    esi,0x400000
+ 268:	e8 00 00 00 00       	call   26d <cuda_check_add+0x1cf>
+			269: R_X86_64_PLT32	cuda_alloc-0x4
+ 26d:	85 c0                	test   eax,eax
+ 26f:	0f 85 96 01 00 00    	jne    40b <cuda_check_add+0x36d>
+ 275:	41 bf 0a 00 00 00    	mov    r15d,0xa
+ 27b:	48 8b 7c 24 28       	mov    rdi,QWORD PTR [rsp+0x28]
+ 280:	4c 89 e6             	mov    rsi,r12
+ 283:	ba 00 00 40 00       	mov    edx,0x400000
+ 288:	41 ff 56 38          	call   QWORD PTR [r14+0x38]
+ 28c:	85 c0                	test   eax,eax
+ 28e:	0f 85 77 01 00 00    	jne    40b <cuda_check_add+0x36d>
+ 294:	48 8b 7c 24 30       	mov    rdi,QWORD PTR [rsp+0x30]
+ 299:	4c 89 ee             	mov    rsi,r13
+ 29c:	ba 00 00 40 00       	mov    edx,0x400000
+ 2a1:	41 ff 56 38          	call   QWORD PTR [r14+0x38]
+ 2a5:	85 c0                	test   eax,eax
+ 2a7:	0f 85 5e 01 00 00    	jne    40b <cuda_check_add+0x36d>
+ 2ad:	c7 44 24 40 00 00 10 	mov    DWORD PTR [rsp+0x40],0x100000
+ 2b4:	00 
+ 2b5:	48 8d 44 24 28       	lea    rax,[rsp+0x28]
+ 2ba:	48 89 44 24 48       	mov    QWORD PTR [rsp+0x48],rax
+ 2bf:	48 8d 44 24 30       	lea    rax,[rsp+0x30]
+ 2c4:	48 89 44 24 50       	mov    QWORD PTR [rsp+0x50],rax
+ 2c9:	48 8d 44 24 38       	lea    rax,[rsp+0x38]
+ 2ce:	48 89 44 24 58       	mov    QWORD PTR [rsp+0x58],rax
+ 2d3:	48 8d 44 24 40       	lea    rax,[rsp+0x40]
+ 2d8:	48 89 44 24 60       	mov    QWORD PTR [rsp+0x60],rax
+ 2dd:	4c 8d 54 24 48       	lea    r10,[rsp+0x48]
+ 2e2:	41 bf 0b 00 00 00    	mov    r15d,0xb
+ 2e8:	48 8b 7c 24 20       	mov    rdi,QWORD PTR [rsp+0x20]
+ 2ed:	be 00 10 00 00       	mov    esi,0x1000
+ 2f2:	ba 01 00 00 00       	mov    edx,0x1
+ 2f7:	b9 01 00 00 00       	mov    ecx,0x1
+ 2fc:	41 b8 00 01 00 00    	mov    r8d,0x100
+ 302:	41 b9 01 00 00 00    	mov    r9d,0x1
+ 308:	48 83 ec 08          	sub    rsp,0x8
+ 30c:	6a 00                	push   0x0
+ 30e:	41 52                	push   r10
+ 310:	6a 00                	push   0x0
+ 312:	6a 00                	push   0x0
+ 314:	6a 01                	push   0x1
+ 316:	41 ff 56 48          	call   QWORD PTR [r14+0x48]
+ 31a:	48 83 c4 30          	add    rsp,0x30
+ 31e:	85 c0                	test   eax,eax
+ 320:	0f 85 e5 00 00 00    	jne    40b <cuda_check_add+0x36d>
+ 326:	41 bf 0c 00 00 00    	mov    r15d,0xc
+ 32c:	41 ff 56 50          	call   QWORD PTR [r14+0x50]
+ 330:	85 c0                	test   eax,eax
+ 332:	0f 85 d3 00 00 00    	jne    40b <cuda_check_add+0x36d>
+ 338:	41 bf 0d 00 00 00    	mov    r15d,0xd
+ 33e:	48 89 df             	mov    rdi,rbx
+ 341:	48 8b 74 24 38       	mov    rsi,QWORD PTR [rsp+0x38]
+ 346:	ba 00 00 40 00       	mov    edx,0x400000
+ 34b:	41 ff 56 40          	call   QWORD PTR [r14+0x40]
+ 34f:	85 c0                	test   eax,eax
+ 351:	0f 85 b4 00 00 00    	jne    40b <cuda_check_add+0x36d>
+ 357:	31 c9                	xor    ecx,ecx
+ 359:	45 31 ff             	xor    r15d,r15d
+ 35c:	48 8d 04 49          	lea    rax,[rcx+rcx*2]
+ 360:	f3 48 0f 2a c0       	cvtsi2ss xmm0,rax
+ 365:	66 0f 7e c2          	movd   edx,xmm0
+ 369:	3b 14 8b             	cmp    edx,DWORD PTR [rbx+rcx*4]
+ 36c:	74 03                	je     371 <cuda_check_add+0x2d3>
+ 36e:	41 ff c7             	inc    r15d
+ 371:	48 ff c1             	inc    rcx
+ 374:	48 81 f9 00 00 10 00 	cmp    rcx,0x100000
+ 37b:	72 df                	jb     35c <cuda_check_add+0x2be>
+ 37d:	48 8d 3d 00 00 00 00 	lea    rdi,[rip+0x0]        # 384 <cuda_check_add+0x2e6>
+			380: R_X86_64_PC32	.bss+0x10090
+ 384:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 38b <cuda_check_add+0x2ed>
+			387: R_X86_64_PC32	.rodata+0x18a
+ 38b:	e8 00 00 00 00       	call   390 <cuda_check_add+0x2f2>
+			38c: R_X86_64_PLT32	ptx_put-0x4
+ 390:	48 89 c7             	mov    rdi,rax
+ 393:	89 ee                	mov    esi,ebp
+ 395:	e8 00 00 00 00       	call   39a <cuda_check_add+0x2fc>
+			396: R_X86_64_PLT32	ptx_put_u32-0x4
+ 39a:	48 89 c7             	mov    rdi,rax
+ 39d:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 3a4 <cuda_check_add+0x306>
+			3a0: R_X86_64_PC32	.rodata+0x19d
+ 3a4:	e8 00 00 00 00       	call   3a9 <cuda_check_add+0x30b>
+			3a5: R_X86_64_PLT32	ptx_put-0x4
+ 3a9:	48 89 c7             	mov    rdi,rax
+ 3ac:	be 00 00 10 00       	mov    esi,0x100000
+ 3b1:	e8 00 00 00 00       	call   3b6 <cuda_check_add+0x318>
+			3b2: R_X86_64_PLT32	ptx_put_u32-0x4
+ 3b6:	48 89 c7             	mov    rdi,rax
+ 3b9:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 3c0 <cuda_check_add+0x322>
+			3bc: R_X86_64_PC32	.rodata+0x1a1
+ 3c0:	e8 00 00 00 00       	call   3c5 <cuda_check_add+0x327>
+			3c1: R_X86_64_PLT32	ptx_put-0x4
+ 3c5:	48 89 c7             	mov    rdi,rax
+ 3c8:	44 89 fe             	mov    esi,r15d
+ 3cb:	e8 00 00 00 00       	call   3d0 <cuda_check_add+0x332>
+			3cc: R_X86_64_PLT32	ptx_put_u32-0x4
+ 3d0:	48 89 c7             	mov    rdi,rax
+ 3d3:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 3da <cuda_check_add+0x33c>
+			3d6: R_X86_64_PC32	.rodata+0x1ae
+ 3da:	e8 00 00 00 00       	call   3df <cuda_check_add+0x341>
+			3db: R_X86_64_PLT32	ptx_put-0x4
+ 3df:	48 89 c7             	mov    rdi,rax
+ 3e2:	8b 74 24 68          	mov    esi,DWORD PTR [rsp+0x68]
+ 3e6:	e8 00 00 00 00       	call   3eb <cuda_check_add+0x34d>
+			3e7: R_X86_64_PLT32	ptx_put_u32-0x4
+ 3eb:	48 89 c7             	mov    rdi,rax
+ 3ee:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 3f5 <cuda_check_add+0x357>
+			3f1: R_X86_64_PC32	.rodata+0x1d0
+ 3f5:	e8 00 00 00 00       	call   3fa <cuda_check_add+0x35c>
+			3f6: R_X86_64_PLT32	ptx_put-0x4
+ 3fa:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 401 <cuda_check_add+0x363>
+			3fd: R_X86_64_PC32	.bss+0x10090
+ 401:	e8 85 fc ff ff       	call   8b <write_line>
+ 406:	44 89 f8             	mov    eax,r15d
+ 409:	eb 5c                	jmp    467 <cuda_check_add+0x3c9>
+ 40b:	89 c3                	mov    ebx,eax
+ 40d:	48 8d 3d 00 00 00 00 	lea    rdi,[rip+0x0]        # 414 <cuda_check_add+0x376>
+			410: R_X86_64_PC32	.bss+0x10090
+ 414:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 41b <cuda_check_add+0x37d>
+			417: R_X86_64_PC32	.rodata+0x1ba
+ 41b:	e8 00 00 00 00       	call   420 <cuda_check_add+0x382>
+			41c: R_X86_64_PLT32	ptx_put-0x4
+ 420:	48 89 c7             	mov    rdi,rax
+ 423:	89 de                	mov    esi,ebx
+ 425:	e8 00 00 00 00       	call   42a <cuda_check_add+0x38c>
+			426: R_X86_64_PLT32	ptx_put_u32-0x4
+ 42a:	48 89 c7             	mov    rdi,rax
+ 42d:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 434 <cuda_check_add+0x396>
+			430: R_X86_64_PC32	.rodata+0x1c6
+ 434:	e8 00 00 00 00       	call   439 <cuda_check_add+0x39b>
+			435: R_X86_64_PLT32	ptx_put-0x4
+ 439:	48 89 c7             	mov    rdi,rax
+ 43c:	44 89 fe             	mov    esi,r15d
+ 43f:	e8 00 00 00 00       	call   444 <cuda_check_add+0x3a6>
+			440: R_X86_64_PLT32	ptx_put_u32-0x4
+ 444:	48 89 c7             	mov    rdi,rax
+ 447:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 44e <cuda_check_add+0x3b0>
+			44a: R_X86_64_PC32	.rodata+0x1d0
+ 44e:	e8 00 00 00 00       	call   453 <cuda_check_add+0x3b5>
+			44f: R_X86_64_PLT32	ptx_put-0x4
+ 453:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 45a <cuda_check_add+0x3bc>
+			456: R_X86_64_PC32	.bss+0x10090
+ 45a:	e8 2c fc ff ff       	call   8b <write_line>
+ 45f:	67 41 8d 87 40 42 0f 	lea    eax,[r15d+0xf4240]
+ 466:	00 
+ 467:	48 81 c4 88 00 00 00 	add    rsp,0x88
+ 46e:	41 5f                	pop    r15
+ 470:	41 5e                	pop    r14
+ 472:	41 5d                	pop    r13
+ 474:	41 5c                	pop    r12
+ 476:	5d                   	pop    rbp
+ 477:	5b                   	pop    rbx
+ 478:	c3                   	ret
+
+0000000000000479 <cuda_check_matvec>:
+ 479:	53                   	push   rbx
+ 47a:	55                   	push   rbp
+ 47b:	41 54                	push   r12
+ 47d:	41 55                	push   r13
+ 47f:	41 56                	push   r14
+ 481:	41 57                	push   r15
+ 483:	48 83 ec 78          	sub    rsp,0x78
+ 487:	89 7c 24 60          	mov    DWORD PTR [rsp+0x60],edi
+ 48b:	c7 44 24 64 00 00 00 	mov    DWORD PTR [rsp+0x64],0x1000000
+ 492:	01 
+ 493:	48 8d 05 00 00 00 00 	lea    rax,[rip+0x0]        # 49a <cuda_check_matvec+0x21>
+			496: R_X86_64_PC32	.rodata+0x13d
+ 49a:	48 89 44 24 68       	mov    QWORD PTR [rsp+0x68],rax
+ 49f:	48 8d 05 00 00 00 00 	lea    rax,[rip+0x0]        # 4a6 <cuda_check_matvec+0x2d>
+			4a2: R_X86_64_PC32	.rodata+0x14f
+ 4a6:	48 89 44 24 70       	mov    QWORD PTR [rsp+0x70],rax
+ 4ab:	83 ff 01             	cmp    edi,0x1
+ 4ae:	75 20                	jne    4d0 <cuda_check_matvec+0x57>
+ 4b0:	c7 44 24 64 00 00 44 	mov    DWORD PTR [rsp+0x64],0x440000
+ 4b7:	00 
+ 4b8:	48 8d 05 00 00 00 00 	lea    rax,[rip+0x0]        # 4bf <cuda_check_matvec+0x46>
+			4bb: R_X86_64_PC32	.rodata+0x10f
+ 4bf:	48 89 44 24 68       	mov    QWORD PTR [rsp+0x68],rax
+ 4c4:	48 8d 05 00 00 00 00 	lea    rax,[rip+0x0]        # 4cb <cuda_check_matvec+0x52>
+			4c7: R_X86_64_PC32	.rodata+0x122
+ 4cb:	48 89 44 24 70       	mov    QWORD PTR [rsp+0x70],rax
+ 4d0:	4c 8d 35 00 00 00 00 	lea    r14,[rip+0x0]        # 4d7 <cuda_check_matvec+0x5e>
+			4d3: R_X86_64_PC32	cu-0x4
+ 4d7:	8b 2d 00 00 00 00    	mov    ebp,DWORD PTR [rip+0x0]        # 4dd <cuda_check_matvec+0x64>
+			4d9: R_X86_64_PC32	.bss+0x8c
+ 4dd:	48 8d 3d 00 00 00 00 	lea    rdi,[rip+0x0]        # 4e4 <cuda_check_matvec+0x6b>
+			4e0: R_X86_64_PC32	.bss+0x90
+ 4e4:	89 ee                	mov    esi,ebp
+ 4e6:	48 8b 54 24 68       	mov    rdx,QWORD PTR [rsp+0x68]
+ 4eb:	83 7c 24 60 01       	cmp    DWORD PTR [rsp+0x60],0x1
+ 4f0:	74 07                	je     4f9 <cuda_check_matvec+0x80>
+ 4f2:	e8 00 00 00 00       	call   4f7 <cuda_check_matvec+0x7e>
+			4f3: R_X86_64_PLT32	ptx_emit_matvec_f32-0x4
+ 4f7:	eb 05                	jmp    4fe <cuda_check_matvec+0x85>
+ 4f9:	e8 00 00 00 00       	call   4fe <cuda_check_matvec+0x85>
+			4fa: R_X86_64_PLT32	ptx_emit_matvec_q8_0-0x4
+ 4fe:	48 89 44 24 58       	mov    QWORD PTR [rsp+0x58],rax
+ 503:	41 bf 15 00 00 00    	mov    r15d,0x15
+ 509:	48 8d 3c 24          	lea    rdi,[rsp]
+ 50d:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 514 <cuda_check_matvec+0x9b>
+			510: R_X86_64_PC32	.bss+0x90
+ 514:	41 ff 56 20          	call   QWORD PTR [r14+0x20]
+ 518:	85 c0                	test   eax,eax
+ 51a:	0f 85 64 03 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 520:	41 bf 16 00 00 00    	mov    r15d,0x16
+ 526:	48 8d 7c 24 08       	lea    rdi,[rsp+0x8]
+ 52b:	48 8b 34 24          	mov    rsi,QWORD PTR [rsp]
+ 52f:	48 8b 54 24 68       	mov    rdx,QWORD PTR [rsp+0x68]
+ 534:	41 ff 56 28          	call   QWORD PTR [r14+0x28]
+ 538:	85 c0                	test   eax,eax
+ 53a:	0f 85 44 03 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 540:	b8 09 00 00 00       	mov    eax,0x9
+ 545:	31 ff                	xor    edi,edi
+ 547:	be 00 60 00 01       	mov    esi,0x1006000
+ 54c:	ba 03 00 00 00       	mov    edx,0x3
+ 551:	41 ba 22 00 00 00    	mov    r10d,0x22
+ 557:	49 c7 c0 ff ff ff ff 	mov    r8,0xffffffffffffffff
+ 55e:	45 31 c9             	xor    r9d,r9d
+ 561:	0f 05                	syscall
+ 563:	41 bf 17 00 00 00    	mov    r15d,0x17
+ 569:	48 85 c0             	test   rax,rax
+ 56c:	0f 88 12 03 00 00    	js     884 <cuda_check_matvec+0x40b>
+ 572:	49 89 c4             	mov    r12,rax
+ 575:	4c 8d a8 00 00 00 01 	lea    r13,[rax+0x1000000]
+ 57c:	49 8d 9d 00 40 00 00 	lea    rbx,[r13+0x4000]
+ 583:	f3 0f 10 15 00 00 00 	movss  xmm2,DWORD PTR [rip+0x0]        # 58b <cuda_check_matvec+0x112>
+ 58a:	00 
+			587: R_X86_64_PC32	.rodata+0x1d4
+ 58b:	31 c9                	xor    ecx,ecx
+ 58d:	8d 04 89             	lea    eax,[rcx+rcx*4]
+ 590:	31 d2                	xor    edx,edx
+ 592:	41 b8 0b 00 00 00    	mov    r8d,0xb
+ 598:	41 f7 f0             	div    r8d
+ 59b:	8d 42 fb             	lea    eax,[rdx-0x5]
+ 59e:	f3 0f 2a c0          	cvtsi2ss xmm0,eax
+ 5a2:	f3 0f 59 c2          	mulss  xmm0,xmm2
+ 5a6:	f3 41 0f 11 44 8d 00 	movss  DWORD PTR [r13+rcx*4+0x0],xmm0
+ 5ad:	ff c1                	inc    ecx
+ 5af:	81 f9 00 10 00 00    	cmp    ecx,0x1000
+ 5b5:	72 d6                	jb     58d <cuda_check_matvec+0x114>
+ 5b7:	f3 0f 10 1d 00 00 00 	movss  xmm3,DWORD PTR [rip+0x0]        # 5bf <cuda_check_matvec+0x146>
+ 5be:	00 
+			5bb: R_X86_64_PC32	.rodata+0x1d8
+ 5bf:	f3 0f 10 25 00 00 00 	movss  xmm4,DWORD PTR [rip+0x0]        # 5c7 <cuda_check_matvec+0x14e>
+ 5c6:	00 
+			5c3: R_X86_64_PC32	.rodata+0x1dc
+ 5c7:	45 31 c9             	xor    r9d,r9d
+ 5ca:	45 31 d2             	xor    r10d,r10d
+ 5cd:	45 31 db             	xor    r11d,r11d
+ 5d0:	41 6b c1 07          	imul   eax,r9d,0x7
+ 5d4:	41 6b d2 0d          	imul   edx,r10d,0xd
+ 5d8:	01 d0                	add    eax,edx
+ 5da:	31 d2                	xor    edx,edx
+ 5dc:	41 b8 11 00 00 00    	mov    r8d,0x11
+ 5e2:	41 f7 f0             	div    r8d
+ 5e5:	8d 72 f8             	lea    esi,[rdx-0x8]
+ 5e8:	83 7c 24 60 01       	cmp    DWORD PTR [rsp+0x60],0x1
+ 5ed:	74 1c                	je     60b <cuda_check_matvec+0x192>
+ 5ef:	f3 0f 2a c6          	cvtsi2ss xmm0,esi
+ 5f3:	f3 0f 59 c3          	mulss  xmm0,xmm3
+ 5f7:	44 89 c8             	mov    eax,r9d
+ 5fa:	69 c0 00 10 00 00    	imul   eax,eax,0x1000
+ 600:	44 01 d0             	add    eax,r10d
+ 603:	f3 41 0f 11 04 84    	movss  DWORD PTR [r12+rax*4],xmm0
+ 609:	eb 2b                	jmp    636 <cuda_check_matvec+0x1bd>
+ 60b:	44 89 c8             	mov    eax,r9d
+ 60e:	69 c0 00 11 00 00    	imul   eax,eax,0x1100
+ 614:	44 89 d2             	mov    edx,r10d
+ 617:	c1 ea 05             	shr    edx,0x5
+ 61a:	6b d2 22             	imul   edx,edx,0x22
+ 61d:	01 d0                	add    eax,edx
+ 61f:	44 89 d2             	mov    edx,r10d
+ 622:	83 e2 1f             	and    edx,0x1f
+ 625:	75 07                	jne    62e <cuda_check_matvec+0x1b5>
+ 627:	66 41 c7 04 04 00 30 	mov    WORD PTR [r12+rax*1],0x3000
+ 62e:	8d 44 10 02          	lea    eax,[rax+rdx*1+0x2]
+ 632:	41 88 34 04          	mov    BYTE PTR [r12+rax*1],sil
+ 636:	43 8d 04 92          	lea    eax,[r10+r10*4]
+ 63a:	31 d2                	xor    edx,edx
+ 63c:	41 b8 0b 00 00 00    	mov    r8d,0xb
+ 642:	41 f7 f0             	div    r8d
+ 645:	8d 42 fb             	lea    eax,[rdx-0x5]
+ 648:	0f af c6             	imul   eax,esi
+ 64b:	41 01 c3             	add    r11d,eax
+ 64e:	41 ff c2             	inc    r10d
+ 651:	41 81 fa 00 10 00 00 	cmp    r10d,0x1000
+ 658:	0f 82 72 ff ff ff    	jb     5d0 <cuda_check_matvec+0x157>
+ 65e:	f3 41 0f 2a c3       	cvtsi2ss xmm0,r11d
+ 663:	f3 0f 59 c4          	mulss  xmm0,xmm4
+ 667:	f3 42 0f 11 84 8b 00 	movss  DWORD PTR [rbx+r9*4+0x1000],xmm0
+ 66e:	10 00 00 
+ 671:	41 ff c1             	inc    r9d
+ 674:	41 81 f9 00 04 00 00 	cmp    r9d,0x400
+ 67b:	0f 82 49 ff ff ff    	jb     5ca <cuda_check_matvec+0x151>
+ 681:	41 bf 18 00 00 00    	mov    r15d,0x18
+ 687:	48 8d 7c 24 10       	lea    rdi,[rsp+0x10]
+ 68c:	8b 74 24 64          	mov    esi,DWORD PTR [rsp+0x64]
+ 690:	e8 00 00 00 00       	call   695 <cuda_check_matvec+0x21c>
+			691: R_X86_64_PLT32	cuda_alloc-0x4
+ 695:	85 c0                	test   eax,eax
+ 697:	0f 85 e7 01 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 69d:	48 8d 7c 24 18       	lea    rdi,[rsp+0x18]
+ 6a2:	be 00 40 00 00       	mov    esi,0x4000
+ 6a7:	e8 00 00 00 00       	call   6ac <cuda_check_matvec+0x233>
+			6a8: R_X86_64_PLT32	cuda_alloc-0x4
+ 6ac:	85 c0                	test   eax,eax
+ 6ae:	0f 85 d0 01 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 6b4:	48 8d 7c 24 20       	lea    rdi,[rsp+0x20]
+ 6b9:	be 00 10 00 00       	mov    esi,0x1000
+ 6be:	e8 00 00 00 00       	call   6c3 <cuda_check_matvec+0x24a>
+			6bf: R_X86_64_PLT32	cuda_alloc-0x4
+ 6c3:	85 c0                	test   eax,eax
+ 6c5:	0f 85 b9 01 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 6cb:	41 bf 19 00 00 00    	mov    r15d,0x19
+ 6d1:	48 8b 7c 24 10       	mov    rdi,QWORD PTR [rsp+0x10]
+ 6d6:	4c 89 e6             	mov    rsi,r12
+ 6d9:	8b 54 24 64          	mov    edx,DWORD PTR [rsp+0x64]
+ 6dd:	41 ff 56 38          	call   QWORD PTR [r14+0x38]
+ 6e1:	85 c0                	test   eax,eax
+ 6e3:	0f 85 9b 01 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 6e9:	48 8b 7c 24 18       	mov    rdi,QWORD PTR [rsp+0x18]
+ 6ee:	4c 89 ee             	mov    rsi,r13
+ 6f1:	ba 00 40 00 00       	mov    edx,0x4000
+ 6f6:	41 ff 56 38          	call   QWORD PTR [r14+0x38]
+ 6fa:	85 c0                	test   eax,eax
+ 6fc:	0f 85 82 01 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 702:	c7 44 24 28 00 04 00 	mov    DWORD PTR [rsp+0x28],0x400
+ 709:	00 
+ 70a:	c7 44 24 2c 00 10 00 	mov    DWORD PTR [rsp+0x2c],0x1000
+ 711:	00 
+ 712:	48 8d 44 24 10       	lea    rax,[rsp+0x10]
+ 717:	48 89 44 24 30       	mov    QWORD PTR [rsp+0x30],rax
+ 71c:	48 8d 44 24 18       	lea    rax,[rsp+0x18]
+ 721:	48 89 44 24 38       	mov    QWORD PTR [rsp+0x38],rax
+ 726:	48 8d 44 24 20       	lea    rax,[rsp+0x20]
+ 72b:	48 89 44 24 40       	mov    QWORD PTR [rsp+0x40],rax
+ 730:	48 8d 44 24 28       	lea    rax,[rsp+0x28]
+ 735:	48 89 44 24 48       	mov    QWORD PTR [rsp+0x48],rax
+ 73a:	48 8d 44 24 2c       	lea    rax,[rsp+0x2c]
+ 73f:	48 89 44 24 50       	mov    QWORD PTR [rsp+0x50],rax
+ 744:	4c 8d 54 24 30       	lea    r10,[rsp+0x30]
+ 749:	41 bf 1a 00 00 00    	mov    r15d,0x1a
+ 74f:	48 8b 7c 24 08       	mov    rdi,QWORD PTR [rsp+0x8]
+ 754:	be 80 00 00 00       	mov    esi,0x80
+ 759:	ba 01 00 00 00       	mov    edx,0x1
+ 75e:	b9 01 00 00 00       	mov    ecx,0x1
+ 763:	41 b8 00 01 00 00    	mov    r8d,0x100
+ 769:	41 b9 01 00 00 00    	mov    r9d,0x1
+ 76f:	48 83 ec 08          	sub    rsp,0x8
+ 773:	6a 00                	push   0x0
+ 775:	41 52                	push   r10
+ 777:	6a 00                	push   0x0
+ 779:	6a 00                	push   0x0
+ 77b:	6a 01                	push   0x1
+ 77d:	41 ff 56 48          	call   QWORD PTR [r14+0x48]
+ 781:	48 83 c4 30          	add    rsp,0x30
+ 785:	85 c0                	test   eax,eax
+ 787:	0f 85 f7 00 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 78d:	41 bf 1b 00 00 00    	mov    r15d,0x1b
+ 793:	41 ff 56 50          	call   QWORD PTR [r14+0x50]
+ 797:	85 c0                	test   eax,eax
+ 799:	0f 85 e5 00 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 79f:	41 bf 1c 00 00 00    	mov    r15d,0x1c
+ 7a5:	48 89 df             	mov    rdi,rbx
+ 7a8:	48 8b 74 24 20       	mov    rsi,QWORD PTR [rsp+0x20]
+ 7ad:	ba 00 10 00 00       	mov    edx,0x1000
+ 7b2:	41 ff 56 40          	call   QWORD PTR [r14+0x40]
+ 7b6:	85 c0                	test   eax,eax
+ 7b8:	0f 85 c6 00 00 00    	jne    884 <cuda_check_matvec+0x40b>
+ 7be:	31 c9                	xor    ecx,ecx
+ 7c0:	45 31 ff             	xor    r15d,r15d
+ 7c3:	8b 04 8b             	mov    eax,DWORD PTR [rbx+rcx*4]
+ 7c6:	3b 84 8b 00 10 00 00 	cmp    eax,DWORD PTR [rbx+rcx*4+0x1000]
+ 7cd:	74 03                	je     7d2 <cuda_check_matvec+0x359>
+ 7cf:	41 ff c7             	inc    r15d
+ 7d2:	ff c1                	inc    ecx
+ 7d4:	81 f9 00 04 00 00    	cmp    ecx,0x400
+ 7da:	72 e7                	jb     7c3 <cuda_check_matvec+0x34a>
+ 7dc:	48 8d 3d 00 00 00 00 	lea    rdi,[rip+0x0]        # 7e3 <cuda_check_matvec+0x36a>
+			7df: R_X86_64_PC32	.bss+0x10090
+ 7e3:	48 8b 74 24 70       	mov    rsi,QWORD PTR [rsp+0x70]
+ 7e8:	e8 00 00 00 00       	call   7ed <cuda_check_matvec+0x374>
+			7e9: R_X86_64_PLT32	ptx_put-0x4
+ 7ed:	48 89 c7             	mov    rdi,rax
+ 7f0:	89 ee                	mov    esi,ebp
+ 7f2:	e8 00 00 00 00       	call   7f7 <cuda_check_matvec+0x37e>
+			7f3: R_X86_64_PLT32	ptx_put_u32-0x4
+ 7f7:	48 89 c7             	mov    rdi,rax
+ 7fa:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 801 <cuda_check_matvec+0x388>
+			7fd: R_X86_64_PC32	.rodata+0x169
+ 801:	e8 00 00 00 00       	call   806 <cuda_check_matvec+0x38d>
+			802: R_X86_64_PLT32	ptx_put-0x4
+ 806:	48 89 c7             	mov    rdi,rax
+ 809:	be 00 04 00 00       	mov    esi,0x400
+ 80e:	e8 00 00 00 00       	call   813 <cuda_check_matvec+0x39a>
+			80f: R_X86_64_PLT32	ptx_put_u32-0x4
+ 813:	48 89 c7             	mov    rdi,rax
+ 816:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 81d <cuda_check_matvec+0x3a4>
+			819: R_X86_64_PC32	.rodata+0x170
+ 81d:	e8 00 00 00 00       	call   822 <cuda_check_matvec+0x3a9>
+			81e: R_X86_64_PLT32	ptx_put-0x4
+ 822:	48 89 c7             	mov    rdi,rax
+ 825:	be 00 10 00 00       	mov    esi,0x1000
+ 82a:	e8 00 00 00 00       	call   82f <cuda_check_matvec+0x3b6>
+			82b: R_X86_64_PLT32	ptx_put_u32-0x4
+ 82f:	48 89 c7             	mov    rdi,rax
+ 832:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 839 <cuda_check_matvec+0x3c0>
+			835: R_X86_64_PC32	.rodata+0x1a1
+ 839:	e8 00 00 00 00       	call   83e <cuda_check_matvec+0x3c5>
+			83a: R_X86_64_PLT32	ptx_put-0x4
+ 83e:	48 89 c7             	mov    rdi,rax
+ 841:	44 89 fe             	mov    esi,r15d
+ 844:	e8 00 00 00 00       	call   849 <cuda_check_matvec+0x3d0>
+			845: R_X86_64_PLT32	ptx_put_u32-0x4
+ 849:	48 89 c7             	mov    rdi,rax
+ 84c:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 853 <cuda_check_matvec+0x3da>
+			84f: R_X86_64_PC32	.rodata+0x1ae
+ 853:	e8 00 00 00 00       	call   858 <cuda_check_matvec+0x3df>
+			854: R_X86_64_PLT32	ptx_put-0x4
+ 858:	48 89 c7             	mov    rdi,rax
+ 85b:	8b 74 24 58          	mov    esi,DWORD PTR [rsp+0x58]
+ 85f:	e8 00 00 00 00       	call   864 <cuda_check_matvec+0x3eb>
+			860: R_X86_64_PLT32	ptx_put_u32-0x4
+ 864:	48 89 c7             	mov    rdi,rax
+ 867:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 86e <cuda_check_matvec+0x3f5>
+			86a: R_X86_64_PC32	.rodata+0x1d0
+ 86e:	e8 00 00 00 00       	call   873 <cuda_check_matvec+0x3fa>
+			86f: R_X86_64_PLT32	ptx_put-0x4
+ 873:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 87a <cuda_check_matvec+0x401>
+			876: R_X86_64_PC32	.bss+0x10090
+ 87a:	e8 0c f8 ff ff       	call   8b <write_line>
+ 87f:	44 89 f8             	mov    eax,r15d
+ 882:	eb 5c                	jmp    8e0 <cuda_check_matvec+0x467>
+ 884:	89 c3                	mov    ebx,eax
+ 886:	48 8d 3d 00 00 00 00 	lea    rdi,[rip+0x0]        # 88d <cuda_check_matvec+0x414>
+			889: R_X86_64_PC32	.bss+0x10090
+ 88d:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 894 <cuda_check_matvec+0x41b>
+			890: R_X86_64_PC32	.rodata+0x1ba
+ 894:	e8 00 00 00 00       	call   899 <cuda_check_matvec+0x420>
+			895: R_X86_64_PLT32	ptx_put-0x4
+ 899:	48 89 c7             	mov    rdi,rax
+ 89c:	89 de                	mov    esi,ebx
+ 89e:	e8 00 00 00 00       	call   8a3 <cuda_check_matvec+0x42a>
+			89f: R_X86_64_PLT32	ptx_put_u32-0x4
+ 8a3:	48 89 c7             	mov    rdi,rax
+ 8a6:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 8ad <cuda_check_matvec+0x434>
+			8a9: R_X86_64_PC32	.rodata+0x1c6
+ 8ad:	e8 00 00 00 00       	call   8b2 <cuda_check_matvec+0x439>
+			8ae: R_X86_64_PLT32	ptx_put-0x4
+ 8b2:	48 89 c7             	mov    rdi,rax
+ 8b5:	44 89 fe             	mov    esi,r15d
+ 8b8:	e8 00 00 00 00       	call   8bd <cuda_check_matvec+0x444>
+			8b9: R_X86_64_PLT32	ptx_put_u32-0x4
+ 8bd:	48 89 c7             	mov    rdi,rax
+ 8c0:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 8c7 <cuda_check_matvec+0x44e>
+			8c3: R_X86_64_PC32	.rodata+0x1d0
+ 8c7:	e8 00 00 00 00       	call   8cc <cuda_check_matvec+0x453>
+			8c8: R_X86_64_PLT32	ptx_put-0x4
+ 8cc:	48 8d 35 00 00 00 00 	lea    rsi,[rip+0x0]        # 8d3 <cuda_check_matvec+0x45a>
+			8cf: R_X86_64_PC32	.bss+0x10090
+ 8d3:	e8 b3 f7 ff ff       	call   8b <write_line>
+ 8d8:	67 41 8d 87 40 42 0f 	lea    eax,[r15d+0xf4240]
+ 8df:	00 
+ 8e0:	48 83 c4 78          	add    rsp,0x78
+ 8e4:	41 5f                	pop    r15
+ 8e6:	41 5e                	pop    r14
+ 8e8:	41 5d                	pop    r13
+ 8ea:	41 5c                	pop    r12
+ 8ec:	5d                   	pop    rbp
+ 8ed:	5b                   	pop    rbx
+ 8ee:	c3                   	ret
+
+build/cuda_runtime.o:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+0000000000000000 <cuda_open>:
+   0:	53                   	push   rbx
+   1:	41 54                	push   r12
+   3:	41 55                	push   r13
+   5:	48 83 ec 10          	sub    rsp,0x10
+   9:	48 89 fb             	mov    rbx,rdi
+   c:	41 89 f4             	mov    r12d,esi
+   f:	48 c7 03 00 00 00 00 	mov    QWORD PTR [rbx],0x0
+  16:	48 c7 43 08 00 00 00 	mov    QWORD PTR [rbx+0x8],0x0
+  1d:	00 
+  1e:	e8 00 00 00 00       	call   23 <cuda_open+0x23>
+			1f: R_X86_64_PLT32	cuda_load-0x4
+  23:	85 c0                	test   eax,eax
+  25:	75 61                	jne    88 <cuda_open+0x88>
+  27:	4c 8d 2d 00 00 00 00 	lea    r13,[rip+0x0]        # 2e <cuda_open+0x2e>
+			2a: R_X86_64_PC32	cu-0x4
+  2e:	31 ff                	xor    edi,edi
+  30:	41 ff 55 00          	call   QWORD PTR [r13+0x0]
+  34:	85 c0                	test   eax,eax
+  36:	75 50                	jne    88 <cuda_open+0x88>
+  38:	48 8d 7b 08          	lea    rdi,[rbx+0x8]
+  3c:	44 89 e6             	mov    esi,r12d
+  3f:	41 ff 55 08          	call   QWORD PTR [r13+0x8]
+  43:	85 c0                	test   eax,eax
+  45:	75 41                	jne    88 <cuda_open+0x88>
+  47:	48 89 e7             	mov    rdi,rsp
+  4a:	be 4b 00 00 00       	mov    esi,0x4b
+  4f:	8b 53 08             	mov    edx,DWORD PTR [rbx+0x8]
+  52:	41 ff 55 10          	call   QWORD PTR [r13+0x10]
+  56:	85 c0                	test   eax,eax
+  58:	75 2e                	jne    88 <cuda_open+0x88>
+  5a:	48 8d 7c 24 04       	lea    rdi,[rsp+0x4]
+  5f:	be 4c 00 00 00       	mov    esi,0x4c
+  64:	8b 53 08             	mov    edx,DWORD PTR [rbx+0x8]
+  67:	41 ff 55 10          	call   QWORD PTR [r13+0x10]
+  6b:	85 c0                	test   eax,eax
+  6d:	75 19                	jne    88 <cuda_open+0x88>
+  6f:	8b 04 24             	mov    eax,DWORD PTR [rsp]
+  72:	6b c0 0a             	imul   eax,eax,0xa
+  75:	03 44 24 04          	add    eax,DWORD PTR [rsp+0x4]
+  79:	89 43 0c             	mov    DWORD PTR [rbx+0xc],eax
+  7c:	48 89 df             	mov    rdi,rbx
+  7f:	31 f6                	xor    esi,esi
+  81:	8b 53 08             	mov    edx,DWORD PTR [rbx+0x8]
+  84:	41 ff 55 18          	call   QWORD PTR [r13+0x18]
+  88:	48 83 c4 10          	add    rsp,0x10
+  8c:	41 5d                	pop    r13
+  8e:	41 5c                	pop    r12
+  90:	5b                   	pop    rbx
+  91:	c3                   	ret
+
+0000000000000092 <cuda_compile>:
+  92:	53                   	push   rbx
+  93:	41 54                	push   r12
+  95:	41 55                	push   r13
+  97:	48 89 fb             	mov    rbx,rdi
+  9a:	49 89 d4             	mov    r12,rdx
+  9d:	4c 8d 2d 00 00 00 00 	lea    r13,[rip+0x0]        # a4 <cuda_compile+0x12>
+			a0: R_X86_64_PC32	cu-0x4
+  a4:	48 c7 03 00 00 00 00 	mov    QWORD PTR [rbx],0x0
+  ab:	48 c7 43 08 00 00 00 	mov    QWORD PTR [rbx+0x8],0x0
+  b2:	00 
+  b3:	41 ff 55 20          	call   QWORD PTR [r13+0x20]
+  b7:	85 c0                	test   eax,eax
+  b9:	75 26                	jne    e1 <cuda_compile+0x4f>
+  bb:	48 8d 7b 08          	lea    rdi,[rbx+0x8]
+  bf:	48 8b 33             	mov    rsi,QWORD PTR [rbx]
+  c2:	4c 89 e2             	mov    rdx,r12
+  c5:	41 ff 55 28          	call   QWORD PTR [r13+0x28]
+  c9:	85 c0                	test   eax,eax
+  cb:	74 14                	je     e1 <cuda_compile+0x4f>
+  cd:	41 89 c4             	mov    r12d,eax
+  d0:	48 8b 3b             	mov    rdi,QWORD PTR [rbx]
+  d3:	41 ff 55 60          	call   QWORD PTR [r13+0x60]
+  d7:	48 c7 03 00 00 00 00 	mov    QWORD PTR [rbx],0x0
+  de:	44 89 e0             	mov    eax,r12d
+  e1:	41 5d                	pop    r13
+  e3:	41 5c                	pop    r12
+  e5:	5b                   	pop    rbx
+  e6:	c3                   	ret
+
+00000000000000e7 <cuda_upload>:
+  e7:	ff 25 00 00 00 00    	jmp    QWORD PTR [rip+0x0]        # ed <cuda_download>
+			e9: R_X86_64_PC32	cu+0x34
+
+00000000000000ed <cuda_download>:
+  ed:	ff 25 00 00 00 00    	jmp    QWORD PTR [rip+0x0]        # f3 <cuda_sync>
+			ef: R_X86_64_PC32	cu+0x3c
+
+00000000000000f3 <cuda_sync>:
+  f3:	ff 25 00 00 00 00    	jmp    QWORD PTR [rip+0x0]        # f9 <cuda_free>
+			f5: R_X86_64_PC32	cu+0x4c
+
+00000000000000f9 <cuda_free>:
+  f9:	ff 25 00 00 00 00    	jmp    QWORD PTR [rip+0x0]        # ff <cuda_unload>
+			fb: R_X86_64_PC32	cu+0x54
+
+00000000000000ff <cuda_unload>:
+  ff:	ff 25 00 00 00 00    	jmp    QWORD PTR [rip+0x0]        # 105 <cuda_close>
+			101: R_X86_64_PC32	cu+0x5c
+
+0000000000000105 <cuda_close>:
+ 105:	ff 25 00 00 00 00    	jmp    QWORD PTR [rip+0x0]        # 10b <cuda_alloc>
+			107: R_X86_64_PC32	cu+0x64
+
+000000000000010b <cuda_alloc>:
+ 10b:	53                   	push   rbx
+ 10c:	41 54                	push   r12
+ 10e:	48 83 ec 28          	sub    rsp,0x28
+ 112:	48 89 fb             	mov    rbx,rdi
+ 115:	49 89 f4             	mov    r12,rsi
+ 118:	48 c7 03 00 00 00 00 	mov    QWORD PTR [rbx],0x0
+ 11f:	48 89 e7             	mov    rdi,rsp
+ 122:	ff 15 00 00 00 00    	call   QWORD PTR [rip+0x0]        # 128 <cuda_alloc+0x1d>
+			124: R_X86_64_PC32	cu+0x6c
+ 128:	85 c0                	test   eax,eax
+ 12a:	75 75                	jne    1a1 <cuda_alloc+0x96>
+ 12c:	8b 34 24             	mov    esi,DWORD PTR [rsp]
+ 12f:	48 8d 7c 24 08       	lea    rdi,[rsp+0x8]
+ 134:	ff 15 00 00 00 00    	call   QWORD PTR [rip+0x0]        # 13a <cuda_alloc+0x2f>
+			136: R_X86_64_PC32	cu+0x74
+ 13a:	85 c0                	test   eax,eax
+ 13c:	75 63                	jne    1a1 <cuda_alloc+0x96>
+ 13e:	48 8b 44 24 08       	mov    rax,QWORD PTR [rsp+0x8]
+ 143:	48 3b 05 00 00 00 00 	cmp    rax,QWORD PTR [rip+0x0]        # 14a <cuda_alloc+0x3f>
+			146: R_X86_64_PC32	.rodata-0x4
+ 14a:	75 42                	jne    18e <cuda_alloc+0x83>
+ 14c:	48 8b 44 24 10       	mov    rax,QWORD PTR [rsp+0x10]
+ 151:	48 3b 05 00 00 00 00 	cmp    rax,QWORD PTR [rip+0x0]        # 158 <cuda_alloc+0x4d>
+			154: R_X86_64_PC32	.rodata+0x4
+ 158:	75 34                	jne    18e <cuda_alloc+0x83>
+ 15a:	48 8d 7c 24 08       	lea    rdi,[rsp+0x8]
+ 15f:	48 8d 74 24 10       	lea    rsi,[rsp+0x10]
+ 164:	ff 15 00 00 00 00    	call   QWORD PTR [rip+0x0]        # 16a <cuda_alloc+0x5f>
+			166: R_X86_64_PC32	cu+0x7c
+ 16a:	85 c0                	test   eax,eax
+ 16c:	75 33                	jne    1a1 <cuda_alloc+0x96>
+ 16e:	48 8b 44 24 10       	mov    rax,QWORD PTR [rsp+0x10]
+ 173:	48 2b 44 24 08       	sub    rax,QWORD PTR [rsp+0x8]
+ 178:	72 22                	jb     19c <cuda_alloc+0x91>
+ 17a:	48 ba 00 00 c0 70 01 	movabs rdx,0x170c00000
+ 181:	00 00 00 
+ 184:	48 29 c2             	sub    rdx,rax
+ 187:	72 13                	jb     19c <cuda_alloc+0x91>
+ 189:	49 39 d4             	cmp    r12,rdx
+ 18c:	77 0e                	ja     19c <cuda_alloc+0x91>
+ 18e:	48 89 df             	mov    rdi,rbx
+ 191:	4c 89 e6             	mov    rsi,r12
+ 194:	ff 15 00 00 00 00    	call   QWORD PTR [rip+0x0]        # 19a <cuda_alloc+0x8f>
+			196: R_X86_64_PC32	cu+0x2c
+ 19a:	eb 05                	jmp    1a1 <cuda_alloc+0x96>
+ 19c:	b8 02 00 00 00       	mov    eax,0x2
+ 1a1:	48 83 c4 28          	add    rsp,0x28
+ 1a5:	41 5c                	pop    r12
+ 1a7:	5b                   	pop    rbx
+ 1a8:	c3                   	ret
+
+00000000000001a9 <cuda_launch>:
+ 1a9:	48 83 ec 38          	sub    rsp,0x38
+ 1ad:	48 c7 04 24 01 00 00 	mov    QWORD PTR [rsp],0x1
+ 1b4:	00 
+ 1b5:	48 c7 44 24 08 00 00 	mov    QWORD PTR [rsp+0x8],0x0
+ 1bc:	00 00 
+ 1be:	48 c7 44 24 10 00 00 	mov    QWORD PTR [rsp+0x10],0x0
+ 1c5:	00 00 
+ 1c7:	48 89 4c 24 18       	mov    QWORD PTR [rsp+0x18],rcx
+ 1cc:	48 c7 44 24 20 00 00 	mov    QWORD PTR [rsp+0x20],0x0
+ 1d3:	00 00 
+ 1d5:	41 89 d0             	mov    r8d,edx
+ 1d8:	ba 01 00 00 00       	mov    edx,0x1
+ 1dd:	b9 01 00 00 00       	mov    ecx,0x1
+ 1e2:	41 b9 01 00 00 00    	mov    r9d,0x1
+ 1e8:	ff 15 00 00 00 00    	call   QWORD PTR [rip+0x0]        # 1ee <cuda_launch+0x45>
+			1ea: R_X86_64_PC32	cu+0x44
+ 1ee:	48 83 c4 38          	add    rsp,0x38
+ 1f2:	c3                   	ret

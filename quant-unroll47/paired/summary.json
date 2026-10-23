@@ -1,0 +1,52 @@
+{
+  "issue": 47,
+  "device_uuid": "GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d",
+  "order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+  ],
+  "runs": [
+    {
+      "sample": "A1",
+      "variant": "pre_order",
+      "decode_seconds": 2.842174,
+      "prefill_seconds": 4.508463,
+      "decode_steps": 23,
+      "matching_ids": 24,
+      "log_sha256": "15882e5f62b0fa9ba6cd48f39fae87fab7c3cfd7c442e0847ea1a4872f01c7b7"
+    },
+    {
+      "sample": "B1",
+      "variant": "unrolled_ordered",
+      "decode_seconds": 2.830135,
+      "prefill_seconds": 4.313486,
+      "decode_steps": 23,
+      "matching_ids": 24,
+      "log_sha256": "85cf604cae3e6bcb7f0c2cda326c318c781e1a9fcee734f8cda130d8a1fc0aa3"
+    },
+    {
+      "sample": "B2",
+      "variant": "unrolled_ordered",
+      "decode_seconds": 2.69211,
+      "prefill_seconds": 4.419749,
+      "decode_steps": 23,
+      "matching_ids": 24,
+      "log_sha256": "525659cadbe2bbd5262beffdb0f9742c165ef174f21d0c38c27c8c95c192cab3"
+    },
+    {
+      "sample": "A2",
+      "variant": "pre_order",
+      "decode_seconds": 2.916678,
+      "prefill_seconds": 4.505668,
+      "decode_steps": 23,
+      "matching_ids": 24,
+      "log_sha256": "0d29c7fcb31879c14e33290504fc4e91d2f909b8ce08742ea7aff602bbf7ab2a"
+    }
+  ],
+  "pre_order_steps_per_second": 7.987703104716009,
+  "ordered_steps_per_second": 8.32994552034544,
+  "ordered_over_pre_order_rate": 1.0428461612985298,
+  "scope": "Two paired runs per variant on Qwen2.5-1.5B; 40 prompt IDs and 23 timed decode steps per run; no llama.cpp comparison or statistical generalization."
+}

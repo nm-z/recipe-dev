@@ -1,0 +1,3 @@
+rustc --edition 2024 -O tests/check_qwen_model.rs -C link-arg=build/qwen.o -C link-arg=build/qwen_weights.o -C link-arg=build/qwen_model.o -C link-arg=build/qwen_step.o -C link-arg=build/weights.o -C link-arg=build/gguf.o -C link-arg=build/sys.o -C link-arg=build/fmt.o -C link-arg=build/heap.o -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/ptx_q6.o -C link-arg=build/ptx_transformer.o -C link-arg=build/ptx_attention.o -C link-arg=build/rope.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-qwen-model
+make: 'build/check-qwen-decode' is up to date.
+rustc --edition 2024 -O tests/check_weights.rs -C link-arg=build/weights.o -C relocation-model=static -o build/check-weights

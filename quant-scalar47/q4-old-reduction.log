@@ -1,0 +1,4 @@
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+row=4 expected_bits=40aaa232 actual_bits=40aaa2a0
+bit_mismatches=7 max_relative_error=9.836673659e-6
+format=q4 old_reduction=true rows=7 cols=256 mismatches=1 guard_mismatches=0

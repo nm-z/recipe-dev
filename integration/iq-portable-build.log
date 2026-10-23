@@ -1,0 +1,6 @@
+as --64 -o build/ptx_iq1.o src/ptx_iq1.s
+rustc --edition 2024 -O tests/check_iq1.rs -C link-arg=build/ptx_iq1.o -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-iq1
+as --64 -o build/ptx_iq2.o src/ptx_iq2.s
+rustc --edition 2024 -O tests/check_iq2.rs -C link-arg=build/ptx_iq2.o -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-iq2
+as --64 -o build/ptx_iq4.o src/ptx_iq4.s
+rustc --edition 2024 -O tests/check_iq4.rs -C link-arg=build/ptx_iq4.o -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-iq4

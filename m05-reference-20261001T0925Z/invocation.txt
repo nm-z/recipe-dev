@@ -1,0 +1,12 @@
+2026-10-01T02:23:43-07:00
+cwd=/home/nate/codex/flashnext
+binary=/home/nate/codex/flashnext/fence/night-target/release/recipe
+MODEL=/home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf
+IDS=785,3840,315,279,12751,20448,44295,803,1091,264,16183,1635,11,7167,448,279,35230,315,279,3283,315,21718,323,13391,448,279,4399,315,91187,1164,304,220,16,19,20,18,13,11954,419,882
+BUDGET=24
+VOCAB=151936
+CUDA_DEVICE_ORDER=PCI_BUS_ID
+CUDA_VISIBLE_DEVICES=unset
+RECIPE_TEMPLATE_ROOT=/home/nate/codex/flashnext/fence/night-target/release/build/recipe-d21c7d6c08a2569b/out
+argv=run bench-ids.rs --cfg stored --device nv4
+4, GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d, 1501 MiB, 0 %

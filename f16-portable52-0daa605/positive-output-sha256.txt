@@ -1,0 +1,10 @@
+1e83415e6b11d008dca489eaefb307f50d7545768438aacd2649299868ff5d19  build/f16-order/bf16/recipe/assembly-output.bin
+01d9b0b1eb864280fc16259a45dfed3246b4f27aa8c92741636adf448e158f5f  build/f16-order/bf16/recipe/input.bin
+1e83415e6b11d008dca489eaefb307f50d7545768438aacd2649299868ff5d19  build/f16-order/bf16/recipe/recipe-output.bin
+67e862830aaa871f08e9e98bccd74c44f3b33bf82709db02cce756cac45172a4  build/f16-order/bf16/recipe/shape.txt
+5e63e4a5de19861ab80cdad90c698cfb399018f82ce707ff1e10e7485169179b  build/f16-order/bf16/recipe/weights.bin
+1e83415e6b11d008dca489eaefb307f50d7545768438aacd2649299868ff5d19  build/f16-order/f16/recipe/assembly-output.bin
+01d9b0b1eb864280fc16259a45dfed3246b4f27aa8c92741636adf448e158f5f  build/f16-order/f16/recipe/input.bin
+1e83415e6b11d008dca489eaefb307f50d7545768438aacd2649299868ff5d19  build/f16-order/f16/recipe/recipe-output.bin
+67e862830aaa871f08e9e98bccd74c44f3b33bf82709db02cce756cac45172a4  build/f16-order/f16/recipe/shape.txt
+855f65cf0b2379eb9890b9890f9a4cc846ed7e3fdd91a0b49af49ff66fb70347  build/f16-order/f16/recipe/weights.bin

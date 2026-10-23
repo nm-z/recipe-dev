@@ -1,0 +1,3 @@
+rustc --edition 2024 -O tests/check_contract_order.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-f32-order
+make: 'build/check-cuda' is up to date.
+make: 'build/check-qwen-decode' is up to date.

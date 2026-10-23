@@ -1,0 +1,1 @@
+score_size_cases=48 rejected=17 planned_layout_cases=372 reserve=heads*(2*capacity+1)*4 example_bytes=1008 gpu_calls=0 allocations=0

@@ -1,0 +1,8 @@
+missing_model=-2 zero_capacity=-22 failed_output=0 close_null=0
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+model_open=0 layers=28 width=1536 vocabulary=151936 tensors_uploaded=338 weight_bytes=980097536 load_seconds=10.435305
+tensor_head_tail_readbacks=676 byte_mismatches=0 f32_weights_finite=1
+embedding token=0 finite=1536 guard_mismatches=0 sum=6.688871384e-1
+embedding token=1 finite=1536 guard_mismatches=0 sum=1.305070877e0
+embedding token=151935 finite=1536 guard_mismatches=0 sum=-1.154006720e-1
+out_of_vocabulary=-34 model_close=0

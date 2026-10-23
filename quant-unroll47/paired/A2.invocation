@@ -1,0 +1,1 @@
+/home/nate/codex/asm-port/recipe-lead/f32-order39-98639647/build/check-qwen-decode /home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf /home/nate/codex/asm-port/recipe-lead/quant-unroll47/prompt.ids /home/nate/codex/asm-port/recipe-lead/quant-unroll47/qwen-expected.ids 

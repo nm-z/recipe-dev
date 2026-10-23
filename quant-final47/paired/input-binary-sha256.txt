@@ -1,0 +1,5 @@
+da27cef688087deb38efd1f42523a85aaa0e04a50d09fc13f3c56a51fc8c3968  /home/nate/codex/asm-port/recipe-lead/f32-order39-98639647/build/check-qwen-decode
+c233edbcce5c01cb8802814a28a30024c5b649e7c53800fd2128ea8961840ca4  /home/nate/codex/asm-port/recipe-lead/quant-unroll47/build/check-qwen-decode
+6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e  /home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf
+9a8a98f9dc3d4373e59d8b6bcdc0427db5b0a401e52accae6b04e2c00a3a8df2  /home/nate/codex/asm-port/recipe-lead/quant-unroll47/prompt.ids
+40bef4bcbaf62cb5a75fe2042cbf78627e40fd3bfd8e435eea37feabd557c221  /home/nate/codex/asm-port/recipe-lead/quant-unroll47/qwen-expected.ids

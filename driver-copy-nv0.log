@@ -1,0 +1,9 @@
+index=171 name=blk.14.attn_q.weight offset=0 gpu=f284e0000 bad_bytes=16
+index=214 name=blk.17.ffn_norm.weight offset=0 gpu=f2a070c00 bad_bytes=16
+direct_driver=1 assembly_calls=0 kernel_launches=0 allocations=338 checked_bytes=43264 mismatched_bytes=32 cleanup=0
+
+thread 'main' (3351789) panicked at check_driver_copy.rs:59:5:
+assertion `left == right` failed
+  left: 32
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

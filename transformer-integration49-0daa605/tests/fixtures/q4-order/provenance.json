@@ -1,0 +1,19 @@
+{
+  "issue": "nm-z/recipe-asm#42",
+  "shape": {
+    "rows": 7,
+    "cols": 256
+  },
+  "reference": "archy:/home/nate/codex/asm-port/recipe-exch/differential/suite/q4-general/",
+  "trace": "archy:/home/nate/codex/asm-port/recipe-lead/quant-order/q4-trace/",
+  "trace_original_comparison_exit": 0,
+  "acceptance_relative_error": 1.0e-06,
+  "zero_reference_requires_zero": true,
+  "nonfinite_rejected": true,
+  "files": {
+    "input.bin": "4f6ab786c204405c67397c5d251ff3ba0eacb399e0596e6e86f5a33491eb825c",
+    "old-reduction.ptx": "724206f4dbd4594e122c3cef3ea6e8a894f3edd9adf29ae10d717bf648d6b3f8",
+    "recipe-output.bin": "e1027af0f3e1a96c7677085b97cd00f328b194d192bfb895c6b30e9741ba75fa",
+    "weights.bin": "d16893725a29113466655b89c4c34524ecbb52eda1c839f2a65976b9f331a309"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "issue": "nm-z/recipe-asm#41",
+  "shape": {
+    "rows": 7,
+    "cols": 256
+  },
+  "reference": "archy:/home/nate/codex/asm-port/recipe-exch/differential/suite/q8-general/",
+  "trace": "archy:/home/nate/codex/asm-port/recipe-lead/quant-order/q8-trace/",
+  "trace_original_comparison_exit": 0,
+  "acceptance_relative_error": 1.0e-06,
+  "zero_reference_requires_zero": true,
+  "nonfinite_rejected": true,
+  "files": {
+    "input.bin": "4f6ab786c204405c67397c5d251ff3ba0eacb399e0596e6e86f5a33491eb825c",
+    "old-reduction.ptx": "6fd9301e52de7382c0990e7eed8e92b46a35d2a9eca2bfcd36ba3a71860eb50c",
+    "recipe-output.bin": "e28b27fc95c739b354b389881c5269b5b9267096f31d2328200d6a9f62ff9224",
+    "weights.bin": "14d44195d75d2c284a35c86c06c8c97530e061b896b785b91bbf99d403d679cf"
+  }
+}

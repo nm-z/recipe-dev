@@ -1,0 +1,17 @@
+missing_model=-2 zero_capacity=-22 failed_output=0 close_null=0
+watch_upload=171 gpu=f284e0000 bytes=1327104
+first_changed_after_upload=179 dst=f287a0000 bytes=7741440 status=0 read=0 mismatches=15
+model_open=0 layers=28 width=1536 vocabulary=151936 tensors_uploaded=338 weight_bytes=980097536 load_seconds=1.783425
+tensor=blk.14.attn_q.weight offset=0 gpu=f284e0000 mismatched_bytes=15 after_reupload=0
+tensor=blk.17.ffn_norm.weight offset=0 gpu=f2a070c00 mismatched_bytes=11 after_reupload=0
+tensor_head_tail_readbacks=676 byte_mismatches=26 f32_weights_finite=1
+embedding token=0 finite=1536 guard_mismatches=0 sum=6.688871384e-1
+embedding token=1 finite=1536 guard_mismatches=0 sum=1.305070877e0
+embedding token=151935 finite=1536 guard_mismatches=0 sum=-1.154006720e-1
+out_of_vocabulary=-34 model_close=0
+
+thread 'main' (3349578) panicked at /home/nate/codex/asm-port/recipe-lead/integration/tests/check_qwen_model.rs:87:9:
+assertion `left == right` failed
+  left: 26
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

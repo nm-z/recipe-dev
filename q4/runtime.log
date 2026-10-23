@@ -1,0 +1,6 @@
+q4_k rows=1 cols=256 mismatches=0 guard_mismatches=0 ptx_bytes=2512
+q4_k rows=7 cols=512 mismatches=0 guard_mismatches=0 ptx_bytes=2512
+q4_k rows=9 cols=768 mismatches=0 guard_mismatches=0 ptx_bytes=2512
+q4_k rows=33 cols=4096 mismatches=0 guard_mismatches=0 ptx_bytes=2512
+q4_k rows=1024 cols=4096 mismatches=0 guard_mismatches=0 ptx_bytes=2512
+runtime invalid_device=rejected missing_entry=rejected resources=released target=sm_52

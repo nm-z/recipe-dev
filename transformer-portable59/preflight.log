@@ -1,0 +1,9 @@
+fixture_cases=17 mode=positive gpu_calls=0
+fixture_cases=17 mode=negative-rmsnorm gpu_calls=0
+fixture_cases=17 mode=negative-rmsnorm-legacy gpu_calls=0
+fixture_cases=17 mode=negative-attention gpu_calls=0
+fixture_cases=17 mode=negative-rope gpu_calls=0
+fixture_cases=17 mode=negative-add gpu_calls=0
+Unknown mode: unknown
+The selected suite contains no applicable cases
+The selected suite contains no applicable cases

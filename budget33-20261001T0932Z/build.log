@@ -1,0 +1,19 @@
+as --64 -o build/ptx.o src/ptx.s
+as --64 -o build/cuda.o src/cuda.s
+as --64 -o build/cuda_runtime.o src/cuda_runtime.s
+rustc --edition 2024 -O tests/check_cuda_budget.rs -C link-arg=build/ptx.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-cuda-budget
+as --64 -o build/qwen.o src/qwen.s
+as --64 -o build/qwen_weights.o src/qwen_weights.s
+as --64 -o build/qwen_model.o src/qwen_model.s
+as --64 -o build/qwen_step.o src/qwen_step.s
+as --64 -o build/weights.o src/weights.s
+as --64 -o build/gguf.o src/gguf.s
+as --64 -o build/sys.o src/sys.s
+as --64 -o build/fmt.o src/fmt.s
+as --64 -o build/heap.o src/heap.s
+as --64 -o build/ptx_q4.o src/ptx_q4.s
+as --64 -o build/ptx_q6.o src/ptx_q6.s
+as --64 -o build/ptx_transformer.o src/ptx_transformer.s
+as --64 -o build/ptx_attention.o src/ptx_attention.s
+as --64 -o build/rope.o src/rope.s
+rustc --edition 2024 -O tests/check_qwen_model.rs -C link-arg=build/qwen.o -C link-arg=build/qwen_weights.o -C link-arg=build/qwen_model.o -C link-arg=build/qwen_step.o -C link-arg=build/weights.o -C link-arg=build/gguf.o -C link-arg=build/sys.o -C link-arg=build/fmt.o -C link-arg=build/heap.o -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/ptx_q6.o -C link-arg=build/ptx_transformer.o -C link-arg=build/ptx_attention.o -C link-arg=build/rope.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-qwen-model

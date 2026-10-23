@@ -1,0 +1,11 @@
+model_open=0 load_seconds=1.579027
+ids=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+expected=[11, 279, 12751, 20448, 572, 17779, 1119, 1378, 3598, 5479, 25, 279, 10867, 12751, 20448, 323, 279, 18028, 12751, 20448, 13, 576, 10867, 12751]
+prompt_tokens=40 generated_ids=24 decode_steps=23 position=63 mismatches=24 finite_logits=0 vocabulary=151936 close=0
+prefill_seconds=2.541937 decode_seconds=1.911897 pp_tok_s=15.736029 decode_steps_per_second=12.029938
+
+thread 'main' (3345064) panicked at tests/check_qwen_decode.rs:65:9:
+assertion `left == right` failed
+  left: 0
+ right: 151936
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

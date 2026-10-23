@@ -1,0 +1,9 @@
+uuid, memory.used [MiB], memory.free [MiB], temperature.gpu, clocks.current.sm [MHz]
+GPU-c767d250-4454-d181-d648-8706b5f2fb64, 5813 MiB, 2316 MiB, 58, 1177 MHz
+GPU-5f06269e-5fe2-ff52-1a0d-b0d0c0c763a6, 5943 MiB, 2186 MiB, 55, 1177 MHz
+GPU-431371bd-b482-96b2-4b70-04f83c6d075b, 5943 MiB, 2186 MiB, 63, 1177 MHz
+GPU-7ed9f65b-0233-0113-dfc1-05f4039decb4, 8059 MiB, 70 MiB, 53, 1177 MHz
+GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d, 6628 MiB, 1501 MiB, 57, 1177 MHz
+GPU-1d9dc086-8739-66c2-fa98-f5bf3ef2b2d4, 6143 MiB, 1986 MiB, 52, 1177 MHz
+GPU-159a0c82-e6b4-602f-cb9a-e4b76be178ba, 6104 MiB, 6102 MiB, 54, 875 MHz
+GPU-a1db69ba-e9cc-5bad-6bd2-767e1b993393, 8384 MiB, 3822 MiB, 43, 719 MHz

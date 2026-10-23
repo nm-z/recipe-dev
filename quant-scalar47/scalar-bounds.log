@@ -1,0 +1,2 @@
+format=q8 row_cases=378 extent_cases=36 rejected=1 rows_per_thread=1 giant_allocations=0 gpu_launches=0
+format=q4 row_cases=378 extent_cases=36 rejected=0 rows_per_thread=1 giant_allocations=0 gpu_launches=0

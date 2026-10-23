@@ -1,0 +1,21 @@
+{
+  "build_exit": 0,
+  "iq1_positive_exit": 0,
+  "iq2_positive_exit": 0,
+  "iq4_positive_exit": 0,
+  "observation": "exec_command returned exit_code 0 for the build and three positive runs joined with shell &&",
+  "cuda_device_order": "PCI_BUS_ID",
+  "cuda_visible_devices": "4",
+  "expected_gpu_uuid": "GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d",
+  "lock": "/home/nate/codex/asm-port/nv4.lock",
+  "workdir": "/home/nate/codex/asm-port/recipe-lead/integration",
+  "build_argv": ["make", "build/check-iq1", "build/check-iq2", "build/check-iq4"],
+  "run_relative_workdirs": ["build/iq1", "build/iq2", "build/iq4"],
+  "run_relative_argv": [["../check-iq1", "positive"], ["../check-iq2", "positive"], ["../check-iq4", "positive"]],
+  "archive_commit": "cdac50198933d764e7b47c94db8474c23876edd9",
+  "archive_source_sha256": "556e11de822f9eaeead9be1aa3ff62c73270629d41241c1c8434ada8e9fac22e",
+  "fixture_sha256": "930661329f6bea78084653044fcb50d3f92ab8b9d1f0403806d38addb4c1be93",
+  "portable_source_delta": "IQ1/IQ2 archive_grid reads include_str!(fixtures/iq-codebooks.txt) instead of the absolute scratch source file",
+  "new_negative_runs": false,
+  "author_negative_manifest": "archy:/home/nate/codex/asm-port/recipe-exch/iq-wide/tested-sha256.txt"
+}

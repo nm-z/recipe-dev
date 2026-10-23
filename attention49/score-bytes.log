@@ -1,0 +1,1 @@
+score_size_cases=42 rejected=15 formula=heads*(capacity+1)*4 gpu_calls=0 allocations=0

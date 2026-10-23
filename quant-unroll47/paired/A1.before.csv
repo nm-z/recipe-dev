@@ -1,0 +1,2 @@
+uuid, temperature.gpu, clocks.current.sm [MHz], clocks.current.memory [MHz], power.draw [W], utilization.gpu [%], memory.used [MiB]
+GPU-906e6ede-6cde-d0dd-5110-d1bb8bf2458d, 56, 1177 MHz, 2505 MHz, 50.45 W, 0 %, 6628 MiB

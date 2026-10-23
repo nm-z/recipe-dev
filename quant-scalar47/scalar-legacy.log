@@ -1,0 +1,5 @@
+ptx add target=sm_52 n=1048576 mismatches=0 ptx_bytes=753
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+ptx matvec_f32 target=sm_52 rows=1024 cols=4096 mismatches=0 ptx_bytes=1848
+ptx matvec_q8_0 target=sm_52 rows=1024 cols=4096 mismatches=0 ptx_bytes=1854
+legacy_add_mismatches=0 f32_rows=1024 q8_rows=1024 cols=4096 matvec_mismatches=0

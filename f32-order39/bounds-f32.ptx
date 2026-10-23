@@ -1,0 +1,80 @@
+.version 7.0
+.target sm_52
+.address_size 64
+.visible .entry bounds(.param .u64 w, .param .u64 x, .param .u64 y, .param .u32 rows, .param .u32 cols)
+{
+.reg .pred %p<3>;
+.reg .b32 %r<12>;
+.reg .f32 %f<8>;
+.reg .b64 %rd<20>;
+ld.param.u64 %rd1, [w];
+ld.param.u64 %rd2, [x];
+ld.param.u64 %rd3, [y];
+ld.param.u32 %r1, [rows];
+ld.param.u32 %r2, [cols];
+mul.wide.u32 %rd14, %r1, %r2;
+shr.u64 %rd15, %rd14, 62;
+setp.ne.u64 %p1, %rd15, 0;
+@%p1 bra DONE;
+mov.u32 %r3, %ctaid.x;
+mov.u32 %r4, %ntid.x;
+mov.u32 %r5, %tid.x;
+mul.wide.u32 %rd14, %r3, %r4;
+cvt.u64.u32 %rd15, %r5;
+add.u64 %rd14, %rd14, %rd15;
+shr.u64 %rd14, %rd14, 5;
+cvt.u64.u32 %rd16, %r1;
+and.b32 %r8, %r5, 31;
+setp.ge.u64 %p1, %rd14, %rd16;
+@%p1 bra DONE;
+cvt.u32.u64 %r7, %rd14;
+cvta.to.global.u64 %rd4, %rd1;
+cvta.to.global.u64 %rd5, %rd2;
+cvta.to.global.u64 %rd6, %rd3;
+mul.wide.u32 %rd7, %r7, %r2;
+shl.b64 %rd7, %rd7, 2;
+add.s64 %rd8, %rd4, %rd7;
+mov.f32 %f5, 0f00000000;
+mov.u64 %rd18, 0;
+cvt.u64.u32 %rd16, %r2;
+TILE:
+setp.ge.u64 %p2, %rd18, %rd16;
+@%p2 bra STORE;
+mov.f32 %f1, 0f00000000;
+mul.wide.u32 %rd17, %r8, 32;
+add.u64 %rd17, %rd17, %rd18;
+add.u64 %rd19, %rd17, 32;
+LOOP:
+setp.ge.u64 %p2, %rd17, %rd16;
+@%p2 bra REDUCE;
+cvt.u32.u64 %r9, %rd17;
+setp.ge.u64 %p2, %rd17, %rd19;
+@%p2 bra REDUCE;
+mul.wide.u32 %rd9, %r9, 4;
+add.s64 %rd10, %rd8, %rd9;
+ld.global.f32 %f2, [%rd10];
+add.s64 %rd11, %rd5, %rd9;
+ld.global.f32 %f3, [%rd11];
+fma.rn.f32 %f1, %f2, %f3, %f1;
+add.u64 %rd17, %rd17, 1;
+bra LOOP;
+REDUCE:
+mov.u32 %r10, 0;
+GATHER:
+shfl.sync.idx.b32 %f4, %f1, %r10, 31, 0xffffffff;
+add.rn.f32 %f5, %f5, %f4;
+add.u32 %r10, %r10, 1;
+setp.lt.u32 %p2, %r10, 32;
+@%p2 bra GATHER;
+add.u64 %rd18, %rd18, 1024;
+bra TILE;
+STORE:
+mov.f32 %f1, %f5;
+setp.ne.u32 %p2, %r8, 0;
+@%p2 bra DONE;
+mul.wide.u32 %rd9, %r7, 4;
+add.s64 %rd10, %rd6, %rd9;
+st.global.f32 [%rd10], %f1;
+DONE:
+ret;
+}

@@ -1,0 +1,4 @@
+attention heads=6 kv_heads=2 dim=32 tokens=1 mismatches=0 guard_mismatches=0 max_scaled_error=0.000000000e0
+attention heads=6 kv_heads=2 dim=32 tokens=7 mismatches=0 guard_mismatches=0 max_scaled_error=6.533089520e-8
+attention heads=12 kv_heads=2 dim=128 tokens=33 mismatches=0 guard_mismatches=0 max_scaled_error=7.485903230e-8
+attention heads=12 kv_heads=12 dim=128 tokens=65 mismatches=0 guard_mismatches=0 max_scaled_error=8.230047398e-8

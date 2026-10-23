@@ -1,0 +1,10 @@
+
+running 5 tests
+test tests::accepts_selected_vector_cases ... ok
+test tests::rejects_unknown_and_inapplicable_modes ... ok
+test tests::rejects_short_long_and_missing_inputs ... ok
+test tests::rejects_empty_duplicate_and_invalid_ids ... ok
+test tests::rejects_bad_shapes ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+

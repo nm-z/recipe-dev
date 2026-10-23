@@ -1,0 +1,4 @@
+
+thread 'main' (3360062) panicked at recipe.rs:17047:113:
+total 1.144 GiB  available 0.000 GiB  model size 1.038 GiB  buffer size 0.106 GiB
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

@@ -1,0 +1,9 @@
+build	make build/check-qwen-model build/check-qwen-decode build/check-cuda build/check-cuda-budget build/check-matvec-bounds build/check-legacy-matvec 
+cpu-budget	./build/check-cuda-budget 
+cpu-bounds	./build/check-matvec-bounds 
+model	./build/check-qwen-model /home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf 
+decode	./build/check-qwen-decode /home/nate/models/qwen2/qwen2.5-1.5b-instruct-q4_k_m.gguf prompt.ids qwen-expected.ids 
+q4-positive	./build/check-cuda 
+q4-offset	./build/check-cuda --negative 
+q4-nibble	./build/check-cuda --negative-nibble 
+legacy	./build/check-legacy-matvec 

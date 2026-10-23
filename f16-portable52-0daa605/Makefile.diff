@@ -1,0 +1,29 @@
+diff --git a/Makefile b/Makefile
+index 668fe50..a9a188a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -136,10 +136,14 @@ check-q5-q3: build/check-q5-q3
+ 	@mkdir -p build/q5-q3
+ 	cd build/q5-q3 && for format in q5 q3; do NV4_UUID="$(EXPECTED_GPU_UUID)" ../check-q5-q3 "$$format" positive || exit 1; for mode in negative-high negative-low negative-scale; do NV4_UUID="$(EXPECTED_GPU_UUID)" ../check-q5-q3 "$$format" "$$mode"; result=$$?; test $$result -eq 1 || exit 1; done; done
+ 
+-check-f16: build/check-f16
++check-f16: build/check-f16 check-f16-order
+ 	@mkdir -p build/f16
+ 	cd build/f16 && for format in f16 bf16; do NV4_UUID="$(EXPECTED_GPU_UUID)" ../check-f16 "$$format" positive || exit 1; for mode in negative-sign negative-convert negative-stride negative-column-guard negative-row-guard negative-subnormal; do NV4_UUID="$(EXPECTED_GPU_UUID)" ../check-f16 "$$format" "$$mode"; result=$$?; test $$result -eq 1 || exit 1; done; done
+ 
++check-f16-order: build/check-f16
++	@mkdir -p build/f16-order
++	cd build/f16-order && for format in f16 bf16; do for mode in recipe negative-fused; do case_dir="$$format/$$mode"; mkdir -p "$$case_dir" || exit 1; cp ../../tests/fixtures/$$format-order/shape.txt ../../tests/fixtures/$$format-order/weights.bin ../../tests/fixtures/$$format-order/input.bin ../../tests/fixtures/$$format-order/recipe-output.bin "$$case_dir/" || exit 1; NV4_UUID="$(EXPECTED_GPU_UUID)" ../check-f16 "$$format" "$$mode" "$$case_dir"; result=$$?; expected=0; test "$$mode" != negative-fused || expected=1; test $$result -eq $$expected || exit 1; done; done
++
+ build/check-f32-order: tests/check_contract_order.rs tests/cuda_identity.rs $(wildcard tests/fixtures/*-order/*) build/ptx.o build/ptx_q4.o build/cuda.o build/cuda_runtime.o
+ 	rustc --edition 2024 -O $< -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o $@
+ 
+@@ -150,7 +154,7 @@ check-f32-order: build/check-f32-order
+ check-quant-order: build/check-f32-order
+ 	for format in q8 q4; do ./build/check-f32-order "$$format" || exit 1; ./build/check-f32-order "$$format" --old-reduction; result=$$?; test $$result -eq 1 || exit 1; done
+ 
+-.PHONY: clean check-cuda check-transformer check-attention check-qwen-config check-q6 check-q6-bounds check-qwen-model check-qwen-decode check-weights check-cuda-budget check-matvec-bounds check-legacy-matvec check-iq1 check-iq2 check-iq4 check-qk-f16-bounds check-q5-q3 check-f16 check-f32-order check-quant-order
++.PHONY: clean check-cuda check-transformer check-attention check-qwen-config check-q6 check-q6-bounds check-qwen-model check-qwen-decode check-weights check-cuda-budget check-matvec-bounds check-legacy-matvec check-iq1 check-iq2 check-iq4 check-qk-f16-bounds check-q5-q3 check-f16 check-f16-order check-f32-order check-quant-order
+ 
+ BPE_TEST_OBJECTS = $(addprefix build/,bpe.o bpe_unicode.o gguf.o sys.o fmt.o)
+ 

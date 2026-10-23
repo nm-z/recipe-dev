@@ -1,0 +1,172 @@
+.version 7.0
+.target sm_52
+.address_size 64
+.visible .entry recipe_rmsnorm(.param .u64 x, .param .u64 w, .param .u64 y, .param .u32 n, .param .f32 eps)
+{
+.reg .pred %p;
+.reg .b32 %r<6>;
+.reg .b64 %a<7>;
+.reg .f32 %f<9>;
+.reg .f64 %fd<4>;
+ld.param.u64 %a1,[x];
+ld.param.u64 %a2,[w];
+ld.param.u64 %a3,[y];
+ld.param.u32 %r1,[n];
+ld.param.f32 %f2,[eps];
+mov.u32 %r2,%tid.x;
+mov.u32 %r3,%r2;
+mov.f64 %fd1,0d0000000000000000;
+SUM:
+setp.ge.u32 %p,%r3,%r1;
+@%p bra REDUCE;
+mul.wide.u32 %a4,%r3,4;
+add.u64 %a5,%a1,%a4;
+ld.global.f32 %f3,[%a5];
+mul.rn.f32 %f3,%f3,%f3;
+cvt.f64.f32 %fd2,%f3;
+add.rn.f64 %fd1,%fd1,%fd2;
+add.u32 %r3,%r3,32;
+bra SUM;
+REDUCE:
+mov.b64 {%r4,%r5},%fd1;
+shfl.sync.bfly.b32 %r4,%r4,16,31,0xffffffff;
+shfl.sync.bfly.b32 %r5,%r5,16,31,0xffffffff;
+mov.b64 %fd2,{%r4,%r5};
+add.rn.f64 %fd1,%fd1,%fd2;
+mov.b64 {%r4,%r5},%fd1;
+shfl.sync.bfly.b32 %r4,%r4,8,31,0xffffffff;
+shfl.sync.bfly.b32 %r5,%r5,8,31,0xffffffff;
+mov.b64 %fd2,{%r4,%r5};
+add.rn.f64 %fd1,%fd1,%fd2;
+mov.b64 {%r4,%r5},%fd1;
+shfl.sync.bfly.b32 %r4,%r4,4,31,0xffffffff;
+shfl.sync.bfly.b32 %r5,%r5,4,31,0xffffffff;
+mov.b64 %fd2,{%r4,%r5};
+add.rn.f64 %fd1,%fd1,%fd2;
+mov.b64 {%r4,%r5},%fd1;
+shfl.sync.bfly.b32 %r4,%r4,2,31,0xffffffff;
+shfl.sync.bfly.b32 %r5,%r5,2,31,0xffffffff;
+mov.b64 %fd2,{%r4,%r5};
+add.rn.f64 %fd1,%fd1,%fd2;
+mov.b64 {%r4,%r5},%fd1;
+shfl.sync.bfly.b32 %r4,%r4,1,31,0xffffffff;
+shfl.sync.bfly.b32 %r5,%r5,1,31,0xffffffff;
+mov.b64 %fd2,{%r4,%r5};
+add.rn.f64 %fd1,%fd1,%fd2;
+cvt.rn.f64.u32 %fd3,%r1;
+div.rn.f64 %fd1,%fd1,%fd3;
+cvt.rn.f32.f64 %f1,%fd1;
+cvt.f64.f32 %fd1,%f1;
+cvt.f64.f32 %fd2,%f2;
+add.rn.f64 %fd1,%fd1,%fd2;
+cvt.rn.f32.f64 %f1,%fd1;
+cvt.f64.f32 %fd1,%f1;
+sqrt.rn.f64 %fd1,%fd1;
+cvt.rn.f32.f64 %f1,%fd1;
+cvt.f64.f32 %fd1,%f1;
+mov.f64 %fd2,0d3ff0000000000000;
+div.rn.f64 %fd1,%fd2,%fd1;
+cvt.rn.f32.f64 %f1,%fd1;
+mov.u32 %r3,%r2;
+WRITE:
+setp.ge.u32 %p,%r3,%r1;
+@%p bra DONE;
+mul.wide.u32 %a4,%r3,4;
+add.u64 %a5,%a1,%a4;
+add.u64 %a6,%a2,%a4;
+ld.global.f32 %f6,[%a5];
+ld.global.f32 %f7,[%a6];
+mul.f32 %f8,%f6,%f1;
+mul.f32 %f8,%f8,%f7;
+add.u64 %a5,%a3,%a4;
+st.global.f32 [%a5],%f8;
+add.u32 %r3,%r3,32;
+bra WRITE;
+DONE:
+ret;
+}
+.visible .entry recipe_silu_mul(.param .u64 gate, .param .u64 up, .param .u64 y, .param .u32 n)
+{
+.reg .pred %p;
+.reg .b32 %r<5>;
+.reg .b64 %a<6>;
+.reg .f32 %f<7>;
+ld.param.u64 %a1,[gate];
+ld.param.u64 %a2,[up];
+ld.param.u64 %a3,[y];
+ld.param.u32 %r1,[n];
+mov.u32 %r2,%ctaid.x;
+mov.u32 %r3,%ntid.x;
+mov.u32 %r4,%tid.x;
+mad.lo.u32 %r2,%r2,%r3,%r4;
+setp.ge.u32 %p,%r2,%r1;
+@%p bra DONE;
+mul.wide.u32 %a4,%r2,4;
+add.u64 %a5,%a1,%a4;
+ld.global.f32 %f1,[%a5];
+add.u64 %a5,%a2,%a4;
+ld.global.f32 %f2,[%a5];
+mul.f32 %f3,%f1,0fbfb8aa3b;
+ex2.approx.f32 %f3,%f3;
+add.f32 %f3,%f3,0f3f800000;
+div.rn.f32 %f4,%f1,%f3;
+mul.f32 %f5,%f4,%f2;
+add.u64 %a5,%a3,%a4;
+st.global.f32 [%a5],%f5;
+DONE:
+ret;
+}
+.visible .entry recipe_rope(.param .u64 x, .param .u64 cosine, .param .u64 sine, .param .u64 y, .param .u32 n, .param .u32 head_dim, .param .u32 rope_dim)
+{
+.reg .pred %p<3>;
+.reg .b32 %r<13>;
+.reg .b64 %a<9>;
+.reg .f32 %f<15>;
+ld.param.u64 %a1,[x];
+ld.param.u64 %a2,[y];
+ld.param.u64 %a6,[cosine];
+ld.param.u64 %a7,[sine];
+ld.param.u32 %r1,[n];
+ld.param.u32 %r2,[head_dim];
+ld.param.u32 %r3,[rope_dim];
+mov.u32 %r5,%ctaid.x;
+mov.u32 %r6,%ntid.x;
+mov.u32 %r7,%tid.x;
+mad.lo.u32 %r5,%r5,%r6,%r7;
+setp.ge.u32 %p1,%r5,%r1;
+@%p1 bra DONE;
+rem.u32 %r8,%r5,%r2;
+mul.wide.u32 %a3,%r5,4;
+add.u64 %a4,%a1,%a3;
+ld.global.f32 %f2,[%a4];
+setp.ge.u32 %p1,%r8,%r3;
+@%p1 bra WRITE;
+shr.u32 %r9,%r3,1;
+rem.u32 %r10,%r8,%r9;
+setp.lt.u32 %p2,%r8,%r9;
+sub.u32 %r11,%r5,%r8;
+add.u32 %r11,%r11,%r10;
+add.u32 %r12,%r11,%r9;
+mul.wide.u32 %a4,%r11,4;
+add.u64 %a4,%a1,%a4;
+ld.global.f32 %f3,[%a4];
+mul.wide.u32 %a5,%r12,4;
+add.u64 %a5,%a1,%a5;
+ld.global.f32 %f4,[%a5];
+mul.wide.u32 %a8,%r10,4;
+add.u64 %a4,%a6,%a8;
+ld.global.f32 %f10,[%a4];
+add.u64 %a5,%a7,%a8;
+ld.global.f32 %f9,[%a5];
+mul.rn.f32 %f12,%f4,%f9;
+mov.f32 %f12,%f12;
+fma.rn.f32 %f11,%f3,%f10,%f12;
+mul.rn.f32 %f14,%f4,%f10;
+fma.rn.f32 %f13,%f3,%f9,%f14;
+selp.f32 %f2,%f11,%f13,%p2;
+WRITE:
+add.u64 %a4,%a2,%a3;
+st.global.f32 [%a4],%f2;
+DONE:
+ret;
+}
