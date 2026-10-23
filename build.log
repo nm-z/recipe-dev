@@ -1,0 +1,70 @@
+warning: Cargo.toml: unused manifest key: encoding
+warning: Cargo.toml: unused manifest key: precision
+warning: Cargo.toml: unused manifest key: storage
+warning: `recipe` (manifest) generated 3 warnings
+   Compiling recipe v0.1.0 (/home/nate/claude/derive-order-c3)
+warning: unused variable: `die`
+     --> recipe.rs:23134:49
+      |
+23134 | ...   require(plan.budgets.iter().enumerate().all(|(die, budget)| budget.free_bytes == 0 || budget.reserve_bytes >= 4 << 20), "ex...
+      |                                                     ^^^
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+help: you might have meant to pattern match on the similarly named constant `DIE`
+      |
+23134 -         require(plan.budgets.iter().enumerate().all(|(die, budget)| budget.free_bytes == 0 || budget.reserve_bytes >= 4 << 20), "expert split reserves must cover peer packets and routing tables")?;
+23134 +         require(plan.budgets.iter().enumerate().all(|(expert_forward::expert_channel::DIE, budget)| budget.free_bytes == 0 || budget.reserve_bytes >= 4 << 20), "expert split reserves must cover peer packets and routing tables")?;
+      |
+help: if this is intentional, prefix it with an underscore
+      |
+23134 |         require(plan.budgets.iter().enumerate().all(|(_die, budget)| budget.free_bytes == 0 || budget.reserve_bytes >= 4 << 20), "expert split reserves must cover peer packets and routing tables")?;
+      |                                                       +
+
+warning: method `name` is never used
+     --> recipe.rs:15333:5
+      |
+15328 | impl ActivationStep {
+      | ------------------- method in this implementation
+...
+15333 |     fn name(self) -> &'static str {
+      |        ^^^^
+      |
+      = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `blocks` and `tensors` are never read
+     --> recipe.rs:18592:2
+      |
+18588 | pub struct Bound {
+      |            ----- fields in this struct
+...
+18592 |     blocks: usize,
+      |     ^^^^^^
+18593 |     tensors: usize,
+      |     ^^^^^^^
+
+warning: field `sequence` is never read
+     --> recipe.rs:22641:2
+      |
+22626 | struct ExpertExecution {
+      |        --------------- field in this struct
+...
+22641 |     sequence: usize,
+      |     ^^^^^^^^
+
+warning: function `contains_moe` is never used
+     --> recipe.rs:26189:4
+      |
+26189 | fn contains_moe(block: &Block) -> bool {
+      |    ^^^^^^^^^^^^
+
+warning: associated function `upload_weights` is never used
+     --> recipe.rs:30459:5
+      |
+30405 | impl Buffer {
+      | ----------- associated function in this implementation
+...
+30459 |     fn upload_weights(runtime: &'static Gpu, graph: &Graph, precision: Compute, inference: bool) -> Result<Self> {
+      |        ^^^^^^^^^^^^^^
+
+warning: `recipe` (lib) generated 6 warnings (run `cargo fix --lib -p recipe` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 2m 12s
