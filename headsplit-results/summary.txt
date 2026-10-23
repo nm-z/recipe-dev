@@ -1,0 +1,4 @@
+issue=#978 pair=fn4-nv23-1 devices=nv2.nv3 before_split=[12, 12] before_tg_tok_s=29.77 after_split=[12, 12] after_tg_tok_s=38.73 ids_match=yes before_ids_sha256=d04c2aeb4f13 after_ids_sha256=d04c2aeb4f13
+issue=#978 pair=fn4-nv235-1 devices=nv2.nv3.nv5 before_split=[12, 12, 12] before_tg_tok_s=18.23 after_split=[12, 12, 12] after_tg_tok_s=27.47 ids_match=yes before_ids_sha256=d04c2aeb4f13 after_ids_sha256=d04c2aeb4f13
+issue=#978 pair=fn4-nv23-reverse-1 devices=nv2.nv3 before_split=[12, 12] before_tg_tok_s=21.40 after_split=[12, 12] after_tg_tok_s=18.57 ids_match=yes before_ids_sha256=d04c2aeb4f13 after_ids_sha256=d04c2aeb4f13
+issue=#978 pair=qwen2-nv23-1 devices=nv2.nv3 before_split=[58, 58] before_tg_tok_s=39.24 after_split=[58, 58] after_tg_tok_s=34.23 ids_match=yes before_ids_sha256=13b76ec16d6d after_ids_sha256=13b76ec16d6d

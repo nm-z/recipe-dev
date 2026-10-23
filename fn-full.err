@@ -1,0 +1,4 @@
+
+thread 'main' (2135328) panicked at recipe.rs:16936:53:
+blk.4.ssm_a holds 48 values; block 4 delta takes 48 negative decays
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

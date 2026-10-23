@@ -1,0 +1,6 @@
+[1m[33mwarning[0m: Cargo.toml: unused manifest key: architecture
+[1m[33mwarning[0m: Cargo.toml: unused manifest key: encoding
+[1m[33mwarning[0m: Cargo.toml: unused manifest key: precision
+[1m[33mwarning[0m: `recipe` (manifest) generated 3 warnings
+[1m[92m   Compiling[0m recipe v0.1.0 (/home/nate/codex/flashnext/fence/after)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 1m 40s

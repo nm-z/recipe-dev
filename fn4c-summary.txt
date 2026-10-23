@@ -1,0 +1,5 @@
+d1 dev=nv1 exit=0 split=[12] pp_tok_s=145.61 tg_tok_s=44.00  ids=6ca5a5dc71
+d2 dev=nv1.nv2 exit=0 split=[12, 12] pp_tok_s=102.30 tg_tok_s=36.49  ids=6ca5a5dc71
+d4 dev=nv1.nv2.nv3.nv5 exit=0 split=[12, 12, 12, 12] pp_tok_s=60.76 tg_tok_s=25.87  ids=6ca5a5dc71
+d4tr dev=nv1.nv2.nv3.nv5 exit=0 split=[12, 12, 12, 12] pp_tok_s=19.70 tg_tok_s=25.89  ids=6ca5a5dc71
+done

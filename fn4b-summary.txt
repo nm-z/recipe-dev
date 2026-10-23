@@ -1,0 +1,7 @@
+b1 blocks=1 dev=nv2 exit=0 split=[5] pp_tok_s=480.06 tg_tok_s=82.80  ids=54d8ff5071
+b2 blocks=2 dev=nv2 exit=0 split=[8] pp_tok_s=172.07 tg_tok_s=53.75  ids=e8a83489b5
+b3 blocks=3 dev=nv2 exit=0 split=[10] pp_tok_s=158.73 tg_tok_s=47.83  ids=d3d3bad439
+b4again blocks=4 dev=nv2 exit=0 split=[12] pp_tok_s=143.51 tg_tok_s=42.35  ids=6ca5a5dc71
+tr1 blocks=4 dev=nv2 exit=0 split=[12] pp_tok_s=23.55 tg_tok_s=37.54  ids=6ca5a5dc71
+tr4 blocks=4 dev=nv2.nv3.nv4.nv5 exit=101 panicked at recipe.rs:16993:113:  ids=d41d8cd98f
+done

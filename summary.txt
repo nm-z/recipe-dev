@@ -1,0 +1,7 @@
+before run1 exit=0 split=[58, 58] tg_tok_s=35.78  ids=5849282f1e
+after run1 exit=0 split=[58, 58] tg_tok_s=36.76  ids=5849282f1e
+before run2 exit=0 split=[58, 58] tg_tok_s=35.59  ids=5849282f1e
+after run2 exit=0 split=[58, 58] tg_tok_s=37.84  ids=5849282f1e
+before run3 exit=0 split=[58, 58] tg_tok_s=37.84  ids=5849282f1e
+after run3 exit=0 split=[58, 58] tg_tok_s=38.29  ids=5849282f1e
+done

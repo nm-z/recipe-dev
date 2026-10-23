@@ -1,0 +1,20 @@
+--- after/recipe.rs	2026-09-30 21:39:28.845277266 -0700
++++ after-pb/recipe.rs	2026-09-30 21:52:47.248357451 -0700
+@@ -17059,7 +17059,7 @@
+ 		let choices = ManifestArchitecture::read(architecture)?;
+ 		let mut builder = Self { file, architecture, choices: Some(choices), plan: Binding::default(), consumed: std::collections::BTreeSet::new(), aliases: Vec::new() };
+ 		let dimensions = builder.dimensions()?;
+-		let blocks = builder.integer("block_count")?;
++		let blocks = std::env::var("PROBE_BLOCKS").ok().map_or(builder.integer("block_count")?, |text| text.parse().unwrap());
+ 		let embedding = builder.tensor("token_embd.weight", "the embedding")?;
+ 		require(
+ 			embedding.shape.len() == 2 && embedding.shape[0] as usize == dimensions.width,
+@@ -17168,7 +17168,7 @@
+ 			layers => return Err(RecipeError::new(format!("the file names {layers} draft head layers; a draft head of one layer chains itself"))),
+ 		};
+ 		let unread = file.tensors().iter().filter(|tensor| !builder.consumed.contains(&tensor.name)).map(|tensor| tensor.name.as_str()).collect::<Vec<_>>();
+-		require(unread.is_empty(), format!("{} tensors are read by no node: {}", unread.len(), unread.join(", ")))?;
++		require(unread.is_empty() || std::env::var_os("PROBE_BLOCKS").is_some(), format!("{} tensors are read by no node: {}", unread.len(), unread.join(", ")))?;
+ 		let tensors = builder.consumed.len();
+ 		Ok(Bound { file: file.clone(), model, plan: builder.plan, blocks, tensors, vocabulary, draft })
+ 	}
