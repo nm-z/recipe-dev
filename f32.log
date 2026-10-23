@@ -1,0 +1,37 @@
+as --64 -o build/ptx.o src/ptx.s
+as --64 -o build/ptx_q4.o src/ptx_q4.s
+as --64 -o build/cuda.o src/cuda.s
+as --64 -o build/cuda_runtime.o src/cuda_runtime.s
+rustc --edition 2024 -O tests/check_contract_order.rs -C link-arg=build/ptx.o -C link-arg=build/ptx_q4.o -C link-arg=build/cuda.o -C link-arg=build/cuda_runtime.o -C relocation-model=static -o build/check-f32-order
+./build/check-f32-order
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+bit_mismatches=0 max_relative_error=0.000000000e0
+format=f32 old_reduction=false rows=7 cols=256 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=0 cols=1 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=1 cols=0 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=1 cols=1 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=3 cols=31 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=7 cols=33 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=9 cols=1023 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=9 cols=1024 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=9 cols=1025 mismatches=0 guard_mismatches=0
+bit_mismatches=0 max_relative_error=0.000000000e0
+boundary_rows=9 cols=2049 mismatches=0 guard_mismatches=0
+./build/check-f32-order --old-reduction; test $? -eq 1
+visible_ordinal=0 device_name=Tesla M60 uuid=906e6ede6cded0dd5110d1bb8bf2458d driver_api=11040
+row=0 expected_bits=3f970348 actual_bits=3f97034b
+row=1 expected_bits=3f34a056 actual_bits=3f34a05c
+row=3 expected_bits=3e58d6b4 actual_bits=3e58d6d5
+row=4 expected_bits=3fd70a0d actual_bits=3fd70a0b
+row=5 expected_bits=3f6009ac actual_bits=3f6009b2
+row=6 expected_bits=3f06610a actual_bits=3f06610e
+bit_mismatches=6 max_relative_error=2.322187303e-6
+format=f32 old_reduction=true rows=7 cols=256 mismatches=6 guard_mismatches=0
