@@ -1,0 +1,22 @@
+{
+  "issues": [
+    40,
+    49,
+    50,
+    59
+  ],
+  "source_root": "archy:/home/nate/codex/asm-port/recipe-predict/differential/frozen-7dcd7b49993a-3bc055f1bb7f",
+  "source_manifest_sha256": "28bc9c4062e7255b1754b82d338dfafa45e23ca598878fc4e04244bd6c1181e8",
+  "fixture_manifest_sha256": "a35aa1fa4e81356af317f3331805c250da3eccf6d9b4a7308a7f5da0a29d88a6",
+  "reference_runtime_sha256": "9fb956e55eaeb5a18e32cdb8edb7fa69374b9162258fa01ff71f21d30f6926ae",
+  "reference_library_sha256": "d092a3f9986339870688ab110648f841e7bb84b5cf11c73732d4f05524ede7ce",
+  "cases": 17,
+  "criterion": "bitwise_F32",
+  "operations": [
+    "rmsnorm",
+    "attention",
+    "rope",
+    "add"
+  ],
+  "silu_included": false
+}

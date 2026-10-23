@@ -1,0 +1,42 @@
++ as --64 -o examples/training/run/train.o src/train.s
++ as --64 -o examples/training/run/main.o tools/train_main.s
++ as --64 -o examples/training/run/check.o tools/check_train.s
++ ld -o examples/training/run/train /usr/lib/crt1.o /usr/lib/crti.o examples/training/run/main.o examples/training/run/train.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
++ ld -o examples/training/run/check /usr/lib/crt1.o /usr/lib/crti.o examples/training/run/check.o examples/training/run/train.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc -lm /usr/lib/crtn.o
++ set +x
+gradient_check max_absolute_error=5.9023091969478969e-11 parameters=42 PASS
+initial_loss=0.48824709791552523 final_loss=0.00062876433254936573 epochs=80 rows=8 parameters=42
+initial_loss=0.48824709791552523 final_loss=0.00062876433254936573 epochs=80 rows=8 parameters=42
+examples/training/run/tiny.weights: OK
+gradient_check max_absolute_error=1.1932509841328098e-10 parameters=35 PASS
+gradient_check max_absolute_error=2.2287420520239465e-10 parameters=626 PASS
+rejected s/linear 8/linear 0/ status=1
+rejected s/linear 8/linear 17/ status=1
+rejected s/linear 2/linear 3/ status=1
+rejected s/tanh/relu/ status=1
+rejected s/epochs 80/epochs 0/ status=1
+rejected s/epochs 80/epochs 10001/ status=1
+rejected s/lr 0.02/lr nan/ status=1
+rejected s/lr 0.02/lr inf/ status=1
+rejected s/lr 0.02/lr -0.02/ status=1
+rejected s/seed 7/seed 0/ status=1
+rejected s/seed 7/seed 999999999999999999999999/ status=1
+rejected s/mse/mae/ status=1
+rejected s/recipe_train 1/recipe_train 2/ status=1
+rejected /end/d status=1
+rejected trailing_tokens status=1
+rejected too_many_nodes status=1
+rejected csv_nan status=1
+rejected csv_inf status=1
+rejected csv_1e309 status=1
+rejected csv_1,2 status=1
+rejected csv_junk status=1
+rejected empty_csv status=1
+rejected too_many_rows status=1
+rejected trailing_csv_junk status=1
+rejected missing_csv status=1
+rejected unwritable_output status=1
+initial_loss=0.48824709791552523 final_loss=0.00062876433254936573 epochs=80 rows=8 parameters=42
+examples/training/run/tiny.weights: OK
+PASS native training, finite differences, deterministic artifact, parser/data bounds, and file errors
+test_exit_status=0

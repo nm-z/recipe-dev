@@ -1,0 +1,33 @@
+// state holds arrival count, generation, and abort status as three u32 values.
+// The host limits the grid to blocks that can reside concurrently.
+.func (.param .u32 result) persistent_local_barrier(.param .u64 state,.param .u32 blocks) {
+.reg .pred %p<4>; .reg .u32 %r<8>; .reg .u64 %a<8>;
+.shared .align 4 .u32 block_abort;
+ld.param.u64 %a0,[state]; ld.param.u32 %r0,[blocks]; mov.u32 %r1,%tid.x;
+membar.gl; bar.sync 0;
+setp.ne.u32 %p0,%r1,0; @%p0 bra BLOCK_DONE;
+ld.volatile.global.u32 %r7,[%a0+8]; setp.ne.u32 %p0,%r7,0; @%p0 bra BLOCK_DONE;
+ld.volatile.global.u32 %r2,[%a0+4]; add.u32 %r2,%r2,1;
+atom.global.add.u32 %r3,[%a0],1; membar.gl;
+sub.u32 %r4,%r0,1; setp.eq.u32 %p0,%r3,%r4; @%p0 bra LAST;
+mov.u64 %a1,%globaltimer;
+WAIT:
+ld.volatile.global.u32 %r5,[%a0+4]; setp.ge.u32 %p1,%r5,%r2; @%p1 bra BLOCK_DONE;
+ld.volatile.global.u32 %r7,[%a0+8]; setp.ne.u32 %p1,%r7,0; @%p1 bra BLOCK_DONE;
+mov.u64 %a2,%globaltimer; sub.u64 %a2,%a2,%a1;
+setp.gt.u64 %p2,%a2,10000000000; @%p2 bra ABORT;
+bra WAIT;
+LAST:
+st.volatile.global.u32 [%a0],0; membar.gl;
+st.volatile.global.u32 [%a0+4],%r2; bra BLOCK_DONE;
+ABORT:
+st.volatile.global.u32 [%a0+8],1; membar.gl;
+st.volatile.global.u32 [%a0+4],%r2;
+BLOCK_DONE:
+bar.sync 0;
+setp.ne.u32 %p0,%r1,0; @%p0 bra BLOCK_STATUS;
+ld.volatile.global.u32 %r7,[%a0+8]; st.shared.u32 [block_abort],%r7;
+BLOCK_STATUS:
+bar.sync 0; ld.shared.u32 %r7,[block_abort];
+st.param.u32 [result],%r7; ret;
+}

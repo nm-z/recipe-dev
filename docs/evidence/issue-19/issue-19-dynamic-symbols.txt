@@ -1,0 +1,17 @@
+                 U calloc@GLIBC_2.2.5
+                 U close@GLIBC_2.2.5
+                 U dlclose@GLIBC_2.34
+                 U dlopen@GLIBC_2.34
+                 U dlsym@GLIBC_2.34
+                 U expf@GLIBC_2.27
+                 U free@GLIBC_2.2.5
+                 U malloc@GLIBC_2.2.5
+                 U memchr@GLIBC_2.2.5
+                 U memcmp@GLIBC_2.2.5
+                 U memcpy@GLIBC_2.14
+                 U printf@GLIBC_2.2.5
+                 U realpath@GLIBC_2.3
+                 U snprintf@GLIBC_2.2.5
+                 U strcmp@GLIBC_2.2.5
+                 U strdup@GLIBC_2.2.5
+                 U strlen@GLIBC_2.2.5

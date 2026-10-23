@@ -1,0 +1,13 @@
+{
+  "rules": "/home/nate/ceo-orders/anti-slop-rules.md",
+  "rulesSha256": "ad28a6444c72d9da8c3fcc3fc99004fc2538d071fcd09dfac7ee82e3259d9d52",
+  "rulesSourceChanged": false,
+  "results": [
+    {
+      "file": "/home/nate/codex/recipe-barrier/results/before.md",
+      "sha256": "f9d4c04feee6cd21752b4dcf814d3705f35701b5dda27058fb0f9fbeaad15425",
+      "failures": [],
+      "status": "PASS"
+    }
+  ]
+}

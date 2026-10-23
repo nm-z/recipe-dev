@@ -1,0 +1,137 @@
+diff --git a/build.rs b/build.rs
+index 033495c6..78f850a9 100644
+--- a/build.rs
++++ b/build.rs
+@@ -297,6 +297,119 @@ br i1 %ready, label %acquired, label %wait acquired:
+ fence syncscope("device") acquire br label %waited waited:
+ call void @llvm.amdgcn.s.barrier()
+ ret void }"#;
++const NVIDIA_GRID_BARRIER_PROBE: &str = r#"@recipe_barrier_probe_stats = addrspace(1) externally_initialized global [4 x i64] zeroinitializer, align 8
++@recipe_barrier_probe_positions = addrspace(1) externally_initialized global [64 x i32] zeroinitializer, align 4
++@recipe_barrier_probe_arrivals = addrspace(1) externally_initialized global [524288 x i64] zeroinitializer, align 8
++define internal void @recipe_barrier_probe_reset() #1 { entry:
++%p.lid = call i32 @llvm.amdgcn.workitem.id.x()
++%p.gid = call i32 @llvm.amdgcn.workgroup.id.x()
++%p.lead = icmp eq i32 %p.lid, 0
++%p.in = icmp ult i32 %p.gid, 64
++%p.do = and i1 %p.lead, %p.in
++br i1 %p.do, label %clear, label %done
++clear:
++%p.ptr = getelementptr [64 x i32], ptr addrspace(1) @recipe_barrier_probe_positions, i32 0, i32 %p.gid
++store volatile i32 0, ptr addrspace(1) %p.ptr, align 4
++%p.zero = icmp eq i32 %p.gid, 0
++br i1 %p.zero, label %stats, label %done
++stats:
++store volatile [4 x i64] zeroinitializer, ptr addrspace(1) @recipe_barrier_probe_stats, align 8
++br label %done
++done:
++ret void
++}
++define internal i32 @recipe_barrier_probe_arrive(i32 %group, i64 %stamp) #1 { entry:
++%p.in = icmp ult i32 %group, 64
++br i1 %p.in, label %index, label %outside
++index:
++%p.ptr = getelementptr [64 x i32], ptr addrspace(1) @recipe_barrier_probe_positions, i32 0, i32 %group
++%p.index = load volatile i32, ptr addrspace(1) %p.ptr, align 4
++%p.next = add i32 %p.index, 1
++store volatile i32 %p.next, ptr addrspace(1) %p.ptr, align 4
++%p.room = icmp ult i32 %p.index, 8192
++br i1 %p.room, label %store, label %done
++store:
++%p.base = mul i32 %p.index, 64
++%p.slot = add i32 %p.base, %group
++%p.at = getelementptr [524288 x i64], ptr addrspace(1) @recipe_barrier_probe_arrivals, i32 0, i32 %p.slot
++store volatile i64 %stamp, ptr addrspace(1) %p.at, align 8
++br label %done
++done:
++ret i32 %p.index
++outside:
++ret i32 -1
++}
++define internal void @recipe_barrier_probe_reduce(i32 %groups, i32 %index) #1 { entry:
++%p.start = call i64 @recipe.clock()
++%p.groups.ok = icmp ule i32 %groups, 64
++%p.index.ok = icmp ult i32 %index, 8192
++%p.ok = and i1 %p.groups.ok, %p.index.ok
++%p.count = load volatile i64, ptr addrspace(1) @recipe_barrier_probe_stats, align 8
++%p.next = add i64 %p.count, 1
++store volatile i64 %p.next, ptr addrspace(1) @recipe_barrier_probe_stats, align 8
++br i1 %p.ok, label %setup, label %outside
++setup:
++%p.base = mul i32 %index, 64
++br label %loop
++loop:
++%p.group = phi i32 [ 0, %setup ], [ %p.group.next, %read ]
++%p.min = phi i64 [ -1, %setup ], [ %p.min.next, %read ]
++%p.max = phi i64 [ 0, %setup ], [ %p.max.next, %read ]
++%p.more = icmp ult i32 %p.group, %groups
++br i1 %p.more, label %read, label %finish
++read:
++%p.slot = add i32 %p.base, %p.group
++%p.at = getelementptr [524288 x i64], ptr addrspace(1) @recipe_barrier_probe_arrivals, i32 0, i32 %p.slot
++%p.value = load volatile i64, ptr addrspace(1) %p.at, align 8
++%p.low = icmp ult i64 %p.value, %p.min
++%p.high = icmp ugt i64 %p.value, %p.max
++%p.min.next = select i1 %p.low, i64 %p.value, i64 %p.min
++%p.max.next = select i1 %p.high, i64 %p.value, i64 %p.max
++%p.group.next = add i32 %p.group, 1
++br label %loop
++finish:
++%p.wait = sub i64 %p.max, %p.min
++%p.wait.at = getelementptr [4 x i64], ptr addrspace(1) @recipe_barrier_probe_stats, i32 0, i32 1
++%p.wait.old = load volatile i64, ptr addrspace(1) %p.wait.at, align 8
++%p.wait.new = add i64 %p.wait.old, %p.wait
++store volatile i64 %p.wait.new, ptr addrspace(1) %p.wait.at, align 8
++%p.end = call i64 @recipe.clock()
++%p.elapsed = sub i64 %p.end, %p.start
++%p.cost.at = getelementptr [4 x i64], ptr addrspace(1) @recipe_barrier_probe_stats, i32 0, i32 2
++%p.cost.old = load volatile i64, ptr addrspace(1) %p.cost.at, align 8
++%p.cost.new = add i64 %p.cost.old, %p.elapsed
++store volatile i64 %p.cost.new, ptr addrspace(1) %p.cost.at, align 8
++ret void
++outside:
++%p.error.at = getelementptr [4 x i64], ptr addrspace(1) @recipe_barrier_probe_stats, i32 0, i32 3
++store volatile i64 1, ptr addrspace(1) %p.error.at, align 8
++ret void
++}
++@grid.count = internal addrspace(1) global i32 0, align 4
++@grid.phase = internal addrspace(1) global i32 0, align 4
++declare void @llvm.nvvm.bar.warp.sync(i32)
++define internal void @grid_barrier(i32 %threads) #1 { entry:
++%phase = load atomic i32, ptr addrspace(1) @grid.phase monotonic, align 4
++call void @llvm.amdgcn.s.barrier() %tid = call i32 @llvm.amdgcn.workitem.id.x()
++%leader = icmp eq i32 %tid, 0 br i1 %leader, label %arrive, label %check arrive:
++%width = call i32 @recipe.workgroup.size.x() %groups = udiv i32 %threads, %width
++%probe.stamp = call i64 @recipe.clock()
++%probe.group = call i32 @llvm.amdgcn.workgroup.id.x()
++%probe.index = call i32 @recipe_barrier_probe_arrive(i32 %probe.group, i64 %probe.stamp)
++fence syncscope("device") release
++%prior = atomicrmw add ptr addrspace(1) @grid.count, i32 1 monotonic %limit = sub i32 %groups, 1
++%last = icmp eq i32 %prior, %limit br i1 %last, label %release, label %wait release:
++fence syncscope("device") acquire
++call void @recipe_barrier_probe_reduce(i32 %groups, i32 %probe.index)
++store atomic i32 0, ptr addrspace(1) @grid.count monotonic, align 4 %next = xor i32 %phase, 1
++fence syncscope("device") release
++store atomic i32 %next, ptr addrspace(1) @grid.phase monotonic, align 4 br label %wait check:
++br label %waited wait:
++%seen = load atomic i32, ptr addrspace(1) @grid.phase monotonic, align 4 %ready = icmp ne i32 %seen, %phase
++br i1 %ready, label %acquired, label %wait acquired:
++fence syncscope("device") acquire br label %waited waited:
++call void @llvm.amdgcn.s.barrier()
++ret void }"#;
+ // A workgroup barrier on AMD is s_barrier between two workgroup-scope
+ // fences: s_barrier alone neither waits for in-flight LDS stores nor keeps
+ // the compiler from moving LDS accesses across it, and two waves sharing the
+@@ -1934,7 +2047,11 @@ fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
+ }
+ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
+ 	let ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
+-	let ir = parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", NVIDIA_GRID_BARRIER)
++	println!("cargo:rustc-check-cfg=cfg(recipe_barrier_probe)");
++	println!("cargo:rerun-if-env-changed=RECIPE_BARRIER_PROBE");
++	let probe = env::var("RECIPE_BARRIER_PROBE").is_ok_and(|value| value == "1");
++	if probe { println!("cargo:rustc-cfg=recipe_barrier_probe"); }
++	let ir = parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", if probe { NVIDIA_GRID_BARRIER_PROBE } else { NVIDIA_GRID_BARRIER })
+ 		.replace("amdgcn-amd-amdhsa", "nvptx64-nvidia-cuda")
+ 		.replace("llvm.amdgcn.workitem.id.x", "llvm.nvvm.read.ptx.sreg.tid.x")
+ 		.replace("llvm.amdgcn.workgroup.id.x", "llvm.nvvm.read.ptx.sreg.ctaid.x")

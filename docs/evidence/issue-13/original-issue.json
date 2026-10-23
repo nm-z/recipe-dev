@@ -1,0 +1,8 @@
+{
+  "body": "## `Problem`\n\n| `component` | `result` |\n| --- | --- |\n| `M01_ABI_handoff` | `GGUF_worker_delivery_not_confirmed` |\n\n## `Fix`\n\n| `scope` | `acceptance` |\n| --- | --- |\n| `DSH_delivery` | `retry_and_save_receipt` |\n\n## `Repro`\n\n| `field` | `value` |\n| --- | --- |\n| `command` | `dsh` `hook` `--deliver` |\n| `recipient` | `01a0f5b0-2139-74f2-b8ba-f59e8d30a2c7` |\n| `role` | `recipe-predict` |\n| `payload` | `M01_export_ABI` |\n| `error` | `Timed_out_waiting_for_asmux_pane_inventory` |\n| `current_pane_identity` | `not_read` |\n| `export_table` | `/home/nate/codex/asm-port/recipe-exch/exports.md` |\n",
+  "labels": [],
+  "number": 13,
+  "title": "M01 ABI handoff to GGUF worker times out in DSH pane inventory",
+  "updatedAt": "2026-10-01T07:17:06Z",
+  "url": "https://github.com/nm-z/recipe-asm/issues/13"
+}
