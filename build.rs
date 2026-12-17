@@ -1863,13 +1863,57 @@ fn backward_accumulate_variants(ir: &str) -> BuildResult<String> {
 	let a_state = swap(a_state, "%a.wide = call <RECIPE_REGISTER_M x RECIPE_STATE> @contraction_widen_m(<RECIPE_REGISTER_M x RECIPE_STATE> %a.fragment)\n", "%a.wide = select i1 true, <RECIPE_REGISTER_M x RECIPE_STATE> %a.fragment, <RECIPE_REGISTER_M x RECIPE_STATE> %a.fragment\n")?;
 	Ok(format!("{}{b_state}{a_state}{}", &ir[..end], &ir[end..]))
 }
-fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
+/// Template variants share most of their lines. Store each line once, merging
+/// consecutive ranges so reconstructing a template copies whole runs at a time.
+#[derive(Default)]
+struct Templates {
+	lines: std::collections::HashMap<String, (u32, u32)>,
+	text: String,
+	spans: Vec<u8>,
+	index: String,
+}
+impl Templates {
+	fn add(&mut self, out: &Path, backend: &str, key: &str, name: String, ir: String) -> BuildResult<()> {
+		// Keep individual files for the build-time IR checks.
+		fs::write(out.join(&name), &ir)?;
+		let first = self.spans.len();
+		let mut previous = None;
+		for line in ir.split_inclusive('\n') {
+			let (begin, end) = if let Some(&range) = self.lines.get(line) {
+				range
+			} else {
+				let begin = u32::try_from(self.text.len())?;
+				self.text.push_str(line);
+				let range = (begin, u32::try_from(self.text.len())?);
+				self.lines.insert(line.to_owned(), range);
+				range
+			};
+			if previous == Some(begin) {
+				self.spans.truncate(self.spans.len() - 4);
+			} else {
+				self.spans.extend(begin.to_le_bytes());
+			}
+			self.spans.extend(end.to_le_bytes());
+			previous = Some(end);
+		}
+		let key = if key.is_empty() { "default" } else { key };
+		let last = self.spans.len();
+		self.index.push_str(&format!("({backend:?}, {key:?}, {name:?}, {first}..{last}),\n"));
+		Ok(())
+	}
+	fn write(self, out: &Path) -> BuildResult<()> {
+		fs::write(out.join("template-lines"), self.text)?;
+		fs::write(out.join("template-spans"), self.spans)?;
+		fs::write(out.join("template-index.rs"), format!("&[\n{}]\n", self.index))?;
+		Ok(())
+	}
+}
+fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
 	let source = backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?;
 	let ir = parallel_ir(wmma_source(&source), AMD_WIDTH, AMD_GRID_BARRIER)
 		.replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers())
 		.replace("call void @llvm.amdgcn.s.barrier()", "call void @recipe.workgroup.barrier()")
 		.replace("; RECIPE_WAVE_HELPERS", &format!("{AMD_WORKGROUP_BARRIER}\n; RECIPE_WAVE_HELPERS"));
-	let mut values = Vec::new();
 	for (suffix, contents) in precision_sources(ir, schedule)? {
 		let base = suffix.split("-kv").next().unwrap_or_default();
 		let state = template_state(base);
@@ -1878,20 +1922,15 @@ fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 		let ints = int_partial_helpers(state);
 		let helpers = format!("{}\n{}{}{}{}{}{}", helpers, dot, amd_q4_slice_helper(state, int_state(state)), amd_q6_slice_helper(state, int_state(state)), amd_block32_slice_helper(state, int_state(state)), ints, rope_math_helpers(state, false));
 		let contents = with_glibc_declares(contents.replace("; RECIPE_WAVE_HELPERS", &helpers));
-		let path = out.join(format!("recipe-amd{suffix}.ll"));
-		fs::write(&path, compose_contraction(contents.clone(), false))?;
-		values.push(format!("{}={}", if suffix.is_empty() { "default" } else { suffix.as_str() }, path.display()));
+		templates.add(out, "amd", &suffix, format!("recipe-amd{suffix}.ll"), compose_contraction(contents.clone(), false))?;
 		if ["-f16", "-bf16", "-int8", "-int4"].contains(&suffix.as_str()) {
 			for architecture in ["gfx11", "gfx12"] {
 				let template = format!("{architecture}{suffix}");
 				let method = if template == "gfx12-int4" { "gfx12-int8" } else { &template };
-				let path = out.join(format!("recipe-amd-{template}.ll"));
-				fs::write(&path, compose_wmma(compose_contraction(contents.clone(), true), &source, method)?)?;
-				values.push(format!("{template}={}", path.display()));
+				templates.add(out, "amd", &template, format!("recipe-amd-{template}.ll"), compose_wmma(compose_contraction(contents.clone(), true), &source, method)?)?;
 			}
 		}
 	}
-	println!("cargo:rustc-env=RECIPE_AMD_IR={}", values.join("\x3b"));
 	for (key, environment) in [
 		("hsa-compiler", "RECIPE_HSA_COMPILER"),
 		("hsa-runtime", "RECIPE_HSA_RUNTIME"),
@@ -1906,7 +1945,7 @@ fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 	}
 	Ok(())
 }
-fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
+fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
 	let ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
 	let ir = parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", NVIDIA_GRID_BARRIER)
 		.replace("amdgcn-amd-amdhsa", "nvptx64-nvidia-cuda")
@@ -1917,15 +1956,11 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -
 		.replace("attributes #0 = { nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { nounwind }")
 		.replace(", addrspace(5)", "")
 		.replace(" addrspace(5)", "");
-	let mut values = Vec::new();
 	for (suffix, contents) in precision_sources(ir, schedule)? {
 		let base = suffix.split("-kv").next().unwrap_or_default();
 		let contents = with_glibc_declares(contents.replace("; RECIPE_WAVE_HELPERS", &nvidia_wave_helpers(template_state(base))));
-		let path = out.join(format!("recipe-nvidia{suffix}.ll"));
-		fs::write(&path, compose_contraction(contents, false))?;
-		values.push(format!("{}={}", if suffix.is_empty() { "default" } else { suffix.as_str() }, path.display()));
+		templates.add(out, "nv", &suffix, format!("recipe-nvidia{suffix}.ll"), compose_contraction(contents, false))?;
 	}
-	println!("cargo:rustc-env=RECIPE_NV_IR={}", values.join("\x3b"));
 	println!("cargo:rustc-env=RECIPE_NV_COMPILER={}", platform(manifest, "nvidia-compiler", os)?);
 	println!("cargo:rustc-env=RECIPE_NV_CODEGEN={}", platform(manifest, "nvidia-codegen", os)?);
 	println!("cargo:rustc-env=RECIPE_NV_RUNTIME={}", platform(manifest, "nvidia-runtime", os)?);
@@ -1935,7 +1970,7 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -
 	println!("cargo:rustc-env=RECIPE_NV_PTX_VERSION=+{}", text(manifest, "nvidia-ptx")?);
 	Ok(())
 }
-fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
+fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
 	let target = env::var("TARGET")?;
 	let mut ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("amdgcn-amd-amdhsa", &target).replace("; RECIPE_WAVE_HELPERS", IDENTITY_WAVE_HELPERS).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
 	for (pattern, replacement) in CPU_REPLACEMENTS {
@@ -1949,7 +1984,6 @@ fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 			return Err(io::Error::other(format!("{key} {tool:?} is not an absolute existing path")).into());
 		}
 	}
-	let mut values = Vec::new();
 	for (suffix, contents) in precision_sources(ir, schedule)? {
 		let base = suffix.split("-kv").next().unwrap_or_default();
 		let contents = (with_glibc_declares(contents + "\n" + &cpu_int8_helpers(template_state(base))))
@@ -1958,11 +1992,8 @@ fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 			.replace(", addrspace(5)", "")
 			.replace(" addrspace(5)", "")
 			.replace("RECIPE_CONTRACTION_CPU_SHARED_VALUES", number(manifest, "contraction-cpu-shared-values")?);
-		let path = out.join(format!("recipe-cpu{suffix}.ll"));
-		fs::write(&path, compose_contraction(contents, false))?;
-		values.push(format!("{}={}", if suffix.is_empty() { "default" } else { suffix.as_str() }, path.display()));
+		templates.add(out, "cpu", &suffix, format!("recipe-cpu{suffix}.ll"), compose_contraction(contents, false))?;
 	}
-	println!("cargo:rustc-env=RECIPE_CPU_IR={}", values.join("\x3b"));
 	println!("cargo:rustc-env=RECIPE_CPU_COMPILER={clang}");
 	println!("cargo:rustc-env=RECIPE_CPU_TARGET={target}");
 	for (key, environment) in [
@@ -2102,7 +2133,8 @@ fn main() -> BuildResult<()> {
 	let os = env::var("CARGO_CFG_TARGET_OS")?;
 	println!("cargo:rustc-env=RECIPE_NATIVE_CONFIGURATION={:016x}", native_configuration(&manifest, &os));
 	let installed = |key: &str| -> BuildResult<bool> { Ok(configured(&manifest, key, &os)?.is_some_and(|path| Path::new(&path).exists())) };
-	compile_cpu(&manifest, &out, &os, schedule)?;
+	let mut templates = Templates::default();
+	compile_cpu(&manifest, &out, &os, schedule, &mut templates)?;
 	// GPU driver stubs and library search paths are host-arch: cross-compiled builds are CPU-only.
 	let native = env::var("TARGET")? == env::var("HOST")?;
 	let amd = native && installed("hsa-compiler")? && installed("hsa-device-library")?;
@@ -2116,12 +2148,13 @@ fn main() -> BuildResult<()> {
 	let nvidia = native && installed("nvidia-compiler")? && toolkit.as_ref().is_some_and(|toolkit| toolkit.device_library.exists());
 	if amd {
 		println!("cargo:rustc-cfg=amd");
-		compile_amd(&manifest, &out, &os, schedule)?;
+		compile_amd(&manifest, &out, &os, schedule, &mut templates)?;
 	}
 	if nvidia {
 		println!("cargo:rustc-cfg=nvidia");
-		compile_nvidia(&manifest, &out, &os, schedule)?;
+		compile_nvidia(&manifest, &out, &os, schedule, &mut templates)?;
 	}
+	templates.write(&out)?;
 	println!("cargo:rerun-if-changed=Cargo.toml");
 	println!("cargo:rerun-if-changed=build.rs");
 	println!("cargo:rerun-if-changed=amd-nv-cpu.ll");

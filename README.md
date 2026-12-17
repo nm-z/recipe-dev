@@ -10,6 +10,11 @@ recipe run train.rs --cfg recipe --device amd0.cpu.archy:nv7.nv8 --ctx 4096 -p "
 
 The AMD backend supports discrete GPUs only and requires gfx8 or newer. AMD APUs and integrated GPUs are unsupported.
 
+Install the matching `recipe` and `librecipe.rlib` together. The library embeds
+the native LLVM templates for the compiled devices. A model can run after the
+build directory is removed. Set `RECIPE_TEMPLATE_ROOT` only to override the
+templates with matching `.ll` files from another directory.
+
 ## Script dependencies
 
 ```rust
