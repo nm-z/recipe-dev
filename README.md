@@ -304,6 +304,15 @@ place(path, &[blocks])
 	.memory()[]
 ```
 
+```rust
+let report = recipe.infer().score().run(&model, &data);
+let score = report.score.as_ref().unwrap();
+score.tokens[] // id, piece, logprob, rank
+score.words[] // text, tokens, logprob
+score.logprob|score.tokens.len()|score.perplexity
+recipe.infer().score_ids(&ids).run(&model, &data)
+```
+
 ## GGUF tensors
 
 An ordered plan supplies every weighted node directly, including transformed planes. `infer`, `decode`, and `place_bound` use the supplied graph and plan.
