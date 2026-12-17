@@ -204,6 +204,11 @@ attn-softmax = "online"
 math = "libm"
 step = 256
 
+# Match the cache-width accumulation of llama.cpp's short CPU attention path.
+[precision.llamacpp-kv]
+extends = "llamacpp"
+attn-softmax = "online-kv"
+
 [precision.stored]
 fp8 = "e4m3"
 tolerance = 0.05

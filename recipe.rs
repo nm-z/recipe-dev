@@ -5115,7 +5115,8 @@ impl NativeModelIr {
 					let node = &self.graph.nodes[index];
 					let extent = self.schedule.attention[index].ok_or_else(|| RecipeError::new("native attention schedule is absent"))?;
 					let heads = integer_argument(node.argument[0], "attention heads")?;
-					let online_order = self.inference && self.graph.profile.online_softmax;
+					let online_order = self.inference && self.graph.profile.online_softmax != AttentionOrder::Full;
+					let round_values = self.graph.profile.online_softmax == AttentionOrder::OnlineKv;
 					require(!online_order || node.output.channels <= 256 * heads.max(1) as usize, "online attention head width exceeds 256")?;
 					let attention = if !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
 					let geometry = self.indexer_geometry(index)?;
@@ -5183,7 +5184,7 @@ impl NativeModelIr {
 					} else {
 						(extent.m.to_string(), extent.n.to_string())
 					};
-					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i32 {buffer_length}, i32 {buffer_origin}") } else { String::new() }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
+					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}") } else { String::new() }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
 					if fast_attention {
 						let prefix = format!("n{index}.attention.step");
 						let kv_heads = integer_argument(node.argument[1], "attention key-value heads")?;
@@ -24406,6 +24407,16 @@ impl PrecisionKind {
 		matches!(self, Self::Sum | Self::Embed | Self::Attn)
 	}
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttentionOrder { Full, Online, OnlineKv }
+// Precision keys are stored in training bundles. Keep the original encodings
+// for both existing orders and give the opt-in order its own distinct key.
+impl fmt::Debug for AttentionOrder {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match self { Self::Full => "false", Self::Online => "true", Self::OnlineKv => "online-kv" })
+	}
+}
+
 /// The precision of every kind of op, one named `[precision.<name>]` table in
 /// Cargo.toml chosen by `recipe run --cfg <name>`; a block's own suffix
 /// overrides its op's entry.
@@ -24446,7 +24457,8 @@ pub(crate) struct Precisions {
 	/// the keys in position order with a running maximum, the query in the
 	/// cache type, the value accumulator in the state type, the exponentials from the CPU's
 	/// libm, and the key dot in four 16-lane fused accumulators folded by halves.
-	online_softmax: bool,
+	/// `online-kv` also rounds the weighted value sum to cache precision after each operation.
+	online_softmax: AttentionOrder,
 	/// Where the transcendental steps of the elementwise programs come from:
 	/// `portable`, recipe's own double-evaluated exp, log, sin, cos and tanh,
 	/// the same bits on every backend; or `libm`, the platform's on the CPU.
@@ -24458,7 +24470,7 @@ pub(crate) struct Precisions {
 impl Default for Precisions {
 	fn default() -> Self {
 		let fp16 = Compute::FP16;
-		Self { fp8: Compute::FP8, train: None, tolerance: 0.01_f64.to_bits(), exact_cpu: false, sum: fp16, embed: fp16, attn: fp16, rope: fp16, kv: fp16, atvn: fp16, norm: fp16, res: fp16, acc: Compute::FP32, kind_acc: [None; 7], step: 32, chain_angle: false, online_softmax: false, libm: false, gelu_table: false }
+		Self { fp8: Compute::FP8, train: None, tolerance: 0.01_f64.to_bits(), exact_cpu: false, sum: fp16, embed: fp16, attn: fp16, rope: fp16, kv: fp16, atvn: fp16, norm: fp16, res: fp16, acc: Compute::FP32, kind_acc: [None; 7], step: 32, chain_angle: false, online_softmax: AttentionOrder::Full, libm: false, gelu_table: false }
 	}
 }
 impl Precisions {
@@ -24541,9 +24553,10 @@ impl Precisions {
 			}
 			if key == "attn-softmax" {
 				precisions.online_softmax = match value.trim().trim_matches('"') {
-					"full" => false,
-					"online" => true,
-					other => return Err(RecipeError::new(format!("[precision.{name}] attn-softmax = {other}: an attention softmax is full or online"))),
+					"full" => AttentionOrder::Full,
+					"online" => AttentionOrder::Online,
+					"online-kv" => AttentionOrder::OnlineKv,
+					other => return Err(RecipeError::new(format!("[precision.{name}] unknown attn-softmax {other}, expected full, online or online-kv"))),
 				};
 				continue;
 			}

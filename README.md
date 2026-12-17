@@ -313,6 +313,12 @@ score.logprob|score.tokens.len()|score.perplexity
 recipe.infer().score_ids(&ids).run(&model, &data)
 ```
 
+For a short rnj-1 text, compare with llama.cpp's CPU attention using FP16 KV. The `llamacpp-kv` profile rounds the running value sum after each rescale and addition. The regular `llamacpp` profile keeps the accumulator wide.
+
+```sh
+RECIPE_INPUT=model.gguf RNJ_PROMPT_FILE=text.txt RECIPE_SCORE=1 recipe run rnj-1.rs --device cpu --cfg llamacpp-kv --ctx 128
+```
+
 ## GGUF tensors
 
 An ordered plan supplies every weighted node directly, including transformed planes. `infer`, `decode`, and `place_bound` use the supplied graph and plan.
@@ -443,7 +449,7 @@ acc|<kind>-acc = "fp32"|"fp64"
 train = "fp16"|"bf16"|"fp32"|"fp64"
 fp8 = "e4m3"|"e5m2"
 rope-angle = "direct"|"chain"
-attn-softmax = "full"|"online"
+attn-softmax = "full"|"online"|"online-kv"
 math = "portable"|"libm"
 gelu-table = "none"|"fp16"
 exact-cpu = true|false
@@ -456,6 +462,7 @@ fp8 = "e4m3"|"e5m2"
 ```
 
 Integer checkpoints train in fp32 when the table omits `train`.
+A precision table can start with `extends = "name"` to inherit an earlier table and override individual settings.
 The `stored` profile uses fp32 keys and values to compare pretrained logits with the first training forward. Its KV cache uses twice the bytes of the default `recipe` profile's fp16 cache.
 
 ```bash

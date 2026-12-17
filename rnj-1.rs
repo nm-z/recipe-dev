@@ -7,7 +7,7 @@ const GGUF: &str = "/home/nate/.lmstudio/models/lmstudio-community/rnj-1-instruc
 const YARN_FAST: f64 = 32.0;
 #[rustfmt::skip]
 fn main() {
-	let data = recipe.data(GGUF);
+	let data = recipe.data(std::env::var("RECIPE_INPUT").as_deref().unwrap_or(GGUF));
 
 	let mut model = recipe.model()
 		.no(bias)
