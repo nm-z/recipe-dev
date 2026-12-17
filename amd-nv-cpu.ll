@@ -49,6 +49,119 @@ ptr addrspace(1) %input, i64 %row.base, i32 %position, i32 %term, i32 %span, i32
 %index = add i64 %row.base, %local %ptr = getelementptr inbounds double, ptr addrspace(1) %input, i64 %index
 %value = load double, ptr addrspace(1) %ptr, align 8 ret double %value }
 
+; One filter at one sequence position. Activation groups start at the
+; window's first term. Packed weight blocks can begin in a different filter,
+; so each integer partial ends at the earlier of the two boundaries.
+define internal void @convolution_int8_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, i64 %index,
+i64 %input.elements, i32 %length, i32 %filters, i32 %positions, i32 %kernel, i32 %terms, i32 %step, i32 %decode, i1 %has.bias, i1 %relu) #1 {
+entry:
+%zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
+%one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
+%levels = call RECIPE_STATE @recipe.state.from.u32(i32 127)
+%positions.wide = zext i32 %positions to i64
+%filters.wide = zext i32 %filters to i64
+%terms.wide = zext i32 %terms to i64
+%plane = udiv i64 %index, %positions.wide
+%position.wide = urem i64 %index, %positions.wide
+%position = trunc i64 %position.wide to i32
+%row = udiv i64 %plane, %filters.wide
+%filter = urem i64 %plane, %filters.wide
+%input.base = mul i64 %row, %input.elements
+%filter.base = mul i64 %filter, %terms.wide
+br label %group
+group:
+%start = phi i32 [ 0, %entry ], [ %end, %group.done ]
+%total = phi RECIPE_STATE [ %zero, %entry ], [ %result, %group.done ]
+%more = icmp ult i32 %start, %terms
+br i1 %more, label %bounds, label %finish
+bounds:
+%remaining = sub i32 %terms, %start
+%partial = icmp ult i32 %remaining, %step
+%size = select i1 %partial, i32 %remaining, i32 %step
+%end = add i32 %start, %size
+br label %peak
+peak:
+%p = phi i32 [ %start, %bounds ], [ %p.next, %peak ]
+%maximum = phi RECIPE_STATE [ %zero, %bounds ], [ %largest, %peak ]
+%x = call double @contraction_input(ptr addrspace(1) %input, i64 %input.base, i32 %position, i32 %p, i32 %kernel, i32 %length, i1 true)
+%x.state = call RECIPE_STATE @recipe.state.from.model(double %x)
+%abs = call RECIPE_STATE @recipe.state.abs(RECIPE_STATE %x.state)
+%larger = call i1 @recipe.state.ogt(RECIPE_STATE %abs, RECIPE_STATE %maximum)
+%largest = select i1 %larger, RECIPE_STATE %abs, RECIPE_STATE %maximum
+%p.next = add i32 %p, 1
+%peak.more = icmp ult i32 %p.next, %end
+br i1 %peak.more, label %peak, label %scale
+scale:
+%nonzero = call i1 @recipe.state.ogt(RECIPE_STATE %largest, RECIPE_STATE %zero)
+%safe = select i1 %nonzero, RECIPE_STATE %largest, RECIPE_STATE %one
+%step.scale = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %largest, RECIPE_STATE %levels)
+br label %block
+block:
+%first = phi i32 [ %start, %scale ], [ %limit, %combine ]
+%sum = phi RECIPE_STATE [ %total, %scale ], [ %result, %combine ]
+%first.wide = zext i32 %first to i64
+%weight = add i64 %filter.base, %first.wide
+%record = udiv i64 %weight, 32
+%lane = urem i64 %weight, 32
+%offset = mul i64 %record, 34
+%address = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%bits = load half, ptr addrspace(1) %address, align 2
+%weight.scale = call RECIPE_STATE @recipe.state.from.f16(half %bits)
+%codes = getelementptr i8, ptr addrspace(1) %address, i64 2
+%base = getelementptr i8, ptr addrspace(1) %codes, i64 %lane
+%used = trunc i64 %lane to i32
+%available = sub i32 32, %used
+%left = sub i32 %end, %first
+%tail = icmp ult i32 %left, %available
+%count = select i1 %tail, i32 %left, i32 %available
+%limit = add i32 %first, %count
+br label %dot
+dot:
+%term = phi i32 [ %first, %block ], [ %next, %dot ]
+%acc = phi i32 [ 0, %block ], [ %dot.next, %dot ]
+%item = call double @contraction_input(ptr addrspace(1) %input, i64 %input.base, i32 %position, i32 %term, i32 %kernel, i32 %length, i1 true)
+%value = call RECIPE_STATE @recipe.state.from.model(double %item)
+%normalized = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %value, RECIPE_STATE %safe)
+%scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %normalized, RECIPE_STATE %levels)
+%rounded = call RECIPE_STATE @recipe.state.roundeven(RECIPE_STATE %scaled)
+%code = call i32 @recipe.state.to.s32(RECIPE_STATE %rounded)
+%relative = sub i32 %term, %first
+%ptr = getelementptr i8, ptr addrspace(1) %base, i32 %relative
+%packed = load i8, ptr addrspace(1) %ptr, align 1
+%signed = sext i8 %packed to i32
+%product = mul i32 %code, %signed
+%dot.next = add i32 %acc, %product
+%next = add i32 %term, 1
+%continues = icmp ult i32 %next, %limit
+br i1 %continues, label %dot, label %combine
+combine:
+%wide = call RECIPE_STATE @recipe.state.from.s32(i32 %dot.next)
+%unit = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %step.scale, RECIPE_STATE %weight.scale)
+%result = call RECIPE_STATE @recipe.state.madd(RECIPE_STATE %sum, RECIPE_STATE %wide, RECIPE_STATE %unit)
+%again = icmp ult i32 %limit, %end
+br i1 %again, label %block, label %group.done
+group.done:
+br label %group
+finish:
+br i1 %has.bias, label %bias, label %activate
+bias:
+%matrix = mul i64 %filters.wide, %terms.wide
+%bias.index = add i64 %matrix, %filter
+%bias.raw = call double @recipe.model.decode(ptr addrspace(1) %weights, i64 %bias.index, i32 %decode)
+%shift = call RECIPE_STATE @recipe.state.from.model(double %bias.raw)
+%shifted = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %total, RECIPE_STATE %shift)
+br label %activate
+activate:
+%raw = phi RECIPE_STATE [ %shifted, %bias ], [ %total, %finish ]
+%positive = call i1 @recipe.state.ogt(RECIPE_STATE %raw, RECIPE_STATE %zero)
+%clipped = select i1 %positive, RECIPE_STATE %raw, RECIPE_STATE %zero
+%activated = select i1 %relu, RECIPE_STATE %clipped, RECIPE_STATE %raw
+%encoded = call double @recipe.encode(RECIPE_STATE %activated)
+%out = getelementptr double, ptr addrspace(1) %output, i64 %index
+store double %encoded, ptr addrspace(1) %out, align 8
+ret void
+}
+
 ; The backward passes read the delta in the arithmetic type: nothing on the adjoint
 ; side is ever rounded to the model type. The relu gate still reads the model output.
 define internal RECIPE_STATE @contraction_delta_state(ptr addrspace(1) %delta, ptr addrspace(1) %output, i64 %index, i1 %relu) #1 {
