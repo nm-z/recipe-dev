@@ -4563,7 +4563,9 @@ impl NativeModelIr {
 			}
 			if blocked && block != Some(plan.node.block_index) {
 				block = Some(plan.node.block_index);
-				ir.push_str(&format!("{BLOCK_MARK}{}\n", plan.node.block_index));
+				// Appended graphs can restart their block numbering. The first
+				// node of each run is unique across the entire composed model.
+				ir.push_str(&format!("{BLOCK_MARK}{index}\n"));
 			}
 			let mut pointers = self.emit_pointers(backend, index, plan, reverse, &mut ir)?;
 			let node = &plan.node;
