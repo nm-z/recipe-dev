@@ -2806,11 +2806,12 @@ impl NativeModelIr {
 			if !inference && NativePrecision::new(node.precision, node.acc)?.state != node.precision {
 				require(node.block_kind != "recur_body" && recurrent_body_regions(graph, node, rows, false, 0)?.is_none(), format!("{} has no accumulator-width backward kernel for a custom recurrent body in {} yet", node.identity(index), node.precision.label()))?;
 			}
-			if inference && matches!(node.int_bits, 16 | 32) {
+			let int_conv = node.op == Primitive::Contraction && node.argument[0] != 0.0 && node.int_bits == 8;
+			if inference && (int_conv || matches!(node.int_bits, 16 | 32)) {
 				let storage = packed_weight(graph, index, true).ok_or_else(|| RecipeError::new(format!("{} int{} requires packed int8 weights", node.identity(index), node.int_bits)))?;
 				require(!storage.segments.is_empty() && storage.segments.iter().all(|(format, _)| format.spec().is_some_and(|spec| spec.codec == StorageCodec::Q8_0)), format!("{} int{} requires only int8 Q8_0 blocks after load conversion", node.identity(index), node.int_bits))?;
 			}
-			if !inference || node.int_bits == 0 || node.int_bits == 32 {
+			if !inference || int_conv || node.int_bits == 0 || node.int_bits == 32 {
 				continue;
 			}
 			let needed = node.input.channels.div_ceil(32).saturating_mul(32 * usize::from(node.int_bits.max(8) / 8) + NativePrecision::new(node.precision, node.acc)?.state.bytes());
@@ -4579,6 +4580,20 @@ impl NativeModelIr {
 			self.emit_casts(backend, index, reverse, &window, &mut pointers, &mut ir)?;
 			let (begin, span) = (&window.begin, &window.span);
 			match (reverse, node.op) {
+				(false, Primitive::Contraction) if self.inference && node.int_bits == 8 && node.argument[0] != 0.0 => {
+					let kernel = integer_argument(node.argument[0], "convolution kernel")?;
+					let terms = narrow(checked_mul(node.input.channels, kernel as usize, "int8 convolution window")?, "int8 convolution window")?;
+					let pointer = pointer_type(backend);
+					emit_runtime_window_loop(&mut ir, index, "conv8", node.output, &window, |ir, _, wide| {
+						ir.push_str(&format!(
+							"call void @convolution_int8_body{v}({pointer} {source}, {pointer} {weights}, {pointer} {output}, i64 {wide}, i64 {row}, i32 {length}, i32 {filters}, i32 {positions}, i32 {kernel}, i32 {terms}, i32 {step}, i32 {decode}, i1 {bias}, i1 {relu})\n",
+							source = pointers.source, weights = pointers.weights, output = pointers.value,
+							row = node.input.elements(), length = node.input.length, filters = node.output.channels, positions = node.output.length,
+							step = node.int_step, decode = plan.decode(index), bias = node.argument[2] == 0.0, relu = node.argument[1] == 1.0,
+						));
+					})?;
+					ir.push_str(barrier(backend));
+				}
 				// A float sum over a stored format, one row at a time: the packed body.
 				// A weight that joins formats a row at a time takes it once per format.
 				(false, Primitive::Contraction)
@@ -22648,11 +22663,13 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 		return Ok(());
 	}
 	require(node.op == Primitive::Contraction && node.weights() != 0, format!("{} computes in int{}, which is a precision for a layer's sum; name fp or bf on it", node.identity(index), format.bits))?;
-	// The int dot walks whole blocks of 32 inputs, and a layer's sum has no
-	// kernel: a conv names fp or bf.
-	require(node.argument[0] == 0.0, format!("{} computes in int{} over a kernel of {}; int(n) names a layer's sum, so name fp or bf on a conv", node.identity(index), format.bits, node.argument[0]))?;
-	require(node.input.channels % 32 == 0, format!("{} computes in int{} over {} inputs; an int sum walks whole blocks of 32 inputs", node.identity(index), format.bits, node.input.channels))?;
-	require(node.argument[1] == 0.0, format!("{} computes in int{} with a fused relu; the relu of an int sum is its own op", node.identity(index), format.bits))?;
+	let convolution = node.argument[0] != 0.0;
+	if convolution {
+		require(format.bits == 8, format!("{} requires int8 or floating point for convolution", node.identity(index)))?;
+	} else {
+		require(node.input.channels % 32 == 0, format!("{} computes in int{} over {} inputs; an int sum walks whole blocks of 32 inputs", node.identity(index), format.bits, node.input.channels))?;
+		require(node.argument[1] == 0.0, format!("{} computes in int{} with a fused relu; the relu of an int sum is its own op", node.identity(index), format.bits))?;
+	}
 	let storage = match format.bits {
 		8 | 16 | 32 => StorageFormat::named("q8_0"),
 		4 => StorageFormat::named("q4_1"),
@@ -22663,7 +22680,7 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 	// Retain the file's packed bytes for single and mixed projection planes.
 	let kept = graph.stored.get(index).and_then(Option::as_ref).filter(|weight| {
 		if !weight.codebook.is_empty() || weight.segments.is_empty() { return false; }
-		weight.segments.iter().all(|(span, _)| *span == storage || format.bits == 8 && span.spec().is_some_and(|spec| matches!(spec.codec, StorageCodec::Q4K | StorageCodec::Q5K | StorageCodec::Q6K)))
+		weight.segments.iter().all(|(span, _)| *span == storage || !convolution && format.bits == 8 && span.spec().is_some_and(|spec| matches!(spec.codec, StorageCodec::Q4K | StorageCodec::Q5K | StorageCodec::Q6K)))
 	});
 	let kept = kept.map(|weight| weight.format);
 	let node = &mut graph.nodes[index];
