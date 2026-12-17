@@ -17627,7 +17627,8 @@ fn architecture_normalization(value: &str) -> Result<BlockNormalization> {
 /// The tensor conventions an architecture row declares and a file's tensors can be read for, each
 /// with the values it takes. `-` means the architecture has no such block. A row states them so a
 /// definition builds from the row, not from which tensors a file happens to hold.
-const CONVENTIONS: [(&str, &[&str]); 16] = [
+const CONVENTIONS: [(&str, &[&str]); 17] = [
+	("layer-output-scale", &["none", "tensor", "optional"]),
 	("attention-gate", &["-", "none", "interleaved"]),
 	("attention-projection", &["-", "split", "fused"]),
 	("ffn-projection", &["-", "split", "fused"]),
@@ -17645,9 +17646,9 @@ const CONVENTIONS: [(&str, &[&str]); 16] = [
 	("decay-bias", &["-", "false", "true"]),
 	("indexer-score-norm", &["-", "none", "rms"]),
 ];
-/// What a file's tensors say each convention is, by the rules `Gguf::model` guesses with. A
-/// convention that differs between layers reads `mixed(a, b)`.
-fn guessed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
+/// Describe the header for `recipe conventions`. Only the declaration in
+/// the architecture row selects the layout for model construction.
+fn observed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
 	let architecture = file.value("general.architecture").and_then(GgufValue::text).ok_or_else(|| RecipeError::new("the file names no general.architecture"))?.to_owned();
 	let key = |suffix: &str| format!("{architecture}.{suffix}");
 	let layers = file.integer_at(&key("block_count"))?;
@@ -17660,6 +17661,7 @@ fn guessed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
 	let flag = |value: bool| if value { "true" } else { "false" }.to_owned();
 	for layer in 0..layers {
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
+		note("layer-output-scale", if has(&name("layer_output_scale.weight")) { "tensor" } else { "none" }.to_owned());
 		let delta = has(&name("ssm_a"));
 		let fused = !has(&name("attn_q.weight")) && has(&name("attn_qkv.weight")) && !delta;
 		let attention = has(&name("attn_q.weight")) || fused;
@@ -17708,11 +17710,11 @@ pub fn conventions(path: impl AsRef<Path>) -> Result<(String, usize)> {
 	let file = Gguf::open(&resolve_path(path)?)?;
 	let architecture = file.value("general.architecture").and_then(GgufValue::text).ok_or_else(|| RecipeError::new("the file names no general.architecture"))?.to_owned();
 	let row = architectures()?.into_iter().find(|row| row.name == architecture).ok_or_else(|| RecipeError::new(format!("architecture {architecture:?} is absent from Cargo.toml")))?;
-	let guessed = guessed_conventions(&file)?;
+	let observed = observed_conventions(&file)?;
 	let (mut text, mut mismatches) = (format!("architecture {architecture}\n"), 0);
 	for (name, _) in CONVENTIONS {
 		let declared = row.conventions.get(name).map_or("(undeclared)", String::as_str);
-		let found = guessed[name].as_str();
+		let found = observed[name].as_str();
 		let agree = declared == found || declared == "optional" && matches!(found, "none" | "tensor" | "tied" | "untied");
 		mismatches += usize::from(!agree);
 		text.push_str(&format!("{} {name}: declared {declared}, file {found}\n", if agree { "ok      " } else { "MISMATCH" }));
@@ -17973,7 +17975,13 @@ impl<'a> Builder<'a> {
 			};
 			let branch = builder.post(layer, "ffn", branch, &dimensions)?;
 			model = builder.close(model, branch, &dimensions);
-			if let Some(scale) = builder.optional(&format!("blk.{layer}.layer_output_scale.weight")) {
+			let scale_name = format!("blk.{layer}.layer_output_scale.weight");
+			let scale = match builder.convention("layer-output-scale")? {
+				"none" => None,
+				"optional" => builder.optional(&scale_name),
+				_ => Some(builder.tensor(&scale_name, "the layer output scale")?),
+			};
+			if let Some(scale) = scale {
 				require(scale.elements() == 1, format!("{} holds {} values; block {layer} output scale is one value", scale.name, scale.elements()))?;
 				let value = file.values(&scale)?[0];
 				require(value.is_finite(), format!("{} is nonfinite", scale.name))?;
@@ -18006,7 +18014,8 @@ impl<'a> Builder<'a> {
 				None => embedding,
 			},
 		};
-	builder.mapped(vec![output]);
+		require(output.shape == [dimensions.width as u64, vocabulary as u64], format!("{} has shape {:?}, expected [{}, {vocabulary}] for the vocabulary projection", output.name, output.shape, dimensions.width))?;
+		builder.mapped(vec![output]);
 		if builder.present("final_logit_softcapping") {
 			let cap = file.float_at(&builder.key("final_logit_softcapping"))?;
 			require(cap.is_finite() && cap > 0.0, "final logit softcap must be finite and positive")?;
@@ -18172,8 +18181,10 @@ impl<'a> Builder<'a> {
 	/// The gate and up projections of a feed-forward: two tensors, or one `ffn_up.weight` that stores the gate rows and then the up rows.
 	fn gate_and_up(&mut self, layer: usize, role: &str, inputs: usize, outputs: usize) -> Result<[Plane; 2]> {
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
-		if self.file.tensor(&name("ffn_gate.weight")).is_none() && self.file.tensor(&name("ffn_up.weight")).is_some_and(|tensor| tensor.shape == [inputs as u64, 2 * outputs as u64]) {
+		if self.convention("ffn-projection")? == "fused" {
 			let fused = self.tensor(&name("ffn_up.weight"), role)?;
+			let rows = checked_mul(outputs, 2, "fused feed-forward rows")?;
+			require(fused.shape == [inputs as u64, rows as u64], format!("{} has shape {:?}, expected [{inputs}, {rows}] for a fused feed-forward projection", fused.name, fused.shape))?;
 			return Ok([Plane::Mapped(fused.rows(0, outputs)?.view()?), Plane::Mapped(fused.rows(outputs, outputs)?.view()?)]);
 		}
 		Ok([self.projection(&name("ffn_gate.weight"), role, inputs, outputs)?, self.projection(&name("ffn_up.weight"), role, inputs, outputs)?])

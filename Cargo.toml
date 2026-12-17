@@ -225,6 +225,7 @@ math = "libm"
 step = 256
 
 [architecture.llama]
+layer-output-scale = "none"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "split"
@@ -245,6 +246,7 @@ rope-pairs = "neighbours"
 feed-forward-activation = "silu"
 
 [architecture.phi3]
+layer-output-scale = "none"
 attention-gate = "none"
 attention-projection = "fused"
 ffn-projection = "fused"
@@ -265,6 +267,7 @@ rope-pairs = "halves"
 feed-forward-activation = "silu"
 
 [architecture.gemma3]
+layer-output-scale = "optional"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "split"
@@ -292,6 +295,7 @@ ple-floor = "0.000001"
 ple-width-scaled = "true"
 
 [architecture.gemma4]
+layer-output-scale = "optional"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "split"
@@ -319,6 +323,7 @@ ple-floor = "0.000001"
 ple-width-scaled = "true"
 
 [architecture.lfm2]
+layer-output-scale = "none"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "split"
@@ -339,6 +344,7 @@ rope-pairs = "halves"
 feed-forward-activation = "silu"
 
 [architecture.qwen2]
+layer-output-scale = "none"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "split"
@@ -359,6 +365,7 @@ rope-pairs = "halves"
 feed-forward-activation = "silu"
 
 [architecture.qwen3]
+layer-output-scale = "none"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "split"
@@ -386,6 +393,7 @@ ple-floor = "0.000001"
 ple-width-scaled = "true"
 
 [architecture.qwen2moe]
+layer-output-scale = "none"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "-"
@@ -412,6 +420,7 @@ expert-shared = "gated"
 expert-shared-gate = "sigmoid"
 
 [architecture.qwen3moe]
+layer-output-scale = "none"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "-"
@@ -437,6 +446,7 @@ expert-scale = "1.0"
 expert-shared = "none"
 
 [architecture.qwen35]
+layer-output-scale = "none"
 attention-gate = "interleaved"
 attention-projection = "split"
 ffn-projection = "split"
@@ -463,6 +473,7 @@ delta-qk-norm = "l2"
 delta-value-norm = "rms"
 
 [architecture.qwen3next]
+layer-output-scale = "none"
 attention-gate = "interleaved"
 attention-projection = "split"
 ffn-projection = "-"
@@ -489,6 +500,7 @@ delta-qk-norm = "l2"
 delta-value-norm = "rms"
 
 [architecture.qwen4exp]
+layer-output-scale = "none"
 attention-gate = "interleaved"
 attention-projection = "split"
 ffn-projection = "-"
