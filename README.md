@@ -430,6 +430,7 @@ fp8 = "e4m3"|"e5m2"
 ```
 
 Integer checkpoints train in fp32 when the table omits `train`.
+The `stored` profile uses fp32 keys and values to compare pretrained logits with the first training forward. Its KV cache uses twice the bytes of the default `recipe` profile's fp16 cache.
 
 ```bash
 RECIPE_REFERENCE_WRITE=/path/reference.bin recipe run model.rs --device archy:nv0

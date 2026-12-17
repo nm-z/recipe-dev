@@ -6862,29 +6862,28 @@ key.source.load:
 %value.input.index.phys = call i64 @recipe.window.index(i64 %value.input.index, i32 %length, i32 %buffer.length, i32 %buffer.origin)
 %value.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i64 %value.input.index.phys
 %value.source.value = load double, ptr addrspace(1) %value.input.ptr, align 8
+; Cache storage is optional, but both training and inference use the
+; declared key and value precision when computing attention.
+%key.store.kv = call RECIPE_KV @recipe.kv.encode(double %key.source.value)
+%value.store.kv = call RECIPE_KV @recipe.kv.encode(double %value.source.value)
 br i1 %carry, label %key.cache.store, label %key.loaded.source
 key.cache.store:
 %key.store.row = mul i64 %row.wide, %kv.planes.global
 %key.store.index = add i64 %key.store.row, %key.input.local
 %key.store.ptr = getelementptr inbounds RECIPE_KV, ptr addrspace(1) %kv.context, i64 %key.store.index
-%key.store.kv = call RECIPE_KV @recipe.kv.encode(double %key.source.value)
 store RECIPE_KV %key.store.kv, ptr addrspace(1) %key.store.ptr, align RECIPE_KV_ALIGN
 %value.store.index = add i64 %key.store.row, %kv.plane.global
 %value.store.index.final = add i64 %value.store.index, %value.input.local
 %value.store.ptr = getelementptr inbounds RECIPE_KV, ptr addrspace(1) %kv.context, i64 %value.store.index.final
-%value.store.kv = call RECIPE_KV @recipe.kv.encode(double %value.source.value)
 store RECIPE_KV %value.store.kv, ptr addrspace(1) %value.store.ptr, align RECIPE_KV_ALIGN
-; A carried key is read back the way the cache holds it, so the window's
-; own keys meet the same rounding as the past ones and a prefill gives
-; the same bits however it is windowed.
+br label %key.loaded.source
+key.loaded.source:
 %key.store.value = call double @recipe.kv.decode(RECIPE_KV %key.store.kv)
 %value.store.value = call double @recipe.kv.decode(RECIPE_KV %value.store.kv)
 br label %key.loaded
-key.loaded.source:
-br label %key.loaded
 key.loaded:
-%key.value = phi double [ %key.cache.value, %key.cache.load ], [ %key.source.value, %key.loaded.source ], [ %key.store.value, %key.cache.store ]
-%value.value = phi double [ %value.cache.value, %key.cache.load ], [ %value.source.value, %key.loaded.source ], [ %value.store.value, %key.cache.store ]
+%key.value = phi double [ %key.cache.value, %key.cache.load ], [ %key.store.value, %key.loaded.source ]
+%value.value = phi double [ %value.cache.value, %key.cache.load ], [ %value.store.value, %key.loaded.source ]
 %key.shared.index = add i32 %key.base.shared, %key.p
 %key.shared.ptr = getelementptr [0 x double], ptr addrspace(3) @contraction_tile, i32 0, i32 %key.shared.index
 store double %key.value, ptr addrspace(3) %key.shared.ptr, align 8
@@ -7757,6 +7756,15 @@ br label %attention.matrix.job.loop
 attention.matrix.exit:
 ret void
 }
+; Replay the forward operands without rounding the accumulated gradients.
+define internal RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %address) #1 {
+entry:
+%raw = load double, ptr addrspace(1) %address, align 8
+%stored = call RECIPE_KV @recipe.kv.encode(double %raw)
+%rounded = call double @recipe.kv.decode(RECIPE_KV %stored)
+%wide = call RECIPE_STATE @recipe.decode(double %rounded)
+ret RECIPE_STATE %wide
+}
 define internal void @attention_reverse_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly %output, ptr addrspace(1) %context,
 ptr addrspace(1) nocapture readonly %delta, ptr addrspace(1) nocapture writeonly %previous,
@@ -7941,8 +7949,7 @@ dq.key.stage.step:
 %dq.key.plane = add i32 %dq.input.row, %from
 %dq.key.input.index = add i32 %dq.key.plane, %dq.key.input.local
 %dq.key.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i32 %dq.key.input.index
-%dq.key.value.model = load double, ptr addrspace(1) %dq.key.input.ptr, align 8
-%dq.key.value = call RECIPE_STATE @recipe.decode(double %dq.key.value.model)
+%dq.key.value = call RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %dq.key.input.ptr)
 %dq.key.shared.index = add i32 %dq.key.base.shared, %dq.key.p
 %dq.key.shared.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 %dq.key.shared.index
 store RECIPE_STATE %dq.key.value, ptr addrspace(3) %dq.key.shared.ptr, align RECIPE_STATE_ALIGN
@@ -7952,8 +7959,7 @@ store RECIPE_STATE %dq.key.value, ptr addrspace(3) %dq.key.shared.ptr, align REC
 %dq.value.input.local = add i32 %dq.value.channel.base, %dq.key.position
 %dq.value.input.index = add i32 %dq.value.row, %dq.value.input.local
 %dq.value.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i32 %dq.value.input.index
-%dq.value.value.model = load double, ptr addrspace(1) %dq.value.input.ptr, align 8
-%dq.value.value = call RECIPE_STATE @recipe.decode(double %dq.value.value.model)
+%dq.value.value = call RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %dq.value.input.ptr)
 %dq.value.shared.index = add i32 %dq.value.base.shared, %dq.key.p
 %dq.value.shared.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 %dq.value.shared.index
 store RECIPE_STATE %dq.value.value, ptr addrspace(3) %dq.value.shared.ptr, align RECIPE_STATE_ALIGN
@@ -8137,8 +8143,7 @@ dkv.key.stage.step:
 %dkv.key.plane = add i32 %dkv.input.row, %from
 %dkv.key.input.index = add i32 %dkv.key.plane, %dkv.local
 %dkv.key.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i32 %dkv.key.input.index
-%dkv.key.value.model = load double, ptr addrspace(1) %dkv.key.input.ptr, align 8
-%dkv.key.value = call RECIPE_STATE @recipe.decode(double %dkv.key.value.model)
+%dkv.key.value = call RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %dkv.key.input.ptr)
 %dkv.key.shared.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 %dkv.key.p
 store RECIPE_STATE %dkv.key.value, ptr addrspace(3) %dkv.key.shared.ptr, align RECIPE_STATE_ALIGN
 %dkv.value.channel = add i32 %dkv.head.value.start, %dkv.channel.local
@@ -8147,8 +8152,7 @@ store RECIPE_STATE %dkv.key.value, ptr addrspace(3) %dkv.key.shared.ptr, align R
 %dkv.value.row = add i32 %dkv.input.row, %value.plane.base
 %dkv.value.input.index = add i32 %dkv.value.row, %dkv.value.local
 %dkv.value.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i32 %dkv.value.input.index
-%dkv.value.value.model = load double, ptr addrspace(1) %dkv.value.input.ptr, align 8
-%dkv.value.value = call RECIPE_STATE @recipe.decode(double %dkv.value.value.model)
+%dkv.value.value = call RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %dkv.value.input.ptr)
 %dkv.value.shared.index = add i32 %dkv.value.base.shared, %dkv.key.p
 %dkv.value.shared.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 %dkv.value.shared.index
 store RECIPE_STATE %dkv.value.value, ptr addrspace(3) %dkv.value.shared.ptr, align RECIPE_STATE_ALIGN

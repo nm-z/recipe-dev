@@ -8389,7 +8389,8 @@ impl NativeModelIr {
 		if loss.0 <= 1 {
 			ir.push_str(&format!("%loss.normalizer = call {state_ty} @recipe.state.sqrt{v}({state_ty} %loss.items)\n"));
 		}
-		ir.push_str(&format!("br label %loss.step\nloss.step:\n%loss.p = phi i32 [ 0, %loss.entry ], [ %loss.next, %loss.item ]\n%loss.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.mean.next, %loss.item ]\n%prediction.sum = phi {state_ty} [ {zero}, %loss.entry ], [ %prediction.sum.next, %loss.item ]\n%r2.target.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.mean.next, %loss.item ]\n%r2.target.m2 = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.m2.next, %loss.item ]\n%r2.residual.square = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.residual.square.next, %loss.item ]\n%loss.more = icmp ult i32 %loss.p, %loss.count\nbr i1 %loss.more, label %loss.item, label %loss.store\nloss.item:\n"));
+		// Preserve contributions below one ulp of the running loss on wide vocabulary heads.
+		ir.push_str(&format!("br label %loss.step\nloss.step:\n%loss.p = phi i32 [ 0, %loss.entry ], [ %loss.next, %loss.item ]\n%loss.correction = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.correction.next, %loss.item ]\n%loss.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.mean.next, %loss.item ]\n%prediction.sum = phi {state_ty} [ {zero}, %loss.entry ], [ %prediction.sum.next, %loss.item ]\n%r2.target.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.mean.next, %loss.item ]\n%r2.target.m2 = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.m2.next, %loss.item ]\n%r2.residual.square = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.residual.square.next, %loss.item ]\n%loss.more = icmp ult i32 %loss.p, %loss.count\nbr i1 %loss.more, label %loss.item, label %loss.store\nloss.item:\n"));
 		let prediction = "%loss.prediction";
 		let target = "%loss.target";
 		let pred_ptr = "%loss.prediction.ptr";
@@ -8405,7 +8406,7 @@ impl NativeModelIr {
 			"%loss.contribution".to_owned()
 		};
 		ir.push_str(&format!(
-			"%loss.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %loss.mean, {state_ty} {contribution})\n%prediction.sum.next = call {state_ty} @recipe.state.add{v}({state_ty} %prediction.sum, {state_ty} {prediction})\n%r2.count = add i32 %loss.p, 1\n%r2.count.state = call {state_ty} @recipe.state.from.u32{v}(i32 %r2.count)\n%r2.delta = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean)\n%r2.mean.step = call {state_ty} @recipe.state.div{v}({state_ty} %r2.delta, {state_ty} %r2.count.state)\n%r2.target.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.mean, {state_ty} %r2.mean.step)\n%r2.delta.after = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean.next)\n%r2.m2.term = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.delta, {state_ty} %r2.delta.after)\n%r2.target.m2.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.m2, {state_ty} %r2.m2.term)\n%r2.residual = call {state_ty} @recipe.state.sub{v}({state_ty} {prediction}, {state_ty} {target})\n%r2.residual.item.square = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.residual, {state_ty} %r2.residual)\n%r2.residual.square.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.residual.square, {state_ty} %r2.residual.item.square)\n%loss.next = add i32 %loss.p, 1\nbr label %loss.step\nloss.store:\n"
+			"%loss.term = call {state_ty} @recipe.state.sub{v}({state_ty} {contribution}, {state_ty} %loss.correction)\n%loss.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %loss.mean, {state_ty} %loss.term)\n%loss.added = call {state_ty} @recipe.state.sub{v}({state_ty} %loss.mean.next, {state_ty} %loss.mean)\n%loss.correction.next = call {state_ty} @recipe.state.sub{v}({state_ty} %loss.added, {state_ty} %loss.term)\n%prediction.sum.next = call {state_ty} @recipe.state.add{v}({state_ty} %prediction.sum, {state_ty} {prediction})\n%r2.count = add i32 %loss.p, 1\n%r2.count.state = call {state_ty} @recipe.state.from.u32{v}(i32 %r2.count)\n%r2.delta = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean)\n%r2.mean.step = call {state_ty} @recipe.state.div{v}({state_ty} %r2.delta, {state_ty} %r2.count.state)\n%r2.target.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.mean, {state_ty} %r2.mean.step)\n%r2.delta.after = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean.next)\n%r2.m2.term = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.delta, {state_ty} %r2.delta.after)\n%r2.target.m2.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.m2, {state_ty} %r2.m2.term)\n%r2.residual = call {state_ty} @recipe.state.sub{v}({state_ty} {prediction}, {state_ty} {target})\n%r2.residual.item.square = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.residual, {state_ty} %r2.residual)\n%r2.residual.square.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.residual.square, {state_ty} %r2.residual.item.square)\n%loss.next = add i32 %loss.p, 1\nbr label %loss.step\nloss.store:\n"
 		));
 		if loss.0 == 1 {
 			ir.push_str(&format!("%loss.value = call {state_ty} @recipe.state.sqrt{v}({state_ty} %loss.mean)\n"));
@@ -31883,13 +31884,32 @@ fn prepare(data: &Data) -> Result<&Prepared> {
 		Err(error) => Err(error.clone()),
 	}
 }
+fn column_aliases(table: &Table, header: &str, column: usize, mut visit: impl FnMut(&str) -> bool) -> bool {
+	let numbered = header.rsplit_once('.').filter(|(_, row)| row.parse::<usize>().is_ok()).map(|(base, _)| base);
+	for part in std::iter::once(header).chain(numbered) {
+		if visit(part) || part.match_indices('.').any(|(at, _)| visit(&part[at + 1..])) { return true; }
+	}
+	visit(&format!("{}.{}", table.name, header)) || visit(&format!("col{}", column + 1)) || visit(&format!("{}.col{}", table.name, column + 1))
+}
 fn column_match(name: &str, table: &Table, header: &str, column: usize) -> bool {
-	name == header
-		|| name == format!("{}.{}", table.name, header)
-		|| name == format!("col{}", column + 1)
-		|| name == format!("{}.col{}", table.name, column + 1)
-		|| header.strip_suffix(name).is_some_and(|prefix| prefix.ends_with('.'))
-		|| header.rsplit_once('.').is_some_and(|(base, row)| row.parse::<usize>().is_ok() && (base == name || base.strip_suffix(name).is_some_and(|prefix| prefix.ends_with('.'))))
+	column_aliases(table, header, column, |alias| name == alias)
+}
+/// Resolve even a full vocabulary of output names in one pass over the
+/// columns. Several aliases may identify the same column.
+fn target_columns<'a>(tables: &[Table], targets: &'a [String]) -> HashMap<&'a str, Vec<(usize, usize)>> {
+	let mut by_name = targets.iter().map(|name| (name.as_str(), Vec::new())).collect::<HashMap<_, _>>();
+	if by_name.is_empty() { return by_name; }
+	for (table, value) in tables.iter().enumerate() {
+		for (column, header) in value.headers.iter().enumerate() {
+			column_aliases(value, header, column, |alias| {
+				if let Some(matches) = by_name.get_mut(alias) && matches.last() != Some(&(table, column)) {
+					matches.push((table, column));
+				}
+				false
+			});
+		}
+	}
+	by_name
 }
 impl FeatureSelection {
 	fn selects(&self, table: &Table, header: &str, column: usize) -> bool {
@@ -32152,18 +32172,17 @@ fn manifest_sample<'a>(root: &Path, value: &str, files: &'a [(PathBuf, Vec<u8>)]
 /// of decoded pixels per manifest row. Target columns remain ordinary named
 /// values, so split, save, resume, and inference preserve their row boundary.
 fn manifest_table(data: &Data, root: &Path, files: &[(PathBuf, Vec<u8>)], parsed: &[(PathBuf, Table)]) -> Result<Option<Table>> {
+	if files.len() < 2 { return Ok(None); }
 	for (_, table) in parsed {
-		let targets = data
-			.target
-			.iter()
-			.map(|name| table.headers.iter().enumerate().find(|(column, header)| column_match(name, table, header, *column)).map(|(column, _)| column))
-			.collect::<Option<Vec<_>>>();
+		let indices = target_columns(std::slice::from_ref(table), &data.target);
+		let targets = data.target.iter().map(|name| indices[name.as_str()].first().map(|&(_, column)| column)).collect::<Option<Vec<_>>>();
 		let Some(targets) = targets else { continue };
+		let selected = targets.iter().copied().collect::<std::collections::HashSet<_>>();
 		let mut inputs = table
 			.headers
 			.iter()
 			.enumerate()
-			.filter(|(column, header)| !targets.contains(column) && data.features.selects(table, header, *column))
+			.filter(|(column, header)| !selected.contains(column) && data.features.selects(table, header, *column))
 			.map(|(column, header)| (column, header.clone()))
 			.collect::<Vec<_>>();
 		if inputs.is_empty() || !inputs.iter().all(|(column, _)| table.rows.iter().all(|row| row.get(*column).and_then(|value| manifest_sample(root, value, files)).is_some())) {
@@ -32974,21 +32993,15 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 	}
 	let (mut selected, mut target_names) = (Vec::new(), Vec::new());
 	let _: &mut Vec<String> = &mut target_names;
+	let targets_by_name = target_columns(&tables, &data.target);
 	for name in &data.target {
-		let mut matches = Vec::new();
-		for (table, value) in tables.iter().enumerate() {
-			for (column, header) in value.headers.iter().enumerate() {
-				if column_match(name, value, header, column) {
-					matches.push((table, column));
-				}
-			}
-		}
+		let matches = &targets_by_name[name.as_str()];
 		if matches.len() != 1 {
 			let grouped = !matches.is_empty()
 				&& matches.iter().all(|(table, column)| tables[*table].headers[*column].rsplit_once('.').is_some_and(|(base, suffix)| base == name && suffix.parse::<usize>().is_ok()));
 			require(grouped, format!("target {name:?} must identify exactly one feature or a numbered group"))?;
 			target_names.extend(matches.iter().map(|(table, column)| tables[*table].headers[*column].clone()));
-			selected.extend(matches);
+			selected.extend_from_slice(matches);
 			continue;
 		}
 		target_names.push(name.clone());
@@ -32999,10 +33012,11 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 	for table in &tables {
 		require(table.rows.len() == row_count, format!("table {:?} expected {row_count} positionally aligned rows, received {}", table.name, table.rows.len()))?
 	}
+	let selected_columns = selected.iter().copied().collect::<std::collections::HashSet<_>>();
 	let mut columns = Vec::new();
 	for (table, value) in tables.iter().enumerate() {
 		for (column, header) in value.headers.iter().enumerate() {
-			if !selected.contains(&(table, column)) && data.features.selects(value, header, column) {
+			if !selected_columns.contains(&(table, column)) && data.features.selects(value, header, column) {
 				let kind = match confirmed.as_ref().filter(|schema| schema.parse == "table") {
 					Some(schema) => confirmed_feature(value, column, &schema.columns[column].1, source_table_rows)?,
 					None => infer_feature(value, column, source_table_rows),
@@ -34420,10 +34434,12 @@ fn merge_captures(tables: Vec<(PathBuf, Table)>, targets: &[String]) -> Result<V
 	Ok(vec![Table { name: "data".to_owned(), headers, declared: true, rows, attention: None, path: PathBuf::new() }])
 }
 fn merge_partitions(mut tables: Vec<Table>, targets: &[String], features: &FeatureSelection) -> Result<Vec<Table>> {
-	if targets.is_empty() || targets.iter().any(|target| target.contains('.')) {
+	if tables.len() < 2 || targets.is_empty() || targets.iter().any(|target| target.contains('.')) {
 		return Ok(tables);
 	}
-	let members = tables.iter().enumerate().filter_map(|(index, table)| targets.iter().all(|target| target_column(table, target).is_some()).then_some(index)).collect::<Vec<_>>();
+	let members = tables.iter().enumerate().filter_map(|(index, table)| {
+		target_columns(std::slice::from_ref(table), targets).values().all(|columns| !columns.is_empty()).then_some(index)
+	}).collect::<Vec<_>>();
 	if members.len() < 2 {
 		return Ok(tables);
 	}
