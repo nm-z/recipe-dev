@@ -8389,7 +8389,8 @@ impl NativeModelIr {
 		if loss.0 <= 1 {
 			ir.push_str(&format!("%loss.normalizer = call {state_ty} @recipe.state.sqrt{v}({state_ty} %loss.items)\n"));
 		}
-		ir.push_str(&format!("br label %loss.step\nloss.step:\n%loss.p = phi i32 [ 0, %loss.entry ], [ %loss.next, %loss.item ]\n%loss.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.mean.next, %loss.item ]\n%prediction.sum = phi {state_ty} [ {zero}, %loss.entry ], [ %prediction.sum.next, %loss.item ]\n%r2.target.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.mean.next, %loss.item ]\n%r2.target.m2 = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.m2.next, %loss.item ]\n%r2.residual.square = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.residual.square.next, %loss.item ]\n%loss.more = icmp ult i32 %loss.p, %loss.count\nbr i1 %loss.more, label %loss.item, label %loss.store\nloss.item:\n"));
+		// Preserve contributions below one ulp of the running loss on wide vocabulary heads.
+		ir.push_str(&format!("br label %loss.step\nloss.step:\n%loss.p = phi i32 [ 0, %loss.entry ], [ %loss.next, %loss.item ]\n%loss.correction = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.correction.next, %loss.item ]\n%loss.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.mean.next, %loss.item ]\n%prediction.sum = phi {state_ty} [ {zero}, %loss.entry ], [ %prediction.sum.next, %loss.item ]\n%r2.target.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.mean.next, %loss.item ]\n%r2.target.m2 = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.m2.next, %loss.item ]\n%r2.residual.square = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.residual.square.next, %loss.item ]\n%loss.more = icmp ult i32 %loss.p, %loss.count\nbr i1 %loss.more, label %loss.item, label %loss.store\nloss.item:\n"));
 		let prediction = "%loss.prediction";
 		let target = "%loss.target";
 		let pred_ptr = "%loss.prediction.ptr";
@@ -8405,7 +8406,7 @@ impl NativeModelIr {
 			"%loss.contribution".to_owned()
 		};
 		ir.push_str(&format!(
-			"%loss.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %loss.mean, {state_ty} {contribution})\n%prediction.sum.next = call {state_ty} @recipe.state.add{v}({state_ty} %prediction.sum, {state_ty} {prediction})\n%r2.count = add i32 %loss.p, 1\n%r2.count.state = call {state_ty} @recipe.state.from.u32{v}(i32 %r2.count)\n%r2.delta = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean)\n%r2.mean.step = call {state_ty} @recipe.state.div{v}({state_ty} %r2.delta, {state_ty} %r2.count.state)\n%r2.target.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.mean, {state_ty} %r2.mean.step)\n%r2.delta.after = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean.next)\n%r2.m2.term = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.delta, {state_ty} %r2.delta.after)\n%r2.target.m2.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.m2, {state_ty} %r2.m2.term)\n%r2.residual = call {state_ty} @recipe.state.sub{v}({state_ty} {prediction}, {state_ty} {target})\n%r2.residual.item.square = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.residual, {state_ty} %r2.residual)\n%r2.residual.square.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.residual.square, {state_ty} %r2.residual.item.square)\n%loss.next = add i32 %loss.p, 1\nbr label %loss.step\nloss.store:\n"
+			"%loss.term = call {state_ty} @recipe.state.sub{v}({state_ty} {contribution}, {state_ty} %loss.correction)\n%loss.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %loss.mean, {state_ty} %loss.term)\n%loss.added = call {state_ty} @recipe.state.sub{v}({state_ty} %loss.mean.next, {state_ty} %loss.mean)\n%loss.correction.next = call {state_ty} @recipe.state.sub{v}({state_ty} %loss.added, {state_ty} %loss.term)\n%prediction.sum.next = call {state_ty} @recipe.state.add{v}({state_ty} %prediction.sum, {state_ty} {prediction})\n%r2.count = add i32 %loss.p, 1\n%r2.count.state = call {state_ty} @recipe.state.from.u32{v}(i32 %r2.count)\n%r2.delta = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean)\n%r2.mean.step = call {state_ty} @recipe.state.div{v}({state_ty} %r2.delta, {state_ty} %r2.count.state)\n%r2.target.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.mean, {state_ty} %r2.mean.step)\n%r2.delta.after = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean.next)\n%r2.m2.term = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.delta, {state_ty} %r2.delta.after)\n%r2.target.m2.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.m2, {state_ty} %r2.m2.term)\n%r2.residual = call {state_ty} @recipe.state.sub{v}({state_ty} {prediction}, {state_ty} {target})\n%r2.residual.item.square = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.residual, {state_ty} %r2.residual)\n%r2.residual.square.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.residual.square, {state_ty} %r2.residual.item.square)\n%loss.next = add i32 %loss.p, 1\nbr label %loss.step\nloss.store:\n"
 		));
 		if loss.0 == 1 {
 			ir.push_str(&format!("%loss.value = call {state_ty} @recipe.state.sqrt{v}({state_ty} %loss.mean)\n"));
@@ -16114,6 +16115,19 @@ pub(crate) struct StoredWeight {
 	pub(crate) segments: Vec<(StorageFormat, usize)>,
 }
 impl StoredWeight {
+	/// Every element decoded into machine RAM, one source layout at a time.
+	fn decoded(&self) -> Result<Vec<f64>> {
+		let bytes = self.bytes.to_vec()?;
+		let (mut values, mut at) = (Vec::with_capacity(self.count), 0);
+		for (format, count) in self.format_segments() {
+			let spec = format.spec().ok_or_else(|| RecipeError::new(format!("native quantized format {} is unavailable", format.0)))?;
+			let length = count.div_ceil(spec.block) * spec.stride;
+			let span = bytes.get(at..at + length).ok_or_else(|| RecipeError::new("stored weight is shorter than its layout"))?;
+			values.extend(format.decompress(span, &self.codebook, count)?);
+			at += length;
+		}
+		Ok(values)
+	}
 	/// The formats and element counts in the order their bytes occupy `bytes`.
 	/// Older in-memory callers may leave this empty, so retain the single-span
 	/// representation as a compatibility fallback.
@@ -17052,14 +17066,14 @@ impl Recipe {
 	pub fn gguf(&self, path: impl AsRef<Path>) -> Gguf { open_script_file(path.as_ref()) }
 	/// The data a model reads: table, image and text sources, or one GGUF model
 	/// file, whose metadata and tensors named paths then read and whose weights
-	/// `recipe.infer` binds.
+	/// `recipe.infer` and `recipe.train` bind. A GGUF file may accompany table
+	/// sources, which then supply the rows.
 	pub fn data<T: IntoDataSources>(&self, sources: T) -> Data {
-		let sources = sources.into_data_sources();
-		let models = sources.iter().filter(|source| Path::new(source).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))).collect::<Vec<_>>();
+		let (models, sources) = sources.into_data_sources().into_iter().partition::<Vec<String>, _>(|source| Path::new(source).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gguf")));
 		let file = match models[..] {
 			[] => None,
-			[path] if sources.len() == 1 => Some(open_script_file(Path::new(path))),
-			_ => panic!("a GGUF model file is the only source of its data"),
+			[ref path] => Some(open_script_file(Path::new(path))),
+			_ => panic!("a data source names at most one GGUF model file"),
 		};
 		Data { sources, tests: Vec::new(), autoregressive: T::AUTO, target: Vec::new(), features: FeatureSelection::All, schema_file: None, normalize: false, split: 1.0, split_supplied: false, prepared: OnceLock::new(), file }
 	}
@@ -20927,6 +20941,7 @@ fn graph_part(graph: &Graph, start: usize, end: usize) -> Result<Graph> {
 		config: graph.config,
 		bound: None,
 		bound_values: Vec::new(),
+		host_weights: graph.host_weights,
 		bias: graph.bias,
 		epsilon: graph.epsilon,
 	})
@@ -22063,6 +22078,8 @@ struct Graph {
 	/// Bound values by node, written into their spans once every lowering has
 	/// set its own initial parameters.
 	bound_values: Vec<(usize, Vec<f64>)>,
+	/// Whether a bound weight that trains decodes into its parameter span rather than staying packed for the device.
+	host_weights: bool,
 	/// Whether a weighted block allocates its bias. Set once from the model, so
 	/// every lowering below sees it without threading a flag through each one.
 	bias: bool,
@@ -22100,6 +22117,7 @@ impl Graph {
 			config: None,
 			bound: None,
 			bound_values: Vec::new(),
+			host_weights: false,
 			bias: true,
 		}
 	}
@@ -22116,7 +22134,8 @@ impl Graph {
 		if !self.nodes.iter().any(|node| node.int_bits != 0) {
 			return Ok(std::borrow::Cow::Borrowed(self));
 		}
-		let float = self.profile.train.ok_or_else(|| RecipeError::new("integer checkpoint blocks require an explicit train = fp16, bf16, fp32, or fp64 in the precision table"))?;
+		// A precision table without `train =` trains integer checkpoints in fp32.
+		let float = self.profile.train.unwrap_or(Compute::FP32);
 		require(matches!(float, Compute::FP16 | Compute::BF16 | Compute::FP32 | Compute::FP64), "integer checkpoint training requires a float compute format")?;
 		let mut graph = self.clone();
 		if float == Compute::FP64 { graph.profile.acc = Compute::FP64; }
@@ -22185,6 +22204,7 @@ fn compile(model: &Model, data: &Prepared, targets: &[f64], rows: usize, gpu: &'
 	graph.profile = config.profile;
 	graph.config = Some(config);
 	graph.bound = data.bound.clone().map(std::collections::VecDeque::from);
+	graph.host_weights = initialize;
 	// Set once. Every lowering below reads it from the graph, so a nested branch
 	// inside a residual, an ensemble, a mixture, or a product excludes the bias too.
 	graph.bias = model.exclusions & bias.mask() == 0;
@@ -22214,15 +22234,14 @@ fn compile(model: &Model, data: &Prepared, targets: &[f64], rows: usize, gpu: &'
 	// be the wrong shape for the projection's bias.
 	if data.target_width != 0 && (graph.output.channels != data.target_width || graph.output.length != 1) {
 		let length = graph.output.length;
+		// The projection onto the targets is not in the file, so it takes random weights even when the file binds every model node.
+		let plan = graph.bound.take();
 		lower_conv(&mut graph, data.target_width, length)?;
+		graph.bound = plan;
 		output_profile = None;
 	}
 	if let Some(left) = graph.bound.take().filter(|plan| !plan.is_empty()) {
 		return Err(RecipeError::new(format!("the plan names {} more weights than the model has parameterized nodes, starting with {}", left.len(), left[0].names)));
-	}
-	for (index, values) in std::mem::take(&mut graph.bound_values) {
-		let (offset, parameters) = (graph.nodes[index].offset, graph.nodes[index].parameters);
-		graph.parameters[offset..offset + parameters].copy_from_slice(&values);
 	}
 	if let Some(format) = output_profile
 		&& let Some(node) = graph.nodes.iter_mut().rev().find(|node| node.op != Primitive::Predictor && node.weights() != 0 && node.block_index + 1 == model.blocks.len())
@@ -22236,6 +22255,11 @@ fn compile(model: &Model, data: &Prepared, targets: &[f64], rows: usize, gpu: &'
 				graph.parameters[offset + channel] = mean;
 			}
 		}
+	}
+	// Bound values land after initialization, so a file's weights are never replaced by random ones.
+	for (index, values) in std::mem::take(&mut graph.bound_values) {
+		let (offset, parameters) = (graph.nodes[index].offset, graph.nodes[index].parameters);
+		graph.parameters[offset..offset + parameters].copy_from_slice(&values);
 	}
 	// A frozen block keeps its initialized weights, so the mask lands after initialization.
 	for (offset, parameters) in graph.nodes.iter().filter(|node| node.frozen).map(|node| (node.offset, node.parameters)).collect::<Vec<_>>() {
@@ -22612,6 +22636,11 @@ fn push_node(graph: &mut Graph, op: Primitive, output: Shape, parameters: usize,
 			match bound.weight {
 				// A bound contraction or expert decodes the mapped source layout;
 				// compute precision does not expand its stored table.
+				// A node that trains owns a parameter span, so a packed file weight decodes into it; a table is drawn once and stays packed.
+				BoundWeight::Stored(weight) if graph.host_weights && !node.table() => {
+					graph.bound_values.push((index, weight.decoded()?));
+					None
+				}
 				BoundWeight::Stored(weight) => {
 					if node.table() || matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut) {
 						node.storage = weight.format.0;
@@ -31741,8 +31770,12 @@ impl<T: Clone + Into<String>> IntoDataSources for &[T] {
 }
 impl Data {
 	fn report_path(&self) -> Result<String> {
-		let source = self.sources.first().ok_or_else(|| RecipeError::new("data source path is absent"))?;
-		let path = fs::canonicalize(resolve_path(source)?).map_err(|error| RecipeError::new(format!("cannot resolve report path {source}: {error}")))?;
+		// A GGUF-only source has no table, so its report names the opened model file.
+		let path = match (self.sources.first(), self.file.as_ref().and_then(|file| file.paths.first())) {
+			(Some(source), _) => fs::canonicalize(resolve_path(source)?).map_err(|error| RecipeError::new(format!("cannot resolve report path {source}: {error}")))?,
+			(None, Some(model)) => fs::canonicalize(model).map_err(|error| RecipeError::new(format!("cannot resolve report path {}: {error}", model.display())))?,
+			(None, None) => return Err(RecipeError::new("data source path is absent")),
+		};
 		Ok(format!("{}:{}", local_host()?, path.display()))
 	}
 	pub fn target(mut self, target: impl IntoDataSources) -> Self {
@@ -31851,13 +31884,32 @@ fn prepare(data: &Data) -> Result<&Prepared> {
 		Err(error) => Err(error.clone()),
 	}
 }
+fn column_aliases(table: &Table, header: &str, column: usize, mut visit: impl FnMut(&str) -> bool) -> bool {
+	let numbered = header.rsplit_once('.').filter(|(_, row)| row.parse::<usize>().is_ok()).map(|(base, _)| base);
+	for part in std::iter::once(header).chain(numbered) {
+		if visit(part) || part.match_indices('.').any(|(at, _)| visit(&part[at + 1..])) { return true; }
+	}
+	visit(&format!("{}.{}", table.name, header)) || visit(&format!("col{}", column + 1)) || visit(&format!("{}.col{}", table.name, column + 1))
+}
 fn column_match(name: &str, table: &Table, header: &str, column: usize) -> bool {
-	name == header
-		|| name == format!("{}.{}", table.name, header)
-		|| name == format!("col{}", column + 1)
-		|| name == format!("{}.col{}", table.name, column + 1)
-		|| header.strip_suffix(name).is_some_and(|prefix| prefix.ends_with('.'))
-		|| header.rsplit_once('.').is_some_and(|(base, row)| row.parse::<usize>().is_ok() && (base == name || base.strip_suffix(name).is_some_and(|prefix| prefix.ends_with('.'))))
+	column_aliases(table, header, column, |alias| name == alias)
+}
+/// Resolve even a full vocabulary of output names in one pass over the
+/// columns. Several aliases may identify the same column.
+fn target_columns<'a>(tables: &[Table], targets: &'a [String]) -> HashMap<&'a str, Vec<(usize, usize)>> {
+	let mut by_name = targets.iter().map(|name| (name.as_str(), Vec::new())).collect::<HashMap<_, _>>();
+	if by_name.is_empty() { return by_name; }
+	for (table, value) in tables.iter().enumerate() {
+		for (column, header) in value.headers.iter().enumerate() {
+			column_aliases(value, header, column, |alias| {
+				if let Some(matches) = by_name.get_mut(alias) && matches.last() != Some(&(table, column)) {
+					matches.push((table, column));
+				}
+				false
+			});
+		}
+	}
+	by_name
 }
 impl FeatureSelection {
 	fn selects(&self, table: &Table, header: &str, column: usize) -> bool {
@@ -32120,18 +32172,17 @@ fn manifest_sample<'a>(root: &Path, value: &str, files: &'a [(PathBuf, Vec<u8>)]
 /// of decoded pixels per manifest row. Target columns remain ordinary named
 /// values, so split, save, resume, and inference preserve their row boundary.
 fn manifest_table(data: &Data, root: &Path, files: &[(PathBuf, Vec<u8>)], parsed: &[(PathBuf, Table)]) -> Result<Option<Table>> {
+	if files.len() < 2 { return Ok(None); }
 	for (_, table) in parsed {
-		let targets = data
-			.target
-			.iter()
-			.map(|name| table.headers.iter().enumerate().find(|(column, header)| column_match(name, table, header, *column)).map(|(column, _)| column))
-			.collect::<Option<Vec<_>>>();
+		let indices = target_columns(std::slice::from_ref(table), &data.target);
+		let targets = data.target.iter().map(|name| indices[name.as_str()].first().map(|&(_, column)| column)).collect::<Option<Vec<_>>>();
 		let Some(targets) = targets else { continue };
+		let selected = targets.iter().copied().collect::<std::collections::HashSet<_>>();
 		let mut inputs = table
 			.headers
 			.iter()
 			.enumerate()
-			.filter(|(column, header)| !targets.contains(column) && data.features.selects(table, header, *column))
+			.filter(|(column, header)| !selected.contains(column) && data.features.selects(table, header, *column))
 			.map(|(column, header)| (column, header.clone()))
 			.collect::<Vec<_>>();
 		if inputs.is_empty() || !inputs.iter().all(|(column, _)| table.rows.iter().all(|row| row.get(*column).and_then(|value| manifest_sample(root, value, files)).is_some())) {
@@ -32942,21 +32993,15 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 	}
 	let (mut selected, mut target_names) = (Vec::new(), Vec::new());
 	let _: &mut Vec<String> = &mut target_names;
+	let targets_by_name = target_columns(&tables, &data.target);
 	for name in &data.target {
-		let mut matches = Vec::new();
-		for (table, value) in tables.iter().enumerate() {
-			for (column, header) in value.headers.iter().enumerate() {
-				if column_match(name, value, header, column) {
-					matches.push((table, column));
-				}
-			}
-		}
+		let matches = &targets_by_name[name.as_str()];
 		if matches.len() != 1 {
 			let grouped = !matches.is_empty()
 				&& matches.iter().all(|(table, column)| tables[*table].headers[*column].rsplit_once('.').is_some_and(|(base, suffix)| base == name && suffix.parse::<usize>().is_ok()));
 			require(grouped, format!("target {name:?} must identify exactly one feature or a numbered group"))?;
 			target_names.extend(matches.iter().map(|(table, column)| tables[*table].headers[*column].clone()));
-			selected.extend(matches);
+			selected.extend_from_slice(matches);
 			continue;
 		}
 		target_names.push(name.clone());
@@ -32967,10 +33012,11 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 	for table in &tables {
 		require(table.rows.len() == row_count, format!("table {:?} expected {row_count} positionally aligned rows, received {}", table.name, table.rows.len()))?
 	}
+	let selected_columns = selected.iter().copied().collect::<std::collections::HashSet<_>>();
 	let mut columns = Vec::new();
 	for (table, value) in tables.iter().enumerate() {
 		for (column, header) in value.headers.iter().enumerate() {
-			if !selected.contains(&(table, column)) && data.features.selects(value, header, column) {
+			if !selected_columns.contains(&(table, column)) && data.features.selects(value, header, column) {
 				let kind = match confirmed.as_ref().filter(|schema| schema.parse == "table") {
 					Some(schema) => confirmed_feature(value, column, &schema.columns[column].1, source_table_rows)?,
 					None => infer_feature(value, column, source_table_rows),
@@ -34388,10 +34434,12 @@ fn merge_captures(tables: Vec<(PathBuf, Table)>, targets: &[String]) -> Result<V
 	Ok(vec![Table { name: "data".to_owned(), headers, declared: true, rows, attention: None, path: PathBuf::new() }])
 }
 fn merge_partitions(mut tables: Vec<Table>, targets: &[String], features: &FeatureSelection) -> Result<Vec<Table>> {
-	if targets.is_empty() || targets.iter().any(|target| target.contains('.')) {
+	if tables.len() < 2 || targets.is_empty() || targets.iter().any(|target| target.contains('.')) {
 		return Ok(tables);
 	}
-	let members = tables.iter().enumerate().filter_map(|(index, table)| targets.iter().all(|target| target_column(table, target).is_some()).then_some(index)).collect::<Vec<_>>();
+	let members = tables.iter().enumerate().filter_map(|(index, table)| {
+		target_columns(std::slice::from_ref(table), targets).values().all(|columns| !columns.is_empty()).then_some(index)
+	}).collect::<Vec<_>>();
 	if members.len() < 2 {
 		return Ok(tables);
 	}
@@ -37340,7 +37388,7 @@ impl Train {
 			if let Some(estimator) = model.blocks.iter().find_map(first_estimator) {
 				return Err(RecipeError::new(format!("a RAT proposer cannot contain {}: estimators fit labeled rows, and a proposal has no labels", estimator.name)));
 			}
-			if data.autoregressive && data.sources.is_empty() {
+			if data.autoregressive && data.sources.is_empty() && data.file.is_none() {
 				return self.try_run_stateful_rat(model, data, command, started);
 			}
 			let prepared = prepare_command_data(data)?;
@@ -37350,7 +37398,18 @@ impl Train {
 			}
 			return self.try_run_rat(model, data, &prepared, command, gpu, config, started);
 		}
-		let prepared = prepare(data)?;
+		// Resolve the same last-position and file adaptations that inference binds.
+		let file_model = data.file.as_ref().map(|file| explicit_bound(file, model, true)).transpose()?;
+		let model = file_model.as_ref().map_or(model, |bound| &bound.model);
+		let bound = file_model.as_ref().map(|bound| bound.file.bound(&bound.plan)).transpose()?;
+		let owned;
+		let prepared = match bound {
+			Some(bound) => {
+				owned = Prepared { bound: Some(bound), ..prepare_data(data)? };
+				&owned
+			}
+			None => prepare(data)?,
+		};
 		let training_rows = ((prepared.source_rows as f64) * data.split).floor() as usize;
 		require(training_rows != 0 && training_rows <= prepared.source_rows, "split must select training rows")?;
 		let (gpus, mut config) = (selected_gpus()?, Config::load()?);

@@ -206,14 +206,13 @@ step = 256
 
 [precision.stored]
 fp8 = "e4m3"
-train = "fp32"
 tolerance = 0.05
 exact-cpu = true
 sum = "fp32"
 embed = "fp32"
 attn = "fp32"
 rope = "fp32"
-kv = "fp16"
+kv = "fp32"
 atvn = "fp32"
 norm = "fp32"
 res = "fp32"
