@@ -6347,7 +6347,7 @@ ret void
 ; fma(S, ms, vs), and the output the accumulator times one over the sum.
 define internal void @attention_online_query(ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %kv.context,
 i64 %row.stride, i64 %row.cache, i64 %output.row, i32 %head, i32 %position, i32 %heads, i32 %kv.heads, i32 %value.heads,
-i32 %width, i32 %length, i1 %unscaled, i32 %buffer.length, i32 %buffer.origin) #1 {
+i32 %width, i32 %length, i1 %unscaled, i1 %round.values, i32 %buffer.length, i32 %buffer.origin) #1 {
 entry:
 %q16 = alloca [256 x RECIPE_KV], align RECIPE_KV_ALIGN, addrspace(5)
 %values = alloca [256 x RECIPE_STATE], align RECIPE_STATE_ALIGN, addrspace(5)
@@ -6542,7 +6542,10 @@ br i1 %vd.more, label %value.step, label %key.finish
 value.step:
 %values.ptr = getelementptr RECIPE_STATE, ptr addrspace(5) %values, i32 %vd
 %acc = load RECIPE_STATE, ptr addrspace(5) %values.ptr, align RECIPE_STATE_ALIGN
-%acc.scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %acc, RECIPE_STATE %ms)
+%acc.scaled.raw = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %acc, RECIPE_STATE %ms)
+%acc.scaled.kv = call RECIPE_KV @recipe.kv.from.state(RECIPE_STATE %acc.scaled.raw)
+%acc.scaled.rounded = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %acc.scaled.kv)
+%acc.scaled = select i1 %round.values, RECIPE_STATE %acc.scaled.rounded, RECIPE_STATE %acc.scaled.raw
 %acc.base = select i1 %greater, RECIPE_STATE %acc.scaled, RECIPE_STATE %acc
 %vd.wide = zext i32 %vd to i64
 %vd.offset = mul i64 %vd.wide, %length.wide
@@ -6553,7 +6556,10 @@ value.step:
 %v.kv = load RECIPE_KV, ptr addrspace(1) %v.ptr, align RECIPE_KV_ALIGN
 %v.value = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %v.kv)
 %acc.next.raw = call RECIPE_STATE @recipe.state.madd(RECIPE_STATE %acc.base, RECIPE_STATE %v.value, RECIPE_STATE %vs)
-store RECIPE_STATE %acc.next.raw, ptr addrspace(5) %values.ptr, align RECIPE_STATE_ALIGN
+%acc.next.kv = call RECIPE_KV @recipe.kv.from.state(RECIPE_STATE %acc.next.raw)
+%acc.next.rounded = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %acc.next.kv)
+%acc.next = select i1 %round.values, RECIPE_STATE %acc.next.rounded, RECIPE_STATE %acc.next.raw
+store RECIPE_STATE %acc.next, ptr addrspace(5) %values.ptr, align RECIPE_STATE_ALIGN
 %vd.next = add i32 %vd, 1
 br label %value.loop
 key.finish:
@@ -6592,7 +6598,7 @@ ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly 
 ptr addrspace(1) nocapture writeonly %output, ptr addrspace(1) %context, ptr addrspace(1) %kv.context, i1 %carry,
 i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %query.begin, i32 %query.span, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
 i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width, i32 %select.block, double %epsilon,
-i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1 %online, i32 %buffer.length, i32 %buffer.origin ) #3 { entry:
+i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1 %online, i1 %round.values, i32 %buffer.length, i32 %buffer.origin ) #3 { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
@@ -6719,7 +6725,7 @@ online.query.step:
 %oq.output.row = mul i64 %oq.row.wide, %from.global
 call void @attention_online_query(ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %kv.context,
 i64 %oq.row.stride, i64 %oq.row.cache, i64 %oq.output.row, i32 %oq.head, i32 %oq.position, i32 %heads, i32 %kv.heads, i32 %value.heads,
-i32 %head.width, i32 %length, i1 %unscaled, i32 %buffer.length, i32 %buffer.origin)
+i32 %head.width, i32 %length, i1 %unscaled, i1 %round.values, i32 %buffer.length, i32 %buffer.origin)
 %oq.next = add i32 %oq, %threads
 br label %online.query.loop
 job.loop:

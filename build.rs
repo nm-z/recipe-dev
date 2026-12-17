@@ -1648,7 +1648,22 @@ fn precision_profiles(manifest: &str) -> BuildResult<(String, String)> {
 		let (key, value) = (key.trim(), value.trim().trim_matches('"'));
 		match section.as_deref() {
 			Some("precision") if key == "default-config" => default = Some(value.to_owned()),
-			Some(name) if name.starts_with("precision.") => profiles.last_mut().expect("a precision table is open").1.push(format!("{key}={value}")),
+			Some(name) if name.starts_with("precision.") => {
+				let (current, earlier) = profiles.split_last_mut().expect("a precision table is open");
+				if key == "extends" {
+					if !current.1.is_empty() { return Err(io::Error::other(format!("[{name}] must declare extends first")).into()); }
+					let parent = earlier.iter().find(|(base, _)| base == value)
+						.ok_or_else(|| io::Error::other(format!("[{name}] extends missing or later precision table {value}")))?;
+					current.1.clone_from(&parent.1);
+				} else {
+					let entry = format!("{key}={value}");
+					if let Some(previous) = current.1.iter_mut().find(|pair| pair.split_once('=').is_some_and(|(k, _)| k == key)) {
+						*previous = entry;
+					} else {
+						current.1.push(entry);
+					}
+				}
+			}
 			_ => {}
 		}
 	}
