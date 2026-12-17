@@ -2074,6 +2074,34 @@ fn encode_floats(values: &[f64], precision: Compute) -> Vec<u8> {
 	values.iter().flat_map(|value| precision.pack(*value).to_le_bytes().into_iter().take(bytes)).collect()
 }
 
+/// Store a multi-output batch in prediction order, followed by its label
+/// count and a permutation with the observed components first. Reduction
+/// visits just that prefix. The backward pass clears the remaining seeds.
+fn encode_targets(values: &[f64], width: usize, precision: Compute) -> Result<(Vec<u8>, usize)> {
+	if values.is_empty() { return Ok((encode_floats(&[0.0], precision), 0)); }
+	if width == 1 { return Ok((encode_floats(values, precision), values.len())); }
+	narrow(values.len(), "target components")?;
+	let mut indices = vec![0_u32; values.len()];
+	let (mut count, mut tail) = (0, values.len());
+	let mut dense = Vec::with_capacity(values.len());
+	for (index, &value) in values.iter().enumerate() {
+		if value.is_finite() {
+			indices[count] = index as u32;
+			count += 1;
+			dense.push(value);
+		} else {
+			tail -= 1;
+			indices[tail] = index as u32;
+			dense.push(0.0);
+		}
+	}
+	require(count > 0, "target batch has no observed components")?;
+	let mut bytes = encode_floats(&dense, precision);
+	bytes.extend((count as u32).to_le_bytes());
+	bytes.extend(indices.into_iter().flat_map(u32::to_le_bytes));
+	Ok((bytes, count))
+}
+
 /// The stored representation a packed node keeps, or `None` when the node decodes at
 /// load. A gather's table is its context rather than a weight span, so it never packs.
 fn runtime_stored_weight(graph: &Graph, index: usize, inference: bool) -> Option<&StoredWeight> {
@@ -8334,7 +8362,17 @@ impl NativeModelIr {
 		let mut ir = String::new();
 		let zero = native_literal(state_precision, state_ty, 0.0);
 		let one = native_literal(state_precision, state_ty, 1.0);
-		ir.push_str(&format!("%prediction.base = getelementptr i8, {pointer} %values, i64 {prediction_offset}\n%prediction = bitcast {pointer} %prediction.base to {pointer}\n%metric.ptr = getelementptr {state_ty}, {pointer} %metrics, i32 0\n%loss.count = mul i32 %rows, {output}\n%loss.leader = icmp eq i32 %tid, 0\nbr i1 %loss.leader, label %loss.entry, label %loss.wait\nloss.entry:\n"));
+		let target_index = if output == 1 {
+			"%loss.count = add i32 %loss.slots, 0".to_owned()
+		} else {
+			format!("%labels.count.ptr = getelementptr {model_ty}, {pointer} %targets, i32 %loss.slots\n%loss.count = load i32, {pointer} %labels.count.ptr, align 1\n%labels.index = getelementptr i32, {pointer} %labels.count.ptr, i32 1")
+		};
+		let label = |phase: &str| if output == 1 {
+			format!("%{phase}.index = add i32 %{phase}.p, 0")
+		} else {
+			format!("%{phase}.slot = getelementptr i32, {pointer} %labels.index, i32 %{phase}.p\n%{phase}.index = load i32, {pointer} %{phase}.slot, align 1")
+		};
+		ir.push_str(&format!("%prediction.base = getelementptr i8, {pointer} %values, i64 {prediction_offset}\n%prediction = bitcast {pointer} %prediction.base to {pointer}\n%metric.ptr = getelementptr {state_ty}, {pointer} %metrics, i32 0\n%loss.slots = mul i32 %rows, {output}\n{target_index}\n%loss.leader = icmp eq i32 %tid, 0\nbr i1 %loss.leader, label %loss.entry, label %loss.wait\nloss.entry:\n"));
 		ir.push_str(&format!("%loss.items = call {state_ty} @recipe.state.from.u32{v}(i32 %loss.count)\n"));
 		if loss.0 <= 1 {
 			ir.push_str(&format!("%loss.normalizer = call {state_ty} @recipe.state.sqrt{v}({state_ty} %loss.items)\n"));
@@ -8344,7 +8382,8 @@ impl NativeModelIr {
 		let target = "%loss.target";
 		let pred_ptr = "%loss.prediction.ptr";
 		let target_ptr = "%loss.target.ptr";
-		ir.push_str(&format!("{pred_ptr} = getelementptr {model_ty}, {pointer} %prediction, i32 %loss.p\n%loss.prediction.model = load {model_ty}, {pointer} {pred_ptr}, align {model_align}\n{prediction} = call {state_ty} @recipe.state.from.model{v}({model_ty} %loss.prediction.model)\n{target_ptr} = getelementptr {model_ty}, {pointer} %targets, i32 %loss.p\n%loss.target.model = load {model_ty}, {pointer} {target_ptr}, align {model_align}\n{target} = call {state_ty} @recipe.state.from.model{v}({model_ty} %loss.target.model)\n"));
+		let loss_index = label("loss");
+		ir.push_str(&format!("{loss_index}\n{pred_ptr} = getelementptr {model_ty}, {pointer} %prediction, i32 %loss.index\n%loss.prediction.model = load {model_ty}, {pointer} {pred_ptr}, align {model_align}\n{prediction} = call {state_ty} @recipe.state.from.model{v}({model_ty} %loss.prediction.model)\n{target_ptr} = getelementptr {model_ty}, {pointer} %targets, i32 %loss.index\n%loss.target.model = load {model_ty}, {pointer} {target_ptr}, align {model_align}\n{target} = call {state_ty} @recipe.state.from.model{v}({model_ty} %loss.target.model)\n"));
 		let threshold = loss_threshold(state_precision, state_ty)?;
 		let loss_value = emit_loss_value(&mut ir, v, loss, state_precision, state_ty, prediction, target, &threshold)?;
 		let contribution = if loss.0 <= 1 {
@@ -8370,9 +8409,10 @@ impl NativeModelIr {
 		} else {
 			zero.as_str()
 		};
-		ir.push_str(&format!("%adjoint.base = getelementptr i8, {pointer} %adjoints, i64 {adjoint_offset}\n%adjoint = bitcast {pointer} %adjoint.base to {pointer}\nbr label %seed.loop\nseed.loop:\n%seed.p = phi i32 [ %tid, %seed.prepare ], [ %seed.next, %seed.step ]\n%seed.more = icmp ult i32 %seed.p, %loss.count\nbr i1 %seed.more, label %seed.step, label %seed.done\nseed.step:\n%seed.pred.ptr = getelementptr {model_ty}, {pointer} %prediction, i32 %seed.p\n%seed.pred.model = load {model_ty}, {pointer} %seed.pred.ptr, align {model_align}\n%seed.pred = call {state_ty} @recipe.state.from.model{v}({model_ty} %seed.pred.model)\n%seed.target.ptr = getelementptr {model_ty}, {pointer} %targets, i32 %seed.p\n%seed.target.model = load {model_ty}, {pointer} %seed.target.ptr, align {model_align}\n%seed.target = call {state_ty} @recipe.state.from.model{v}({model_ty} %seed.target.model)\n",));
+		let seed_index = label("seed");
+		ir.push_str(&format!("%adjoint.base = getelementptr i8, {pointer} %adjoints, i64 {adjoint_offset}\n%adjoint = bitcast {pointer} %adjoint.base to {pointer}\nbr label %seed.loop\nseed.loop:\n%seed.p = phi i32 [ %tid, %seed.prepare ], [ %seed.next, %seed.step ]\n%seed.more = icmp ult i32 %seed.p, %loss.slots\nbr i1 %seed.more, label %seed.step, label %seed.done\nseed.step:\n{seed_index}\n%seed.pred.ptr = getelementptr {model_ty}, {pointer} %prediction, i32 %seed.index\n%seed.pred.model = load {model_ty}, {pointer} %seed.pred.ptr, align {model_align}\n%seed.pred = call {state_ty} @recipe.state.from.model{v}({model_ty} %seed.pred.model)\n%seed.target.ptr = getelementptr {model_ty}, {pointer} %targets, i32 %seed.index\n%seed.target.model = load {model_ty}, {pointer} %seed.target.ptr, align {model_align}\n%seed.target = call {state_ty} @recipe.state.from.model{v}({model_ty} %seed.target.model)\n",));
 		let gradient = emit_loss_gradient(&mut ir, v, loss, state_precision, state_ty, "%seed.pred", "%seed.target", &threshold, loss_value, "%loss.count")?;
-		ir.push_str(&format!("%seed.ptr = getelementptr {state_ty}, {pointer} %adjoint, i32 %seed.p\nstore {state_ty} {gradient}, {pointer} %seed.ptr, align {state_align}\n%seed.next = add i32 %seed.p, %threads\nbr label %seed.loop\nseed.done:\nbr label %metrics.done\nmetrics.done:\n"));
+		ir.push_str(&format!("%seed.ptr = getelementptr {state_ty}, {pointer} %adjoint, i32 %seed.index\n%seed.present = icmp ult i32 %seed.p, %loss.count\n%seed.selected = select i1 %seed.present, {state_ty} {gradient}, {state_ty} {zero}\nstore {state_ty} %seed.selected, {pointer} %seed.ptr, align {state_align}\n%seed.next = add i32 %seed.p, %threads\nbr label %seed.loop\nseed.done:\nbr label %metrics.done\nmetrics.done:\n"));
 		Ok(ir)
 	}
 
@@ -23831,7 +23871,6 @@ fn lower_estimator(graph: &mut Graph, estimator: &Estimator, data: &Prepared, ta
 	let base = graph.nodes.iter().filter(|node| node.op == Primitive::Predictor).count();
 	let restored = (0..width).map(|channel| data.fitted.get(base + channel).cloned()).collect::<Vec<_>>();
 	let inputs = if restored.iter().any(Option::is_none) {
-		(estimator.validate)(estimator.param, rows)?;
 		graph_inputs(graph, &data.samples, rows, gpu, config.precision)?
 	} else {
 		Vec::new()
@@ -23859,9 +23898,19 @@ fn lower_estimator(graph: &mut Graph, estimator: &Estimator, data: &Prepared, ta
 			surrogate.frozen.fill(1);
 			(program, surrogate)
 		} else {
-			let column_targets = (0..rows).map(|row| targets[row * width + channel]).collect::<Vec<_>>();
+			let mut column_targets = Vec::with_capacity(rows);
+			let mut samples = Vec::with_capacity(inputs.len());
+			for (sample, values) in inputs.chunks_exact(input.elements()).zip(targets.chunks_exact(width)).take(rows) {
+				if values[channel].is_finite() {
+					column_targets.push(values[channel]);
+					samples.extend_from_slice(sample);
+				}
+			}
+			let rows = column_targets.len();
+			require(rows != 0, format!("target column {} has no training labels", channel + 1))?;
+			(estimator.validate)(estimator.param, rows)?;
 			let prepared = Prepared {
-				samples: inputs.clone(),
+				samples,
 				targets: column_targets,
 				target_width: 1,
 				rows,
@@ -24480,6 +24529,7 @@ struct NativeTape {
 	samples: Buffer,
 	input_adjoint: Buffer,
 	targets: Buffer,
+	label_count: usize,
 	weights: Buffer,
 	frozen: Buffer,
 	timing: Mutex<TapeTiming>,
@@ -24741,7 +24791,7 @@ impl NativeTape {
 			graph.state.best_loss.as_slice().try_into().map_err(|_| RecipeError::new("saved loss state is invalid"))?
 		};
 		let step = narrow(graph.state.epoch, "optimizer epoch")? as u32;
-		let target_buffer = if targets.is_empty() { vec![0.0] } else { targets.to_vec() };
+		let (target_buffer, label_count) = encode_targets(targets, output, layout.output_precision)?;
 		let adjoints_bytes = if training { layout.adjoints_bytes.max(1) } else { 1 };
 		let input_adjoint_bytes = if training { checked_mul(samples.len(), layout.input_adjoint_precision.bytes(), "native input adjoint allocation")?.max(1) } else { 1 };
 		// A graph that starts with a gather reads its input as i32 token ids.
@@ -24884,7 +24934,8 @@ impl NativeTape {
 			batch_normalizations,
 			samples,
 			input_adjoint: Buffer { runtime: gpu, pointer: gpu.allocate(input_adjoint_bytes)?, bytes: input_adjoint_bytes, mapped: false, sealed: false },
-			targets: Buffer::upload_float(gpu, &target_buffer, layout.output_precision)?,
+			targets: Buffer::upload(gpu, &target_buffer)?,
+			label_count,
 			weights,
 			frozen: Buffer::upload(gpu, &frozen_mask)?,
 			timing: Mutex::new(TapeTiming::new(graph, gpu)?),
@@ -25242,7 +25293,9 @@ impl NativeTape {
 			let evaluation_count = checked_mul(self.capacity, input, "native evaluation sample allocation")?;
 			let target_count = checked_mul(self.capacity, output, "native evaluation target allocation")?;
 			let evaluation_samples = Buffer::upload_float(self.program.gpu, &vec![0.0; evaluation_count], self.program.artifact.layout.input_precision)?;
-			let evaluation_targets = Buffer::upload_float(self.program.gpu, &vec![0.0; target_count], self.program.artifact.layout.output_precision)?;
+			let target_bytes = checked_mul(target_count, self.program.artifact.layout.output_precision.bytes(), "evaluation label bytes")?;
+			let index_bytes = if output == 1 { 0 } else { checked_mul(target_count + 1, size_of::<u32>(), "evaluation label indices")? };
+			let evaluation_targets = Buffer::zeroed(self.program.gpu, checked_add(target_bytes, index_bytes, "evaluation target buffer")?)?;
 			let mut predictions = Vec::new();
 			let mut measured = Vec::new();
 			let mut row = first;
@@ -25250,12 +25303,13 @@ impl NativeTape {
 				let end = row.checked_add(self.capacity).map_or(rows, |end| end.min(rows));
 				self.rows = narrow(end - row, "native evaluation rows")? as u32;
 				evaluation_samples.write_float_bytes(0, &samples[row * input..end * input], self.program.artifact.layout.input_precision)?;
-				evaluation_targets.write_float_bytes(0, &targets[row * output..end * output], self.program.artifact.layout.output_precision)?;
+				let (bytes, count) = encode_targets(&targets[row * output..end * output], output, self.program.artifact.layout.output_precision)?;
+				evaluation_targets.write_bytes(0, &bytes)?;
 				self.values.clear()?;
 				for &(start, stop) in &self.context_resets {
 					self.contexts.clear_range(start, stop - start)?;
 				}
-				measured.push(self.metric_launch_with(evaluation_samples.pointer, evaluation_targets.pointer, config)?);
+				measured.push(EpochMetrics { count, ..self.metric_launch_with(evaluation_samples.pointer, evaluation_targets.pointer, config)? });
 				predictions.extend(self.predictions()?);
 				row = end;
 			}
@@ -25569,7 +25623,8 @@ impl NativeTape {
 	fn epoch_metrics(&self) -> Result<EpochMetrics> {
 		let values = self.metrics.download_float(EpochMetrics::VALUES, self.program.artifact.layout.output_adjoint_precision)?;
 		trace(&format!("epoch {} metric complete", self.step))?;
-		Ok(EpochMetrics::read(&values, self.rows as usize * self.output.elements(), f64::from_bits(self.last_device_seconds.load(Ordering::Acquire))))
+		let count = if self.output.elements() == 1 { self.rows as usize } else { self.label_count };
+		Ok(EpochMetrics::read(&values, count, f64::from_bits(self.last_device_seconds.load(Ordering::Acquire))))
 	}
 	fn metric_launch(&mut self, config: Config) -> Result<EpochMetrics> {
 		self.epoch_launch(0.0, config, EpochOperation::Metrics)?;
@@ -26315,7 +26370,7 @@ impl DeviceTape {
 			gpus.len() == 1 || !graph.nodes.iter().any(|node| node.op == Primitive::Normalize && node.argument[0] == 0.0),
 			"batch normalization computes whole-batch statistics, so this model trains on one device",
 		)?;
-		let (route, counts, placement) = select_route(gpus, graph, rows, loss, config)?;
+		let (route, counts, mut placement) = select_route(gpus, graph, rows, loss, config)?;
 		let (mut shards, mut start) = (Vec::new(), 0);
 		for (device, count) in route.iter().zip(&counts) {
 			let end = start + count;
@@ -26329,6 +26384,10 @@ impl DeviceTape {
 				Some(loss),
 			)?);
 			start = end;
+		}
+		if output > 1 {
+			let total = shards.iter().map(|part| part.label_count).sum::<usize>();
+			placement.shares = shards.iter().map(|part| part.label_count as f64 / total as f64).collect();
 		}
 		Ok(Self { devices: gpus.to_vec(), route, shards, placement })
 	}
@@ -32891,8 +32950,8 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 				*count += usize::from(tables[column.0].rows[row][column.1].is_empty());
 			}
 		} else if valid {
-			// One row is one sample whose target is the vector of its selected columns. A row
-			// missing any of them contributes nothing, exactly as a missing scalar target did.
+			// A partial label keeps its row. A missing component stays absent until
+			// the observed target indices are packed for the device.
 			let row_targets = selected
 				.iter()
 				.zip(&target_categories)
@@ -32902,8 +32961,9 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 						.or_else(|| value.and_then(|value| categories.iter().position(|category| category == value)).map(|value| value as f64))
 						.filter(|target| target.is_finite())
 				})
-				.collect::<Option<Vec<_>>>();
-			if let Some(row_targets) = row_targets {
+				.map(|value| value.unwrap_or(f64::NAN))
+				.collect::<Vec<_>>();
+			if row_targets.iter().any(|value| value.is_finite()) {
 				samples.extend_from_slice(&encoded);
 				targets.extend(row_targets);
 				for (count, column) in missing.iter_mut().zip(&columns) {
@@ -37184,6 +37244,9 @@ impl Train {
 		}
 		let probability = model.loss.0 >= 4;
 		let training_values = training_rows * prepared.target_width;
+		for channel in 0..prepared.target_width {
+			require(prepared.targets[..training_values].iter().skip(channel).step_by(prepared.target_width).any(|value| value.is_finite()), format!("target column {} has no training labels", channel + 1))?;
+		}
 		let scale = probability.then(|| TargetScale::fit(&prepared.targets[..training_values]));
 		let target_values = prepared.targets.iter().map(|target| scale.map_or(*target, |scale| scale.encode(*target))).collect::<Vec<_>>();
 		let (run, mut graph) = (RUN.fetch_add(1, Ordering::Relaxed) + 1, compile(model, prepared, &target_values, training_rows, gpu, config, true)?);
@@ -37192,8 +37255,7 @@ impl Train {
 		if let Some(scale) = scale
 			&& let Some(offset) = output_bias_offset(&graph)
 		{
-			for channel in 0..prepared.target_width {
-				let mean = target_values[..training_values].iter().skip(channel).step_by(prepared.target_width).sum::<f64>() / training_rows as f64;
+			for (channel, mean) in target_means(&target_values, prepared.target_width, training_rows).into_iter().enumerate() {
 				graph.parameters[offset + channel] = scale.logit(mean);
 			}
 		}
