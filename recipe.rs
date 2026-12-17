@@ -19170,7 +19170,7 @@ fn adds_bos_token(file: &Gguf) -> bool {
 fn token_groups(coder: &Tokenizer, ids: &[u32]) -> Result<Vec<Vec<u32>>> {
 	let groups = coder.encode_words(&coder.decode(ids));
 	let encoded = groups.concat();
-	let reproduced = encoded == ids || coder.bos().is_some_and(|bos| ids.first() == Some(&bos) && encoded.get(1..) == Some(ids) && encoded.first() == Some(&bos));
+	let reproduced = encoded == ids || coder.bos().is_some_and(|bos| encoded.get(1..) == Some(ids) && encoded.first() == Some(&bos));
 	require(reproduced, "token ids do not round-trip through the tokenizer; pass the text instead")?;
 	Ok(if encoded == ids { groups } else { groups.into_iter().skip(1).collect() })
 }
@@ -20033,11 +20033,12 @@ impl TextScore {
 		let ids = groups.concat();
 		require(ids.len() >= 2, "scoring needs at least two tokens")?;
 		require(ids.len() <= positions, format!("{} scored tokens exceed {positions} output positions", ids.len()))?;
-		require(logits.len() >= channels * positions, format!("native output has {} values, expected at least {}", logits.len(), channels * positions))?;
+		let values = channels.checked_mul(positions).ok_or_else(|| RecipeError::new("scoring output dimensions overflow"))?;
+		require(logits.len() >= values, format!("native output has {} values, expected at least {values}", logits.len()))?;
+		require(ids.iter().all(|id| (*id as usize) < channels), format!("token ids exceed the {channels} output channels"))?;
 		let mut tokens = Vec::with_capacity(ids.len() - 1);
 		for position in 0..ids.len() - 1 {
 			let id = ids[position + 1];
-			require((id as usize) < channels, format!("token id {id} is outside the {channels} output channels"))?;
 			let column = (0..channels).map(|channel| logits[channel * positions + position]).collect::<Vec<_>>();
 			require(column.iter().all(|value| value.is_finite()), format!("nonfinite logit at position {position}"))?;
 			let max = column.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -20046,7 +20047,7 @@ impl TextScore {
 			tokens.push(TokenScore {
 				id,
 				piece: text(&ids[position + 1..position + 2]),
-				logprob: target - (max + sum.ln()),
+				logprob: (target - max) - sum.ln(),
 				rank: 1 + column.iter().filter(|value| **value > target).count(),
 			});
 		}
@@ -22644,15 +22645,14 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 		_ => None,
 	}
 	.ok_or_else(|| RecipeError::new(format!("{} computes in int{}, which has no block storage; int8 and int4 do", node.identity(index), format.bits)))?;
-	// A Q4_K plane already is the canonical int4 inner layout. Mixed Q4_K/Q6_K
-	// nodes remain together until the load kernel can emit multiple target
-	// layouts for one node; every single noncanonical plane converts at load.
+	// Native Q4_K and Q6_K planes already have an int8 dot layout, including
+	// mixed nodes. Keep their checkpoint weights.
 	let kept = graph.stored.get(index).and_then(Option::as_ref).filter(|weight| {
 		if !weight.codebook.is_empty() || weight.segments.is_empty() { return false; }
 		let codecs = weight.segments.iter().filter_map(|(span, _)| span.spec().map(|spec| spec.codec)).collect::<Vec<_>>();
-		let mixed_k = format.bits == 8 && codecs.len() > 1 && codecs.contains(&StorageCodec::Q4K) && codecs.contains(&StorageCodec::Q6K) && codecs.iter().all(|codec| matches!(codec, StorageCodec::Q4K | StorageCodec::Q6K));
+		let native_k = format.bits == 8 && codecs.len() == weight.segments.len() && codecs.iter().all(|codec| matches!(codec, StorageCodec::Q4K | StorageCodec::Q6K));
 		let canonical = weight.segments.iter().all(|(span, _)| *span == storage || format.bits == 8 && span.spec().is_some_and(|spec| spec.codec == StorageCodec::Q4K));
-		canonical || mixed_k
+		canonical || native_k
 	});
 	let kept = kept.map(|weight| weight.format);
 	let node = &mut graph.nodes[index];
