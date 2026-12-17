@@ -7562,7 +7562,7 @@ impl NativeModelIr {
 	}
 
 	/// The K-quant planes of a packed sum on the block path: one or two planes
-	/// of Q4_K (kind 1) or Q6_K (kind 2), the second plane's rows after the
+	/// of Q4_K (kind 1), Q6_K (kind 2) or Q5_K (kind 3), the second plane's rows after the
 	/// first's. Empty for a sum that takes another path.
 	fn block_planes(&self, backend: Backend, plan: &NodePlan) -> Vec<(u8, usize)> {
 		if !self.inference || !self.block_dot_fits(backend, plan) {
@@ -7579,6 +7579,7 @@ impl NativeModelIr {
 			let kind = match spec.codec {
 				StorageCodec::Q4K => 1,
 				StorageCodec::Q6K => 2,
+				StorageCodec::Q5K => 3,
 				_ => return Vec::new(),
 			};
 			if count % plan.node.input.channels != 0 {
@@ -7598,7 +7599,7 @@ impl NativeModelIr {
 			let node = index + 1;
 			let kind = |plane: usize| planes.get(plane).map_or(0, |(kind, _)| *kind);
 			let first_rows = planes[0].1 / plan.node.input.channels;
-			let first_bytes = planes[0].1 / 256 * if planes[0].0 == 1 { 144 } else { 210 };
+			let first_bytes = planes[0].1 / 256 * match planes[0].0 { 1 => 144, 3 => 176, _ => 210 };
 			kind_arms.push_str(&format!("i32 {node}, label %kind.n{node}\n"));
 			kind_bodies.push_str(&format!("kind.n{node}:\n%kind.n{node}.first = icmp eq i32 %plane, 0\n%kind.n{node}.value = select i1 %kind.n{node}.first, i32 {}, i32 {}\nret i32 %kind.n{node}.value\n", kind(0), kind(1)));
 			row_arms.push_str(&format!("i32 {node}, label %rows.n{node}\n"));
@@ -7615,7 +7616,7 @@ impl NativeModelIr {
 		let mut arms = String::new();
 		if self.inference {
 			for (index, plan) in self.plans.iter().enumerate() {
-				let q4k = self.block_planes(backend, plan).iter().any(|(kind, _)| *kind == 1);
+				let q4k = self.block_planes(backend, plan).iter().any(|(kind, _)| matches!(*kind, 1 | 3));
 				if q4k {
 					arms.push_str(&format!("i32 {}, label %q4k.yes\n", index + 1));
 				}
@@ -19136,6 +19137,7 @@ impl Infer {
 			path: data.report_path()?,
 			formats: placed.format_report()?,
 			memory: placed.memory_report()?,
+			peak_resident_bytes: peak_resident_bytes(),
 			dead_buffers: memory.iter().map(|memory| memory.dead_buffers).sum(),
 			dead_bytes: memory.iter().map(|memory| memory.dead).sum(),
 			defaulted: ReportLines::new(bound.plan.defaulted().iter().cloned()),
@@ -19912,6 +19914,15 @@ impl GgufReport {
 	}
 }
 
+/// Linux reports the lifetime resident high-water mark in KiB. Other
+/// platforms and systems without procfs leave the measurement unavailable.
+fn peak_resident_bytes() -> Option<u64> {
+	if !cfg!(target_os = "linux") { return None; }
+	let status = fs::read_to_string("/proc/self/status").ok()?;
+	let high = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))?;
+	high.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
+}
+
 pub struct InferenceReport {
 	/// File observations from this run, distinct from captured execution buffers.
 	pub gguf: GgufReport,
@@ -19919,6 +19930,8 @@ pub struct InferenceReport {
 	pub path: String,
 	pub formats: ReportLines,
 	pub memory: ReportLines,
+	/// Process peak RSS through inference, including file mappings, when available.
+	pub peak_resident_bytes: Option<u64>,
 	/// Planned buffers containing dead storage as defined by `DeviceMemory::dead`.
 	pub dead_buffers: usize,
 	/// Dead storage bytes already included in the reported memory allocations.
@@ -22644,15 +22657,11 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 		_ => None,
 	}
 	.ok_or_else(|| RecipeError::new(format!("{} computes in int{}, which has no block storage; int8 and int4 do", node.identity(index), format.bits)))?;
-	// A Q4_K plane already is the canonical int4 inner layout. Mixed Q4_K/Q6_K
-	// nodes remain together until the load kernel can emit multiple target
-	// layouts for one node; every single noncanonical plane converts at load.
+	// K-block weights have their own dot products against int8 activations.
+	// Retain the file's packed bytes for single and mixed projection planes.
 	let kept = graph.stored.get(index).and_then(Option::as_ref).filter(|weight| {
 		if !weight.codebook.is_empty() || weight.segments.is_empty() { return false; }
-		let codecs = weight.segments.iter().filter_map(|(span, _)| span.spec().map(|spec| spec.codec)).collect::<Vec<_>>();
-		let mixed_k = format.bits == 8 && codecs.len() > 1 && codecs.contains(&StorageCodec::Q4K) && codecs.contains(&StorageCodec::Q6K) && codecs.iter().all(|codec| matches!(codec, StorageCodec::Q4K | StorageCodec::Q6K));
-		let canonical = weight.segments.iter().all(|(span, _)| *span == storage || format.bits == 8 && span.spec().is_some_and(|spec| spec.codec == StorageCodec::Q4K));
-		canonical || mixed_k
+		weight.segments.iter().all(|(span, _)| *span == storage || format.bits == 8 && span.spec().is_some_and(|spec| matches!(spec.codec, StorageCodec::Q4K | StorageCodec::Q5K | StorageCodec::Q6K)))
 	});
 	let kept = kept.map(|weight| weight.format);
 	let node = &mut graph.nodes[index];
@@ -27288,6 +27297,13 @@ impl Buffer {
 		}
 		if !staged.is_empty() {
 			self.write_bytes(checked_add(offset, start, "GPU run write")?, &staged)?;
+		}
+		// CPU uploads are synchronous. Drop the private read-only file pages
+		// after the copy so the two full weight sets need not be resident.
+		#[cfg(target_os = "linux")]
+		if self.runtime.backend == Backend::Cpu {
+			const MADV_DONTNEED: i32 = 4;
+			stored.advise(MADV_DONTNEED);
 		}
 		Ok(())
 	}

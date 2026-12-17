@@ -56,6 +56,9 @@ fn main() {
 	} else {
 		infer.chat([time, pp, tg, input, out, cached]).run(&model, &data)
 	};
+	if let Some(bytes) = report.peak_resident_bytes {
+		println!("peak resident bytes {bytes}");
+	}
 	if let Some(score) = &report.score {
 		for token in &score.tokens {
 			println!("token {} {:?} {:.12} {}", token.id, token.piece, token.logprob, token.rank);

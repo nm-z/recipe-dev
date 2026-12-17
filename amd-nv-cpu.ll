@@ -1258,8 +1258,9 @@ i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m,
 %plane.base = call i64 @recipe.model.plane.base(i32 %decode)
 %plane.kind.0 = call i32 @recipe.model.plane.kind(i32 %decode, i32 0)
 %plane.kind.1 = call i32 @recipe.model.plane.kind(i32 %decode, i32 1)
-%plane.0.q4 = icmp eq i32 %plane.kind.0, 1
-%plane.1.q4 = icmp eq i32 %plane.kind.1, 1
+; K kinds 1 and 3 share the scale/minimum layout and nibble data.
+%plane.0.q4 = trunc i32 %plane.kind.0 to i1
+%plane.1.q4 = trunc i32 %plane.kind.1 to i1
 %plane.0.q6 = icmp eq i32 %plane.kind.0, 2
 %plane.1.q6 = icmp eq i32 %plane.kind.1, 2
 %q4.selector = or i1 %plane.0.q4, %plane.1.q4
@@ -1531,9 +1532,11 @@ job.step:
 %row.local.raw = sub i32 %channel.safe, %plane.rows
 %row.local = select i1 %row.second, i32 %row.local.raw, i32 %channel.safe
 %row.local.wide = zext i32 %row.local to i64
-%row.q4 = icmp eq i32 %row.kind, 1
+%row.q4 = trunc i32 %row.kind to i1
+%row.q5 = icmp eq i32 %row.kind, 3
 %row.q6 = icmp eq i32 %row.kind, 2
-%row.stride = select i1 %row.q4, i64 144, i64 210
+%row.nibble.stride = select i1 %row.q5, i64 176, i64 144
+%row.stride = select i1 %row.q4, i64 %row.nibble.stride, i64 210
 %row.blocks = udiv i32 %terms, 256
 %row.blocks.wide = zext i32 %row.blocks to i64
 %row.bytes = mul i64 %row.blocks.wide, %row.stride
@@ -1564,7 +1567,7 @@ q4b.loop:
 br i1 %q4b.more, label %q4b.step, label %q4b.exit
 q4b.step:
 %q4b.block.wide = zext i32 %q4b.block to i64
-%q4b.block.bytes = mul i64 %q4b.block.wide, 144
+%q4b.block.bytes = mul i64 %q4b.block.wide, %row.stride
 %q4b.byte = add i64 %row.base, %q4b.block.bytes
 %q4b.q8.offset = mul i64 %q4b.block.wide, %q8.block.record
 %q4b.q8 = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q4b.q8.offset
@@ -1586,7 +1589,7 @@ q4b.slice.loop:
 %q4b.s.more = icmp ult i32 %q4b.s, 16
 br i1 %q4b.s.more, label %q4b.slice.step, label %q4b.slice.done
 q4b.slice.step:
-%q4b.ints = call i64 @recipe.q4k.ints(ptr addrspace(1) %weights, i64 %q4b.byte, ptr addrspace(3) %q4b.q8, i32 %q4b.s)
+%q4b.ints = call i64 @recipe.q4k.ints(ptr addrspace(1) %weights, i64 %q4b.byte, ptr addrspace(3) %q4b.q8, i32 %q4b.s, i1 %row.q5)
 %q4b.ints.dot.wide = ashr i64 %q4b.ints, 32
 %q4b.ints.dot = trunc i64 %q4b.ints.dot.wide to i32
 %q4b.ints.min = trunc i64 %q4b.ints to i32
@@ -1744,9 +1747,9 @@ exact.q4.step:
 %exact.q4.block = add i32 %exact.q4.block.local, %chunk.k.blocks
 %exact.q4.slice.local = urem i32 %exact.q4.slice, 16
 %exact.q4.block.wide = zext i32 %exact.q4.block to i64
-%exact.q4.block.bytes = mul i64 %exact.q4.block.wide, 144
+%exact.q4.block.bytes = mul i64 %exact.q4.block.wide, %row.stride
 %exact.q4.byte.offset = add i64 %row.base, %exact.q4.block.bytes
-%exact.q4.loaded = call RECIPE_STATE @recipe.q4k.exact(ptr addrspace(1) %weights, i64 %exact.q4.byte.offset, ptr addrspace(3) %stage.tile, i32 %exact.q4.slice, i32 %chunk.pitch, i32 %exact.q4.slice.local)
+%exact.q4.loaded = call RECIPE_STATE @recipe.q4k.exact(ptr addrspace(1) %weights, i64 %exact.q4.byte.offset, ptr addrspace(3) %stage.tile, i32 %exact.q4.slice, i32 %chunk.pitch, i32 %exact.q4.slice.local, i1 %row.q5)
 %exact.q4.value = select i1 %channel.active, RECIPE_STATE %exact.q4.loaded, RECIPE_STATE %state.zero
 %exact.q4.sum.next = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %exact.q4.sum, RECIPE_STATE %exact.q4.value)
 %exact.q4.slice.next = add i32 %exact.q4.slice, 32
@@ -1820,11 +1823,11 @@ q4.sum.step:
 %q4.block = udiv i32 %q4.slice, 16
 %q4.slice.local = urem i32 %q4.slice, 16
 %q4.block.wide = zext i32 %q4.block to i64
-%q4.block.bytes = mul i64 %q4.block.wide, 144
+%q4.block.bytes = mul i64 %q4.block.wide, %row.stride
 %q4.byte.offset = add i64 %row.base, %q4.block.bytes
 %q4.q8.offset = mul i64 %q4.block.wide, %q8.block.record
 %q4.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q4.q8.offset
-%q4.loaded = call RECIPE_STATE @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %q4.byte.offset, ptr addrspace(3) %q4.q8.ptr, i32 %q4.slice.local)
+%q4.loaded = call RECIPE_STATE @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %q4.byte.offset, ptr addrspace(3) %q4.q8.ptr, i32 %q4.slice.local, i1 %row.q5)
 %q4.value.active = select i1 %channel.active, RECIPE_STATE %q4.loaded, RECIPE_STATE %state.zero
 %q4.sum.next = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %q4.sum, RECIPE_STATE %q4.value.active)
 %q4.slice.next = add i32 %q4.slice, %width
