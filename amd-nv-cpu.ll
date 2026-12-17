@@ -9087,4 +9087,4 @@ invalid: call void @llvm.trap() br label %exit exit: ret void } attributes #0 = 
 !4 = distinct !{!4, !1}
 !5 = distinct !{!5, !1}
 !6 = distinct !{!6, !7}
-!7 = !{!"llvm.loop.vectorize.enable", i1 false}
+!7 = !{!"llvm.loop.vectorize.width", i32 1}
