@@ -94,7 +94,6 @@ br i1 %peak.more, label %peak, label %scale
 scale:
 %nonzero = call i1 @recipe.state.ogt(RECIPE_STATE %largest, RECIPE_STATE %zero)
 %safe = select i1 %nonzero, RECIPE_STATE %largest, RECIPE_STATE %one
-%factor = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %levels, RECIPE_STATE %safe)
 %step.scale = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %largest, RECIPE_STATE %levels)
 br label %block
 block:
@@ -122,7 +121,8 @@ dot:
 %acc = phi i32 [ 0, %block ], [ %dot.next, %dot ]
 %item = call double @contraction_input(ptr addrspace(1) %input, i64 %input.base, i32 %position, i32 %term, i32 %kernel, i32 %length, i1 true)
 %value = call RECIPE_STATE @recipe.state.from.model(double %item)
-%scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %value, RECIPE_STATE %factor)
+%normalized = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %value, RECIPE_STATE %safe)
+%scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %normalized, RECIPE_STATE %levels)
 %rounded = call RECIPE_STATE @recipe.state.roundeven(RECIPE_STATE %scaled)
 %code = call i32 @recipe.state.to.s32(RECIPE_STATE %rounded)
 %relative = sub i32 %term, %first
