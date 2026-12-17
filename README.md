@@ -321,7 +321,9 @@ let placed = file.place_bound(&model, &plan, positions, &[]);
 
 `table` binds a mapped embedding by path. `tensor.rows(first, count).every(period)` selects periodic row views. `attention_from` names rotary factors; `attn(heads).window(positions)` selects the sliding window. `node(&[])` starts a node whose planes are all transformed; `values` appends a transformed plane to that node.
 
-A script names the file tensors a block reads. A delta block names its nine, an attention block its projections, biases, scales, rotary factors and indexer, a mixture-of-experts block its router, expert banks, selection bias and shared expert, a hyper-connection block its gate projections and head mixer, a per-layer embedding block its projections, scales and taps, and a normalization its scale.
+A script names the file tensors a block reads. A delta block names its nine, an attention block its projections, biases, scales, rotary factors and indexer, a mixture-of-experts block its router, expert banks, selection bias and shared expert, a hyper-connection block its gate projections and head mixer, a per-layer embedding block its projections, scales and taps, and a normalization its scale and, for `norm(layer)`, its bias.
+
+`norm(layer)` learns one scale and one bias per channel. A missing scale starts at one and a missing bias starts at zero. The file can set the denominator epsilon with `attention.layer_norm_epsilon`. A script can override it with `.e(...)`.
 
 ```rust
 let delta = recipe.model().delta(heads, kernel).keys(key_heads, state).values(state)
