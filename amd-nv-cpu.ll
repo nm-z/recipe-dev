@@ -2771,7 +2771,11 @@ ptr addrspace(1) %split.scratch, i32 %row.first, i32 %row.period, i32 %row.share
 %split.a = and i1 %split.fewer, %split.able
 %split.b = and i1 %split.whole, %split.plain
 %split = and i1 %split.a, %split.b
-%slices = udiv i32 %groups, %row.groups
+; Extra workgroups still join the barriers, but cannot write empty slices.
+; There is scratch for at most one partial per dot unit per row.
+%slices.available = udiv i32 %groups, %row.groups
+%slices.excess = icmp ugt i32 %slices.available, %units
+%slices = select i1 %slices.excess, i32 %units, i32 %slices.available
 %split.row.group = urem i32 %group, %row.groups
 %split.slice = udiv i32 %group, %row.groups
 %split.live = icmp ult i32 %split.slice, %slices
