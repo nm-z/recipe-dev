@@ -3025,16 +3025,25 @@ fn link_variant(module: &str, text: &str, suffix: &str) -> String {
 	out
 }
 
-fn template_path(mapping: &str, suffix: &str) -> Result<PathBuf> {
-	let key = if suffix.is_empty() { "default" } else { suffix };
-	let path = mapping
-		.split(';')
-		.find_map(|entry| entry.split_once('=').filter(|(name, _)| *name == key).map(|(_, path)| PathBuf::from(path)))
-		.ok_or_else(|| RecipeError::new(format!("native LLVM template {key:?} is absent")))?;
+static TEMPLATES: &[(&str, &str, &str, std::ops::Range<usize>)] = include!(concat!(env!("OUT_DIR"), "/template-index.rs"));
+
+fn template_source(backend: &str, key: &str) -> Result<String> {
+	let key = if key.is_empty() { "default" } else { key };
+	let (_, _, name, span) = TEMPLATES.iter().find(|(target, variant, ..)| *target == backend && *variant == key)
+		.ok_or_else(|| RecipeError::new(format!("native LLVM template {backend}/{key} is absent")))?;
 	if let Some(root) = std::env::var_os("RECIPE_TEMPLATE_ROOT") {
-		return Ok(PathBuf::from(root).join(path.file_name().ok_or_else(|| RecipeError::new("native template has no filename"))?));
+		let path = PathBuf::from(root).join(name);
+		return fs::read_to_string(&path).map_err(|error| RecipeError::new(format!("cannot read native LLVM template {}: {error}", path.display())));
 	}
-	Ok(path)
+	let lines = include_str!(concat!(env!("OUT_DIR"), "/template-lines"));
+	let spans = include_bytes!(concat!(env!("OUT_DIR"), "/template-spans"));
+	let mut ir = String::new();
+	for run in spans[span.clone()].chunks_exact(8) {
+		let begin = u32::from_le_bytes(run[..4].try_into().unwrap()) as usize;
+		let end = u32::from_le_bytes(run[4..].try_into().unwrap()) as usize;
+		ir.push_str(&lines[begin..end]);
+	}
+	Ok(ir)
 }
 
 fn backend_template(backend: Backend, precision: NativePrecision, matrix: Option<NativeMatrix>, kv: Option<Compute>) -> Result<String> {
@@ -3047,13 +3056,13 @@ fn backend_template(backend: Backend, precision: NativePrecision, matrix: Option
 	let base = if precision.source == "default" && !cache.is_empty() { "" } else { precision.source };
 	let suffix = format!("{base}{cache}");
 	let suffix = suffix.as_str();
-	let mapping = match backend {
-		Backend::Cpu => option_env!("RECIPE_CPU_IR").ok_or_else(|| RecipeError::new("CPU native LLVM templates are unavailable"))?,
-		Backend::Amd => option_env!("RECIPE_AMD_IR").ok_or_else(|| RecipeError::new("AMD native LLVM templates are unavailable"))?,
-		Backend::Nvidia => option_env!("RECIPE_NV_IR").ok_or_else(|| RecipeError::new("NVIDIA native LLVM templates are unavailable"))?,
+	let target = match backend {
+		Backend::Cpu => "cpu",
+		Backend::Amd => "amd",
+		Backend::Nvidia => "nv",
 	};
 	let key = matrix.map_or_else(|| suffix.to_owned(), |method| format!("{}{suffix}", method.key()));
-	let mut ir = fs::read_to_string(template_path(mapping, &key)?).map_err(|error| RecipeError::new(format!("cannot read native LLVM template: {error}")))?;
+	let mut ir = template_source(target, &key)?;
 	// Share NVIDIA contraction bodies to reduce PTX size and driver compilation time.
 	ir = ir.replace("RECIPE_CONTRACTION_BODY", if matches!(backend, Backend::Nvidia | Backend::Amd) { "#3" } else { "#1" });
 	Ok(ir)
@@ -28846,11 +28855,15 @@ pub fn run_remote_script(script: &Path, selection: &str, configuration: Option<&
 	let remote_recipe = format!("{}/recipe", directory.path);
 	copy_remote(host, script, &remote_script)?;
 	copy_remote(host, &std::env::current_exe().map_err(|error| RecipeError::new(format!("cannot locate recipe: {error}")))?, &remote_recipe)?;
-	let mut templates = std::collections::BTreeSet::new();
-	for (prefix, mapping) in [("cpu", option_env!("RECIPE_CPU_IR")), ("amd", option_env!("RECIPE_AMD_IR")), ("nv", option_env!("RECIPE_NV_IR"))] {
+	let override_root = std::env::var_os("RECIPE_TEMPLATE_ROOT").map(PathBuf::from);
+	let mut templates = Vec::new();
+	for prefix in ["cpu", "amd", "nv"] {
 		if names.iter().any(|name| name.split_once(':').unwrap().1.starts_with(prefix)) {
-			let mapping = mapping.ok_or_else(|| RecipeError::new(format!("this build has no {prefix} templates for {selection}")))?;
-			templates.extend(mapping.split(';').filter_map(|entry| entry.split_once('=').map(|(_, path)| path)));
+			let mut files = TEMPLATES.iter().filter(|(target, ..)| *target == prefix).peekable();
+			require(files.peek().is_some(), format!("this build has no {prefix} templates for {selection}"))?;
+			if let Some(root) = &override_root {
+				templates.extend(files.map(|(_, _, name, _)| root.join(name)));
+			}
 		}
 	}
 	if !templates.is_empty() {
@@ -28861,7 +28874,9 @@ pub fn run_remote_script(script: &Path, selection: &str, configuration: Option<&
 	let mut environment = std::env::vars().filter(|(name, _)| (name.starts_with("RECIPE_") || name.starts_with("RNJ_") || name == "TERM") && !matches!(name.as_str(), "RECIPE_DEVICE" | "RECIPE_BINARY" | "RECIPE_CONFIG")).collect::<Vec<_>>();
 	environment.push(("RECIPE_DEVICE".to_owned(), devices));
 	environment.push(("RECIPE_BINARY".to_owned(), remote_recipe));
-	environment.push(("RECIPE_TEMPLATE_ROOT".to_owned(), directory.path.clone()));
+	if let Some((_, root)) = environment.iter_mut().find(|(key, _)| key == "RECIPE_TEMPLATE_ROOT") {
+		*root = directory.path.clone();
+	}
 	if let Some(config) = configuration.map(str::to_owned).or_else(|| std::env::var("RECIPE_CONFIG").ok()) {
 		environment.push(("RECIPE_CONFIG".to_owned(), config));
 	}
