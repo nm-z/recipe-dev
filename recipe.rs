@@ -1771,6 +1771,9 @@ pub(crate) struct NativeLayout {
 	/// device clock per node, written by thread 0 as each node begins; a
 	/// traced forward reads them back and logs the time between nodes.
 	pub clocks: Option<usize>,
+	/// Five device timestamps per exchange under a trace: entry, completed
+	/// writes, posted flag, completed peer wait, and post-grid acquire.
+	pub exchange_clocks: Vec<Option<usize>>,
 	/// At inference, the byte offset in the context arena of the output node's
 	/// values at the last position a forward reached, one per output channel,
 	/// gathered on the device so a decode reads one column and not the tensor.
@@ -2472,6 +2475,11 @@ impl NativeLayout {
 		let clocks = if tracing() || tuned || (inference && timed) {
 			Some(context_plan.allocate(&[(checked_mul(graph.nodes.len().max(1) + 1, 8, "node clocks")?, BufferLifetime::Retained)], 8, 0, false)?)
 		} else { None };
+		let exchange_clocks = graph.nodes.iter().map(|node| {
+			if tracing() && node.op == Primitive::Exchange {
+				context_plan.allocate(&[(40, BufferLifetime::Retained)], 8, 0, false).map(Some)
+			} else { Ok(None) }
+		}).collect::<Result<Vec<_>>>()?;
 		let knobs = if tuned { Some(context_plan.allocate(&[(checked_mul(graph.nodes.len() + 2, 4, "lane knobs")?, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		let last_column = match graph.nodes.last().filter(|_| inference) {
 			Some(last) => Some(context_plan.allocate(&[(checked_mul(last.output.channels, output_precision.bytes(), "last output column")?, BufferLifetime::Retained)], 8, 0, false)?),
@@ -2481,7 +2489,7 @@ impl NativeLayout {
 		let split_bytes = graph.nodes.iter().filter(|node| matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut)).map(|node| node.output.channels.saturating_mul(node.input.channels.div_ceil(32)).saturating_mul(8)).max().unwrap_or(0);
 		let split_scratch = if inference && split_bytes != 0 { Some(context_plan.allocate(&[(split_bytes, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		let (dead_bytes, dead_buffers) = if inference { BufferPlan::unreused_dead_storage(&[&value_plan, &context_plan])? } else { (0, 0) };
-		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, last_column, split_scratch, knobs, kept })
+		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, exchange_clocks, last_column, split_scratch, knobs, kept })
 	}
 }
 
@@ -3353,6 +3361,11 @@ fn barrier(backend: Backend) -> &'static str {
 		Backend::Cpu => "call void @recipe.cpu.barrier()\n",
 		Backend::Amd | Backend::Nvidia => "call void @grid_barrier(i32 %threads)\n",
 	}
+}
+
+fn clock_stamp(backend: Backend, prefix: &str, slot: usize) -> String {
+	let pointer = pointer_type(backend);
+	format!("%{prefix}.zero = icmp eq i32 %tid, 0\nbr i1 %{prefix}.zero, label %{prefix}.mark, label %{prefix}.done\n{prefix}.mark:\n%{prefix}.value = call i64 @recipe.clock()\n%{prefix}.ptr = getelementptr i8, {pointer} %contexts, i64 {slot}\nstore i64 %{prefix}.value, {pointer} %{prefix}.ptr, align 8\nbr label %{prefix}.done\n{prefix}.done:\n")
 }
 
 fn ptr_gep(backend: Backend, base: &str, offset: usize, name: &str) -> String {
@@ -5350,6 +5363,8 @@ impl NativeModelIr {
 						half = half.max(checked_mul(checked_mul(plan.node.output.elements(), planes, "exchange planes")?, self.node_precision(&plan.node).model.bytes(), "exchange bytes")?);
 					}
 					let prefix = format!("n{index}.exchange");
+					let phases = self.layout.exchange_clocks[index];
+					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.entry.clock"), slot)); }
 					let exchanges = self.plans.iter().filter(|plan| plan.node.op == Primitive::Exchange).count();
 					let ordinal = self.plans[..index].iter().filter(|plan| plan.node.op == Primitive::Exchange).count();
 					// Another die's values reach machine RAM past this device's caches: a
@@ -5394,11 +5409,15 @@ impl NativeModelIr {
 					// fence then orders them all before its flag, as one fence per thread
 					// would at a thousand times the cost.
 					ir.push_str(barrier(backend));
+					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.post.clock"), slot + 8)); }
 					ir.push_str(&format!(
-						"%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.signal, label %{prefix}.posted\n{prefix}.signal:\nfence seq_cst\n%{prefix}.own.flag.offset = mul i64 {die}, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.own.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.own.flag.offset\nstore volatile i32 %{prefix}.next, {pointer} %{prefix}.own.flag, align 4\nfence seq_cst\nbr label %{prefix}.posted\n{prefix}.posted:\nbr i1 %{prefix}.leader, label %{prefix}.wait, label %{prefix}.signaled\n{prefix}.wait:\n%{prefix}.wait.die = phi i32 [ 0, %{prefix}.posted ], [ %{prefix}.wait.die, %{prefix}.wait.spin ], [ %{prefix}.wait.die.next, %{prefix}.wait.ready ]\n%{prefix}.wait.more = icmp ult i32 %{prefix}.wait.die, {dies}\nbr i1 %{prefix}.wait.more, label %{prefix}.wait.spin, label %{prefix}.waited\n{prefix}.wait.spin:\n%{prefix}.wait.wide = zext i32 %{prefix}.wait.die to i64\n%{prefix}.wait.offset = mul i64 %{prefix}.wait.wide, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.wait.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.wait.offset\n%{prefix}.wait.seen = call i32 asm sideeffect \"ld.global.cv.u32 $0, [$1];\", \"=r,l\"({pointer} %{prefix}.wait.flag)\n%{prefix}.wait.gap = sub i32 %{prefix}.wait.seen, %{prefix}.next\n%{prefix}.wait.done = icmp sge i32 %{prefix}.wait.gap, 0\nbr i1 %{prefix}.wait.done, label %{prefix}.wait.ready, label %{prefix}.wait\n{prefix}.wait.ready:\n%{prefix}.wait.die.next = add i32 %{prefix}.wait.die, 1\nbr label %{prefix}.wait\n{prefix}.waited:\nfence seq_cst\nbr label %{prefix}.signaled\n{prefix}.signaled:\n"
+						"%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.signal, label %{prefix}.posted\n{prefix}.signal:\nfence seq_cst\n%{prefix}.own.flag.offset = mul i64 {die}, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.own.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.own.flag.offset\nstore volatile i32 %{prefix}.next, {pointer} %{prefix}.own.flag, align 4\nfence seq_cst\n{signal_clock}br label %{prefix}.posted\n{prefix}.posted:\nbr i1 %{prefix}.leader, label %{prefix}.wait, label %{prefix}.signaled\n{prefix}.wait:\n%{prefix}.wait.die = phi i32 [ 0, %{prefix}.posted ], [ %{prefix}.wait.die, %{prefix}.wait.spin ], [ %{prefix}.wait.die.next, %{prefix}.wait.ready ]\n%{prefix}.wait.more = icmp ult i32 %{prefix}.wait.die, {dies}\nbr i1 %{prefix}.wait.more, label %{prefix}.wait.spin, label %{prefix}.waited\n{prefix}.wait.spin:\n%{prefix}.wait.wide = zext i32 %{prefix}.wait.die to i64\n%{prefix}.wait.offset = mul i64 %{prefix}.wait.wide, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.wait.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.wait.offset\n%{prefix}.wait.seen = call i32 asm sideeffect \"ld.global.cv.u32 $0, [$1];\", \"=r,l\"({pointer} %{prefix}.wait.flag)\n%{prefix}.wait.gap = sub i32 %{prefix}.wait.seen, %{prefix}.next\n%{prefix}.wait.done = icmp sge i32 %{prefix}.wait.gap, 0\nbr i1 %{prefix}.wait.done, label %{prefix}.wait.ready, label %{prefix}.wait\n{prefix}.wait.ready:\n%{prefix}.wait.die.next = add i32 %{prefix}.wait.die, 1\nbr label %{prefix}.wait\n{prefix}.waited:\n{peer_clock}fence seq_cst\nbr label %{prefix}.signaled\n{prefix}.signaled:\n",
+						signal_clock = phases.map(|slot| clock_stamp(backend, &format!("{prefix}.signal.clock"), slot + 16)).unwrap_or_default(),
+						peer_clock = phases.map(|slot| clock_stamp(backend, &format!("{prefix}.peer.clock"), slot + 24)).unwrap_or_default()
 					));
 					ir.push_str(barrier(backend));
 					ir.push_str("fence acquire\n");
+					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.wait.clock"), slot + 32)); }
 					emit_runtime_window_loop(&mut ir, index, "exchange.take", node.output, &window, |ir, _p, wide| {
 						if sum {
 							let mut total = String::new();
@@ -5992,11 +6011,7 @@ impl NativeModelIr {
 			// Stamp that boundary, so neighboring clock slots enclose one node's
 			// work rather than the next node's entry or the prior node's tail.
 			if let Some(clocks) = self.layout.clocks.filter(|_| !reverse) {
-				let pointer = pointer_type(backend);
-				ir.push_str(&format!(
-					"%clk.n{index}.zero = icmp eq i32 %tid, 0\nbr i1 %clk.n{index}.zero, label %clk.n{index}.mark, label %clk.n{index}.done\nclk.n{index}.mark:\n%clk.n{index}.value = call i64 @recipe.clock()\n%clk.n{index}.ptr = getelementptr i8, {pointer} %contexts, i64 {at}\nstore i64 %clk.n{index}.value, {pointer} %clk.n{index}.ptr, align 8\nbr label %clk.n{index}.done\nclk.n{index}.done:\n",
-					at = clocks + index * 8
-				));
+				ir.push_str(&clock_stamp(backend, &format!("clk.n{index}"), clocks + index * 8));
 			}
 			if reverse {
 				self.emit_cast_adjoints(backend, index, &mut ir)?;
@@ -10673,8 +10688,11 @@ mod tokenizer {
 		alphabet: [char; 256],
 		byte_of: HashMap<char, u8>,
 		family: Family,
+		gemma4: bool,
 		template: Option<String>,
 		add_bos: bool,
+		/// Whether `encode` prepends a space to the text at the start and after each added token, as llama.cpp does for a `llama` vocabulary.
+		add_prefix: bool,
 		add_eos: bool,
 		bos: Option<u32>,
 		eos: Option<u32>,
@@ -10685,7 +10703,10 @@ mod tokenizer {
 		pub(super) fn from_gguf(model: &Gguf) -> Result<Self> {
 			let text = |key: &str| model.value(key).and_then(GgufValue::text).ok_or_else(|| RecipeError::new(format!("{key} is absent")));
 			let kind = text("tokenizer.ggml.model")?;
-			let family = if kind == "gemma4" || kind == "llama" { Family::SentencePiece } else {
+			let gemma4 = kind == "gemma4";
+			// `llama` vocabularies prefix by default; a file turns it off with `tokenizer.ggml.add_space_prefix`, and `gemma4` never prefixes.
+			let add_prefix = kind == "llama" && !matches!(model.value("tokenizer.ggml.add_space_prefix"), Some(GgufValue::Bool(false)));
+			let family = if gemma4 || kind == "llama" { Family::SentencePiece } else {
 				require(kind == "gpt2", format!("tokenizer model {kind:?} is unsupported"))?;
 				Family::named(text("tokenizer.ggml.pre")?)?
 			};
@@ -10741,8 +10762,10 @@ mod tokenizer {
 				is_added,
 				bytes,
 				family,
+				gemma4,
 				template: model.value("tokenizer.chat_template").and_then(GgufValue::text).map(str::to_owned),
 				add_bos: adds_bos_token(model),
+				add_prefix,
 				add_eos: flag("tokenizer.ggml.add_eos_token"),
 				bos: special_id("tokenizer.ggml.bos_token_id"),
 				eos: special_id("tokenizer.ggml.eos_token_id"),
@@ -10805,7 +10828,7 @@ mod tokenizer {
 			(!self.is_added[merged as usize]).then_some((rank, merged))
 		}
 		fn encode_plain(&self, text: &str, output: &mut Vec<Vec<u32>>) {
-			let normalized = (self.family == Family::SentencePiece).then(|| text.replace(' ', "▁"));
+			let normalized = (self.family == Family::SentencePiece).then(|| if self.add_prefix && !text.is_empty() { format!("▁{}", text.replace(' ', "▁")) } else { text.replace(' ', "▁") });
 			let text = normalized.as_deref().unwrap_or(text);
 			for word in self.family.split(text) {
 				let mut symbols = if self.family == Family::SentencePiece {
@@ -10846,12 +10869,18 @@ mod tokenizer {
 		/// keep their own text.
 		pub fn decode(&self, ids: &[u32]) -> String {
 			let mut bytes = Vec::new();
+			// The prefix `encode` adds is not part of the text: the first piece after the start or an added token loses it.
+			let mut after_special = true;
 			for id in ids {
 				if self.is_added[*id as usize] {
 					bytes.extend(self.tokens[*id as usize].as_bytes());
+					after_special = true;
 					continue;
 				}
-				for symbol in self.tokens[*id as usize].chars() {
+				let token = self.tokens[*id as usize].as_str();
+				let token = if after_special && self.add_prefix { token.strip_prefix('▁').unwrap_or(token) } else { token };
+				after_special = false;
+				for symbol in token.chars() {
 					match self.byte_of.get(&symbol) {
 						Some(byte) => bytes.push(*byte),
 						None => bytes.extend(symbol.to_string().as_bytes()),
@@ -10868,7 +10897,7 @@ mod tokenizer {
 			self.prompt(messages, generation).unwrap_or_else(|error| panic!("{error}"))
 		}
 		pub fn prompt(&self, messages: &[(&str, &str)], generation: bool) -> Result<String> {
-			if self.family == Family::SentencePiece {
+			if self.gemma4 {
 				let mut prompt = String::new();
 				for (role, content) in messages {
 					let role = if *role == "assistant" { "model" } else if *role == "developer" { "system" } else { role };
@@ -12244,9 +12273,10 @@ mod bundle {
 				let window = (attention.window != 0).then(|| format!(",w={}", attention.window)).unwrap_or_default();
 				let factors = if attention.factors { ",f=1" } else { "" };
 				let unscaled = if attention.unscaled { ",s=1" } else { "" };
+				let attn_factor = if attention.attn_factor == 1.0f64.to_bits() { String::new() } else { format!(",a={}", attention.attn_factor) };
 				let yarn = attention.yarn.map_or_else(String::new, |(factor, context, fast, slow)| format!(",{},{},{},{}", f64::from_bits(factor), context, f64::from_bits(fast), f64::from_bits(slow)));
 				format!(
-					"attn,v3,{},{},{dims},{base},{},{},{},{},{},{},{},{score_dims},{layout}{yarn}{values}{window}{factors}{unscaled}",
+					"attn,v3,{},{},{dims},{base},{},{},{},{},{},{},{},{score_dims},{layout}{yarn}{values}{window}{factors}{unscaled}{attn_factor}",
 					attention.heads,
 					attention.keys,
 					index.heads,
@@ -12282,8 +12312,8 @@ mod bundle {
 			Operation::Embed(vocabulary, width) => format!("embed,{vocabulary},{width}"),
 			Operation::Dconv(kernel, dilation) => format!("dconv,{kernel},{dilation}"),
 			Operation::Delta(delta) => format!(
-				"delta,v4,{},{},{},{},{},{},{},{},{},{},{},{}",
-				delta.heads, delta.kernel, delta.key_heads, delta.key_width, delta.value_width, delta.output,
+				"delta,v5,{},{},{},{},{},{},{},{},{},{},{}",
+				delta.heads, delta.kernel, delta.key_heads, delta.key_width, delta.value_width,
 				delta.conv_activation.map_or("-".to_owned(), |activation| activation.code().to_string()),
 				delta.output_activation.map_or("-".to_owned(), |activation| activation.code().to_string()),
 				delta.decay_gate.map_or("-".to_owned(), |decay| decay.code().to_string()),
@@ -12368,6 +12398,7 @@ mod bundle {
 				};
 				let mut values = keys;
 				let (mut window, mut factors, mut unscaled) = (0, false, false);
+				let mut attn_factor = 1.0f64.to_bits();
 				for marker in first_marker.into_iter().chain(fields) {
 					if let Some(value) = marker.strip_prefix("v=") {
 						values = value.parse().map_err(|error| RecipeError::new(format!("invalid attention value heads: {error}")))?;
@@ -12377,6 +12408,8 @@ mod bundle {
 						factors = true;
 					} else if marker == "s=1" {
 						unscaled = true;
+					} else if let Some(value) = marker.strip_prefix("a=") {
+						attn_factor = value.parse().map_err(|error| RecipeError::new(format!("invalid attention scale: {error}")))?;
 					} else {
 						return Err(RecipeError::new("attention record has extra fields"));
 					}
@@ -12393,6 +12426,7 @@ mod bundle {
 					window,
 					factors,
 					unscaled,
+					attn_factor,
 				}))
 			}
 			"rnn" => Ok(Operation::Rnn(value_at(Some(rest), "RNN width")?)),
@@ -12468,10 +12502,10 @@ mod bundle {
 				fields.next().map(|field| value_at(Some(field), "depthwise convolution dilation")).transpose()?.unwrap_or(1),
 			)),
 			"delta" => {
-				require(fields.next() == Some("v4"), "saved delta record is not current format")?;
+				require(fields.next() == Some("v5"), "saved delta record is not current format")?;
 				let (heads, kernel) = (value_at(fields.next(), "delta heads")?, value_at(fields.next(), "delta kernel")?);
 				let (key_heads, key_width) = (value_at(fields.next(), "delta key heads")?, value_at(fields.next(), "delta key width")?);
-				let (value_width, output) = (value_at(fields.next(), "delta value width")?, value_at(fields.next(), "delta output width")?);
+				let value_width = value_at(fields.next(), "delta value width")?;
 				let conv_activation = fields.next().filter(|value| *value != "-").map(activation).transpose()?;
 				let output_activation = fields.next().filter(|value| *value != "-").map(activation).transpose()?;
 				let decay_gate = fields.next().filter(|value| *value != "-").map(activation).transpose()?;
@@ -12479,7 +12513,7 @@ mod bundle {
 				let qk_norm = normalization(fields.next(), "delta query/key normalization")?;
 				let value_norm = normalization(fields.next(), "delta value normalization")?;
 				require(fields.next().is_none(), "delta record has extra fields")?;
-				Ok(Operation::Delta(DeltaBlock { heads, kernel, key_heads, key_width, value_width, output, conv_activation, output_activation, decay_gate, write_gate, qk_norm, value_norm }))
+				Ok(Operation::Delta(DeltaBlock { heads, kernel, key_heads, key_width, value_width, conv_activation, output_activation, decay_gate, write_gate, qk_norm, value_norm }))
 			}
 			"ple" => {
 				let (heads, width) = (value_at(fields.next(), "per-layer embedding heads")?, value_at(fields.next(), "per-layer embedding width")?);
@@ -13730,10 +13764,12 @@ struct AttentionBlock {
 	factors: bool,
 	/// Whether attention uses the raw QK dot instead of dividing by sqrt(width).
 	unscaled: bool,
+	/// The scale the file names for rotary embedding, as float bits; 1.0 when it names none.
+	attn_factor: u64,
 }
 impl AttentionBlock {
 	fn new(heads: usize) -> Self {
-		Self { heads, keys: heads, values: heads, width: 0, rope: None, yarn: None, index: None, project: true, window: 0, factors: false, unscaled: false }
+		Self { heads, keys: heads, values: heads, width: 0, rope: None, yarn: None, index: None, project: true, window: 0, factors: false, unscaled: false, attn_factor: 1.0f64.to_bits() }
 	}
 
 
@@ -13748,7 +13784,6 @@ struct DeltaBlock {
 	key_heads: usize,
 	key_width: usize,
 	value_width: usize,
-	output: usize,
 	/// Activation applied after the causal convolution, named by the model.
 	conv_activation: Option<Activation>,
 	/// Activation applied to the output gate, named by the model.
@@ -13762,7 +13797,7 @@ struct DeltaBlock {
 }
 impl DeltaBlock {
 	fn new(heads: usize, kernel: usize) -> Self {
-		Self { heads, kernel, key_heads: 0, key_width: 0, value_width: 0, output: 0, conv_activation: None, output_activation: None, decay_gate: None, write_gate: None, qk_norm: None, value_norm: None }
+		Self { heads, kernel, key_heads: 0, key_width: 0, value_width: 0, conv_activation: None, output_activation: None, decay_gate: None, write_gate: None, qk_norm: None, value_norm: None }
 	}
 	/// The key heads and width, the value width, and the output width, resolved
 	/// against a block input of `channels`.
@@ -13778,7 +13813,7 @@ impl DeltaBlock {
 		let keys = if self.key_heads == 0 { self.heads } else { self.key_heads };
 		let key = if self.key_width == 0 { value } else { self.key_width };
 		require(keys != 0 && self.heads % keys == 0, "delta key head partition is invalid")?;
-		Ok((keys, key, value, if self.output == 0 { channels } else { self.output }))
+		Ok((keys, key, value, channels))
 	}
 }
 /// One per-layer embedding block: every token gathers `heads` rows of `width`
@@ -14195,7 +14230,7 @@ impl Block {
 	}
 	/// Names the GGUF tensor that scales the next unnamed normalization of this block.
 	pub fn scale_from(mut self, name: impl Into<String>) -> Self {
-		let normalizations = self.maps.iter().filter(|step| step.normalization().is_some_and(|mode| mode != BlockNormalization::L2)).count();
+		let normalizations = self.maps.iter().filter(|step| step.normalization() == Some(BlockNormalization::Rms)).count();
 		assert!(self.scale_tensors.len() < normalizations, "scale_from requires a preceding normalization with a scale");
 		self.scale_tensors.push(name.into());
 		self
@@ -14821,10 +14856,6 @@ impl Model {
 	/// Decay and write gates of the preceding delta block, named by the model.
 	pub fn delta_gates(&self, decay: Activation, write: Activation) -> Self {
 		self.delta_block("delta_gates", |delta| (delta.decay_gate, delta.write_gate) = (Some(decay), Some(write)))
-	}
-	/// Output width of the preceding `delta` block's closing projection.
-	pub fn out(&self, width: usize) -> Self {
-		self.delta_block("out", |delta| delta.output = width)
 	}
 	/// Rotary position embedding on the preceding `attn` block: the first `dims`
 	/// channels of every query and key head rotate by their position at
@@ -16895,8 +16926,8 @@ impl<const N: usize> IntoMetrics for [Metric; N] {
 	}
 }
 fn normalize_metrics(metrics: impl IntoIterator<Item = Metric>) -> Vec<Metric> {
-	const ALL: [Metric; 6] = [Run, Time, Epoch, R2, Loss, blck];
-	const DEV: [Metric; 4] = [tile, Score, Choices, Window];
+	const ALL: [Metric; 9] = [Run, Time, Epoch, R2, Loss, blck, Score, Choices, Window];
+	const DEV: [Metric; 10] = [Run, Time, Epoch, R2, Loss, blck, tile, Score, Choices, Window];
 	const ORDER: [Metric; 16] = [Run, Time, Epoch, R2, Loss, blck, tile, Score, Choices, Window, chat, debug, hc_values, log::metadata, log::tensors, log::ngram];
 	let mut selected = Vec::new();
 	for metric in metrics {
@@ -17184,6 +17215,8 @@ pub struct Binding {
 	/// Tensors of the file that no node reads.
 	unread: Vec<String>,
 	pub(crate) nodes: Vec<Vec<Plane>>,
+	/// Rotary factor groups with a long tensor: the group index, the long tensor, and the original context its graph must exceed.
+	rope_long: Vec<(usize, GgufTensor, usize)>,
 }
 /// One plane of a node's weight: a view of a stored tensor, or values the host
 /// rewrote once from a tensor the file stores in another parametrization, which
@@ -17223,6 +17256,14 @@ impl Binding {
 	pub fn tensors(&self) -> usize { self.tensors.len() }
 	/// Weighted nodes filled by the plan in lowering order.
 	pub fn nodes(&self) -> usize { self.nodes.len() }
+	/// The plan for a graph of `positions`. Factor groups whose graph exceeds the original context bind the long tensor.
+	fn for_positions(&self, positions: usize) -> Self {
+		let mut plan = self.clone();
+		for (group, long, original) in &self.rope_long {
+			if positions > *original { plan.nodes[*group] = vec![Plane::Mapped(long.clone())]; }
+		}
+		plan
+	}
 	/// Tensors bound as zeros or ones, as `zeros: name (why)`.
 	pub fn defaulted(&self) -> &[String] { &self.defaulted }
 	/// Tensors of the file that no node reads.
@@ -17324,9 +17365,14 @@ fn bound_graph(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], chan
 	let graph = bound_graph_on(model, blocks, plan, input, channels, device)?;
 	Ok((graph, device))
 }
+/// The attention scale the file names for rotary embedding, as float bits. A file that names none keeps the unscaled rotation.
+fn rope_attn_factor(file: &Gguf, architecture: &str) -> u64 {
+	file.value(&format!("{architecture}.rope.scaling.attn_factor")).and_then(GgufValue::float).unwrap_or(1.0).to_bits()
+}
 fn bound_graph_on(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], channels: usize, device: &'static Gpu) -> Result<Graph> {
 	require(channels != 0 && !input.is_empty() && input.len() % channels == 0, "the input is not a whole number of channel rows")?;
 	let shape = Shape { channels, length: input.len() / channels };
+	let plan = &plan.for_positions(shape.length);
 	let config = Config::load()?;
 	// A zero target width asks compile for the model's own output, so no
 	// projection onto a target is appended to a bound graph.
@@ -17992,6 +18038,15 @@ impl<'a> Builder<'a> {
 		self.mapped(vec![tensor]);
 		Ok(())
 	}
+	/// The gate and up projections of a feed-forward: two tensors, or one `ffn_up.weight` that stores the gate rows and then the up rows.
+	fn gate_and_up(&mut self, layer: usize, role: &str, inputs: usize, outputs: usize) -> Result<[Plane; 2]> {
+		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
+		if self.file.tensor(&name("ffn_gate.weight")).is_none() && self.file.tensor(&name("ffn_up.weight")).is_some_and(|tensor| tensor.shape == [inputs as u64, 2 * outputs as u64]) {
+			let fused = self.tensor(&name("ffn_up.weight"), role)?;
+			return Ok([Plane::Mapped(fused.rows(0, outputs)?.view()?), Plane::Mapped(fused.rows(outputs, outputs)?.view()?)]);
+		}
+		Ok([self.projection(&name("ffn_gate.weight"), role, inputs, outputs)?, self.projection(&name("ffn_up.weight"), role, inputs, outputs)?])
+	}
 	/// A projection `[inputs, outputs]` of the given name. A tensor the file lacks,
 	/// or stores in another shape, binds as zeros: the node takes its default
 	/// parameters and the rest of the model still runs.
@@ -18054,16 +18109,19 @@ impl<'a> Builder<'a> {
 		let (width, heads) = (dimensions.width, dimensions.heads);
 		let (kv, head, rope_dims, rope_base) = (dimensions.kv[layer], dimensions.head[layer], dimensions.rope_dims[layer], dimensions.rope_base[layer]);
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
-		let query = self.file.tensor(&name("attn_q.weight")).ok_or_else(|| RecipeError::new(format!("tensor {} is absent; block {layer} attention reads it", name("attn_q.weight"))))?;
-		let gated = query.shape.get(1).is_some_and(|outputs| *outputs as usize == 2 * heads * head);
+		let fused = self.file.tensor(&name("attn_q.weight")).is_none() && self.file.tensor(&name("attn_qkv.weight")).is_some();
+		let query = self.file.tensor(&name(if fused { "attn_qkv.weight" } else { "attn_q.weight" })).ok_or_else(|| RecipeError::new(format!("tensor {} is absent; block {layer} attention reads it", name("attn_q.weight"))))?;
+		let gated = !fused && query.shape.get(1).is_some_and(|outputs| *outputs as usize == 2 * heads * head);
 		let mut block = if gated { branch.attn_heads(heads) } else { branch.attn(heads) }.kv(kv).head(head);
 		let normalized = self.file.tensor(&name("attn_q_norm.weight")).is_some();
 		if normalized { block = block.qk(rms); }
 		block = block.rope(self.rope, rope_dims, rope_base);
+		let (short, attn_factor) = (self.file.tensor("rope_factors_short.weight").is_some(), rope_attn_factor(self.file, self.architecture));
 		block = block.edit(|model| {
 			let Operation::Attention(attention) = &mut model.blocks.last_mut().unwrap().operation else { unreachable!() };
 			attention.window = if dimensions.swa[layer] { dimensions.window } else { 0 };
-			attention.factors = !dimensions.swa[layer] && self.file.tensor("rope_freqs.weight").is_some();
+			attention.factors = short || (!dimensions.swa[layer] && self.file.tensor("rope_freqs.weight").is_some());
+			attention.attn_factor = attn_factor;
 		});
 		if let Some((index_heads, index_width, top_k)) = dimensions.indexer {
 			let block_size = dimensions.compression.get(layer).copied().filter(|ratio| *ratio != 0).unwrap_or(1);
@@ -18131,7 +18189,7 @@ impl<'a> Builder<'a> {
 		let (conv_activation, output_activation) = self.delta_activation.ok_or_else(|| RecipeError::new(format!("architecture {:?} names no delta activations", self.architecture)))?;
 		let (qk_norm, value_norm) = self.delta_norms.ok_or_else(|| RecipeError::new(format!("architecture {:?} names no delta normalizations", self.architecture)))?;
 		let (decay_gate, write_gate) = self.delta_gates.ok_or_else(|| RecipeError::new(format!("architecture {:?} names no delta gates", self.architecture)))?;
-		let delta = DeltaBlock { heads, kernel, key_heads, key_width: state, value_width: state, output: dimensions.width, conv_activation: Some(conv_activation), output_activation: Some(output_activation), decay_gate: Some(decay_gate), write_gate: Some(write_gate), qk_norm: Some(qk_norm), value_norm: Some(value_norm) };
+		let delta = DeltaBlock { heads, kernel, key_heads, key_width: state, value_width: state, conv_activation: Some(conv_activation), output_activation: Some(output_activation), decay_gate: Some(decay_gate), write_gate: Some(write_gate), qk_norm: Some(qk_norm), value_norm: Some(value_norm) };
 		self.delta_planes(layer, &delta, dimensions.width, None)?;
 		Ok(branch.push(Operation::Delta(delta)))
 	}
@@ -18182,10 +18240,9 @@ impl<'a> Builder<'a> {
 		let hidden = dimensions.feed_forward.ok_or_else(|| RecipeError::new("the architecture names no feed-forward width"))?;
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
 		let role = format!("block {layer} feed-forward");
-		for (suffix, inputs, outputs) in [("ffn_gate.weight", width, hidden), ("ffn_up.weight", width, hidden), ("ffn_down.weight", hidden, width)] {
-			let tensor = self.projection(&name(suffix), &role, inputs, outputs)?;
-			self.mapped(vec![tensor]);
-		}
+		for tensor in self.gate_and_up(layer, &role, width, hidden)? { self.mapped(vec![tensor]); }
+		let down = self.projection(&name("ffn_down.weight"), &role, hidden, width)?;
+		self.mapped(vec![down]);
 		let activation = self.feed_forward_activation.ok_or_else(|| RecipeError::new(format!("architecture {:?} names no feed-forward activation", self.architecture)))?;
 		Ok(branch.glu(hidden, activation))
 	}
@@ -19031,10 +19088,12 @@ fn conventional_plan(file: &Gguf, model: &Model) -> Result<Binding> {
 /// normalization scales and rotary factors.
 fn adapt_file_branch(file: &Gguf, parts: &mut Vec<Block>, layer: usize, part: &str, plain: bool) {
 	let name = |suffix: &str| format!("blk.{layer}.{suffix}");
+	let architecture = file.value("general.architecture").and_then(GgufValue::text).unwrap_or("");
 	for block in parts.iter_mut() {
 		if let Operation::Attention(attention) = &mut block.operation {
 			if block.qk.is_none() && (file.tensor(&name("attn_q_norm.weight")).is_some() || file.tensor(&name("attn_k_norm.weight")).is_some()) { block.qk = Some(BlockNormalization::Rms); }
-			attention.factors |= attention.rope.is_some() && attention.window == 0 && file.tensor("rope_freqs.weight").is_some();
+			attention.factors |= attention.rope.is_some() && (file.tensor("rope_factors_short.weight").is_some() || (attention.window == 0 && file.tensor("rope_freqs.weight").is_some()));
+			attention.attn_factor = rope_attn_factor(file, architecture);
 			if let Some(index) = &mut attention.index {
 				if index.score.is_none() && (file.tensor(&name("indexer.q_norm.weight")).is_some() || file.tensor(&name("indexer.k_norm.weight")).is_some()) {
 					index.score = Some((BlockNormalization::Rms, attention.rope.map_or(0, |(_, dims, _)| dims)));
@@ -19114,7 +19173,7 @@ impl Builder<'_> {
 				Operation::Identity | Operation::Last => {}
 				other => return Err(RecipeError::new(format!("{} has no tensor naming convention", other.name()))),
 			}
-			for (index, _) in block.maps.iter().filter(|step| step.normalization().is_some_and(|mode| mode != BlockNormalization::L2)).enumerate() {
+			for (index, _) in block.maps.iter().filter(|step| step.normalization() == Some(BlockNormalization::Rms)).enumerate() {
 				let name = match block.scale_tensors.get(index) {
 					Some(spelled) => spelled.as_str(),
 					None if self.file.tensor("output_norm.weight").is_some() => "output_norm.weight",
@@ -19198,22 +19257,24 @@ impl Builder<'_> {
 					} else {
 						// The activated branch is the gate: `down(act(gate(x)) * up(x))`.
 						let activated = |branch: &ProductBranch| branch.blocks.iter().any(|block| block.has_scalar_map());
-						let suffixes = if activated(right) && !activated(left) { ["ffn_up.weight", "ffn_gate.weight"] } else { ["ffn_gate.weight", "ffn_up.weight"] };
-						for (branch, suffix) in [(left, suffixes[0]), (right, suffixes[1])] {
+						let mut branch_widths = Vec::new();
+						for branch in [left, right] {
 							let widths = branch.blocks.iter().filter_map(|block| match block.operation { Operation::Layer(width) => Some(width), _ => None }).collect::<Vec<_>>();
 							require(branch.blocks.len() == 1 && widths.len() == 1, format!("block {layer} feed-forward product branches are one layer each"))?;
-							hidden = widths[0];
-							let tensor = self.projection(&name(suffix), &role, width, hidden)?;
-							self.mapped(vec![tensor]);
+							branch_widths.push(widths[0]);
 						}
+						require(branch_widths[0] == branch_widths[1], format!("block {layer} feed-forward product branches differ in width"))?;
+						hidden = branch_widths[0];
+						let [gate, up] = self.gate_and_up(layer, &role, width, hidden)?;
+						let pair = if activated(right) && !activated(left) { [up, gate] } else { [gate, up] };
+						for tensor in pair { self.mapped(vec![tensor]); }
 						weighted = true;
 					}
 				}
 				Operation::Glu(inner, _) => {
-					for (suffix, inputs, outputs) in [("ffn_gate.weight", width, *inner), ("ffn_up.weight", width, *inner), ("ffn_down.weight", *inner, width)] {
-						let tensor = self.projection(&name(suffix), &role, inputs, outputs)?;
-						self.mapped(vec![tensor]);
-					}
+					for tensor in self.gate_and_up(layer, &role, width, *inner)? { self.mapped(vec![tensor]); }
+					let down = self.projection(&name("ffn_down.weight"), &role, *inner, width)?;
+					self.mapped(vec![down]);
 					weighted = true;
 				}
 				Operation::Layer(outputs) => {
@@ -19224,7 +19285,7 @@ impl Builder<'_> {
 				}
 				other => return Err(RecipeError::new(format!("{} inside a residual has no tensor naming convention", other.name()))),
 			}
-			for (index, _) in step.maps.iter().filter(|step| step.normalization().is_some_and(|mode| mode != BlockNormalization::L2)).enumerate() {
+			for (index, _) in step.maps.iter().filter(|step| step.normalization() == Some(BlockNormalization::Rms)).enumerate() {
 				if let Some(spelled) = step.scale_tensors.get(index) {
 					self.norm_scale(spelled, width)?;
 					continue;
@@ -19286,17 +19347,29 @@ impl Builder<'_> {
 		let rope_dims = attention.rope.map_or(head, |(_, dims, _)| dims);
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
 		let role = format!("block {layer} attention");
-		let query = self.tensor(&named.q, &role)?;
+		let fused = spelled.is_none() && self.file.tensor(&named.q).is_none() && self.file.tensor(&name("attn_qkv.weight")).is_some();
+		let query = self.tensor(&if fused { name("attn_qkv.weight") } else { named.q.clone() }, &role)?;
 		require(query.shape.len() == 2 && query.shape[0] as usize == width, format!("{} has shape {:?}; {role} contracts {width} inputs", query.name, query.shape))?;
-		let gated = match query.shape[1] as usize {
-			outputs if outputs == heads * head => false,
-			outputs if outputs == 2 * heads * head => true,
-			outputs => return Err(RecipeError::new(format!("{} projects {outputs} outputs; {heads} heads of {head} take {} or, gated, {}", query.name, heads * head, 2 * heads * head))),
+		// A fused tensor stores the query, key and value heads as consecutive rows.
+		let (gated, key_base) = if fused {
+			require(query.shape[1] as usize == (heads + 2 * kv) * head, format!("{} projects {} outputs; {role} splits them into {heads} query and {kv} key and value heads of {head}", query.name, query.shape[1]))?;
+			(false, heads * head)
+		} else {
+			let gated = match query.shape[1] as usize {
+				outputs if outputs == heads * head => false,
+				outputs if outputs == 2 * heads * head => true,
+				outputs => return Err(RecipeError::new(format!("{} projects {outputs} outputs; {heads} heads of {head} take {} or, gated, {}", query.name, heads * head, 2 * heads * head))),
+			};
+			(gated, 0)
 		};
-		let key = self.projection(&named.k, &role, width, kv * head)?;
-		let value = match named.v.as_deref() {
-			Some(value_name) if self.file.tensor(value_name).is_some() => self.projection(value_name, &role, width, kv * head)?,
-			_ => key.clone(),
+		let key = if fused { Plane::Mapped(query.clone()) } else { self.projection(&named.k, &role, width, kv * head)? };
+		let value = if fused {
+			Plane::Mapped(query.rows(key_base + kv * head, kv * head)?.view()?)
+		} else {
+			match named.v.as_deref() {
+				Some(value_name) if self.file.tensor(value_name).is_some() => self.projection(value_name, &role, width, kv * head)?,
+				_ => key.clone(),
+			}
 		};
 		let order = self.head_order(head, rope_dims);
 		let stride = if gated { 2 * head } else { head };
@@ -19305,7 +19378,7 @@ impl Builder<'_> {
 			planes.extend(Self::head_rows(&Plane::Mapped(query.clone()), index * stride, &order, width)?);
 		}
 		for index in 0..kv {
-			planes.extend(Self::head_rows(&key, index * head, &order, width)?);
+			planes.extend(Self::head_rows(&key, key_base + index * head, &order, width)?);
 		}
 		planes.push(value);
 		let mut slot = planes;
@@ -19334,14 +19407,25 @@ impl Builder<'_> {
 		}
 		if attention.factors {
 			let factors_name = named.factors.as_deref().unwrap_or("rope_freqs.weight");
-			let factors = match self.optional(factors_name).filter(|tensor| tensor.elements() == rope_dims / 2) {
-				Some(factors) => Plane::Mapped(factors),
-				None => {
-					self.default_note(factors_name, "ones", &format!("{} elements", rope_dims / 2));
-					Plane::Owned { name: format!("rope factors unbound in {role}"), values: vec![1.0; rope_dims / 2] }
-				}
-			};
-			self.slot(vec![factors]);
+			if self.file.tensor(factors_name).is_none() && self.file.tensor("rope_factors_short.weight").is_some() {
+				let original = self.integer_or("rope.scaling.original_context_length", self.integer_or("context_length", 0)?)?;
+				require(original != 0, format!("{role} selects short or long rotary factors by context, but the file names no context length"))?;
+				let (short, long) = (self.tensor("rope_factors_short.weight", &role)?, self.tensor("rope_factors_long.weight", &role)?);
+				let fits = |tensor: &GgufTensor| attention.rope.is_some() && tensor.elements() == rope_dims / 2;
+				require(fits(&short) && fits(&long), format!("{} holds {} values; {role} rotates {} channel pairs", short.name, short.elements(), rope_dims / 2))?;
+				let group = self.plan.nodes.len();
+				self.slot(vec![Plane::Mapped(short)]);
+				self.plan.rope_long.push((group, long, original));
+			} else {
+				let factors = match self.optional(factors_name).filter(|tensor| tensor.elements() == rope_dims / 2) {
+					Some(factors) => Plane::Mapped(factors),
+					None => {
+						self.default_note(factors_name, "ones", &format!("{} elements", rope_dims / 2));
+						Plane::Owned { name: format!("rope factors unbound in {role}"), values: vec![1.0; rope_dims / 2] }
+					}
+				};
+				self.slot(vec![factors]);
+			}
 		}
 		if let Some(index) = attention.index {
 			let indexer = named.indexer.clone().ok_or_else(|| RecipeError::new(format!("{role} indexes tokens, and names no indexer tensors")))?;
@@ -20249,6 +20333,82 @@ enum PlacedSource {
 	Saved(Vec<bundle::SemanticGraph>),
 	Bound(Shape, Vec<u32>),
 }
+/// Device functions for a persistent Flash-Next token kernel. Append this text
+/// after the caller's PTX header and call `p2p_wait` and `p2p_publish` in that kernel.
+/// Every payload writer must call publication; launch no more than one CTA per SM.
+pub fn p2p_functions() -> &'static str {
+	let source = include_str!("barrier.ptx");
+	let start = source.find("// Hand-owned sm_52 peer publication.").expect("owned P2P functions");
+	let end = source[start..].find("// Persistent all-SM packed layer chain.").expect("owned P2P function boundary") + start;
+	&source[start..end]
+}
+/// A receiving die's resident peer packet and local CTA completion slots.
+/// Allocate alongside the weight holder and retain across tokens. Before reuse
+/// or destruction, finish both dies' previous token. Sequence zero means empty.
+pub struct PeerPacket {
+	gpu: &'static Gpu,
+	packet: u64,
+	slots: u64,
+	ctas: u32,
+	sequence: u32,
+}
+impl PeerPacket {
+	pub const PAYLOAD_BYTES: usize = 16384;
+	pub const SEQUENCE_OFFSET: u64 = 16384;
+	pub const SLOT_STRIDE: usize = 128;
+	pub const PACKET_BYTES: usize = 16452;
+
+	/// Use a local named NVIDIA device from `RECIPE_DEVICE`.
+	pub fn new(name: &str) -> Result<Self> {
+		#[cfg(nvidia)]
+		{
+			let gpu = device(Some(name))?;
+			let ctas = match &gpu.driver { Driver::Cuda(driver) => driver.cus, _ => return Err(RecipeError::new("P2P requires a local NVIDIA device")) };
+			require(ctas != 0 && ctas <= 32, "P2P coordinator supports one CTA per SM on devices with 1..32 SMs")?;
+			let packet = gpu.allocate_bytes(Self::PACKET_BYTES)?;
+			let slots = match gpu.allocate_bytes(ctas as usize * Self::SLOT_STRIDE) {
+				Ok(slots) => slots,
+				Err(error) => { gpu.free(packet); return Err(error); }
+			};
+			let value = Self { gpu, packet, slots, ctas, sequence: 0 };
+			gpu.clear(packet, Self::PACKET_BYTES)?;
+			gpu.clear(slots, ctas as usize * Self::SLOT_STRIDE)?;
+			Ok(value)
+		}
+		#[cfg(not(nvidia))]
+		{ let _ = name; Err(RecipeError::new("P2P requires the NVIDIA backend")) }
+	}
+	pub fn address(&self) -> u64 { self.packet }
+	pub fn sequence_address(&self) -> u64 { self.packet + Self::SEQUENCE_OFFSET }
+	pub fn completion_address(&self) -> u64 { self.slots }
+	pub fn resident_ctas(&self) -> u32 { self.ctas }
+	/// Reserve a token's strictly increasing sequence range. The return value is
+	/// its base; hop h uses base+h. Exhaustion requires a new packet after completion.
+	pub fn reserve_sequences(&mut self, hops: u32) -> Result<u32> {
+		require(hops != 0, "P2P token must contain a hop")?;
+		let base = self.sequence;
+		self.sequence = base.checked_add(hops).ok_or_else(|| RecipeError::new("P2P sequence exhausted; allocate a new packet after completion"))?;
+		Ok(base)
+	}
+	/// Enable the sender's access to this receiving packet. No machine-memory fallback.
+	pub fn enable_sender(&self, sender: &Self) -> Result<()> {
+		require(!std::ptr::eq(self.gpu, sender.gpu), "P2P requires distinct dies")?;
+		require(self.gpu.reaches(&[self.gpu, sender.gpu]), "CUDA peer access is unavailable")
+	}
+	/// Select the packet's CUDA context for the caller's resident weights and kernel.
+	pub fn activate(&self) -> Result<()> { self.gpu.activate() }
+	/// Borrow the CUDA context handle for a forward kernel's driver integration.
+	/// The handle remains owned by Recipe and must not be released by the caller.
+	pub fn context_address(&self) -> usize {
+		#[cfg(nvidia)]
+		if let Driver::Cuda(driver) = &self.gpu.driver { return driver.context as usize; }
+		0
+	}
+}
+impl Drop for PeerPacket {
+	fn drop(&mut self) { self.gpu.free(self.slots); self.gpu.free(self.packet); }
+}
+
 /// A model placed across the selected devices: contiguous block ranges, each
 /// held by one persistent tape on its own device, run in sequence with the
 /// stream moved at every hop. The tapes are the model's state, so a decode
@@ -20276,6 +20436,14 @@ struct ExchangeBuffer {
 	/// The first die's buffer the others reach directly, or zero.
 	device: u64,
 	gpu: &'static Gpu,
+	/// The allocated bytes, in device memory or pinned machine RAM.
+	bytes: usize,
+}
+impl ExchangeBuffer {
+	/// The video memory this buffer holds on `gpu`; pinned machine RAM holds none.
+	fn resident_bytes(&self, gpu: &Gpu) -> usize {
+		if self.device != 0 && std::ptr::eq(gpu, self.gpu) { self.bytes } else { 0 }
+	}
 }
 // The buffer is plain pinned memory; each die reaches it through its own mapping.
 unsafe impl Send for ExchangeBuffer {}
@@ -20326,13 +20494,13 @@ impl Gpu {
 					let mut device = 0_u64;
 					driver_status(Backend::Nvidia, (driver.allocate)(&mut device, bytes), "exchange allocation")?;
 					driver_status(Backend::Nvidia, (driver.clear)(device, 0, bytes), "exchange clear")?;
-					return Ok(ExchangeBuffer { pointer: ptr::null_mut(), device, gpu: self });
+					return Ok(ExchangeBuffer { pointer: ptr::null_mut(), device, gpu: self, bytes });
 				}
 				let mut pointer = ptr::null_mut();
 				// Portable to every context, and mapped into each device's addresses.
 				driver_status(Backend::Nvidia, (driver.host_alloc)(&mut pointer, bytes, 0x01 | 0x02), "exchange allocation")?;
 				ptr::write_bytes(pointer.cast::<u8>(), 0, bytes);
-				Ok(ExchangeBuffer { pointer, device: 0, gpu: self })
+				Ok(ExchangeBuffer { pointer, device: 0, gpu: self, bytes })
 			},
 			_ => Err(RecipeError::new(format!("{} cannot hold a tensor split's exchange", self.name))),
 		}
@@ -20439,7 +20607,7 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 	}
 	let buffer = devices[0].exchange_buffer(EXCHANGE_FLAG_BYTES + 2 * largest, devices)?;
 	tapes.iter().try_for_each(|tape| tape.bind_exchange(&buffer))?;
-	let resident = tapes.iter().map(NativeTape::resident_bytes).collect();
+	let resident = tapes.iter().map(|tape| tape.resident_bytes() + buffer.resident_bytes(tape.program.gpu)).collect();
 	Ok((tapes, buffer, resident))
 }
 /// The saved statistics a batch normalization carries into inference, as the
@@ -21302,7 +21470,7 @@ impl Placed {
 	pub fn memory(&self) -> Vec<DeviceMemory> {
 		self.tapes.iter().flatten().map(|tape| DeviceMemory {
 			device: tape.program.gpu.name.clone(), input: tape.samples.bytes, weights: tape.weights.bytes,
-			values: tape.values.bytes, contexts: tape.contexts.bytes, scratch: 0, dead: tape.program.artifact.layout.dead_bytes, dead_buffers: tape.program.artifact.layout.dead_buffers,
+			values: tape.values.bytes + self.exchange.as_ref().map_or(0, |buffer| buffer.resident_bytes(tape.program.gpu)), contexts: tape.contexts.bytes, scratch: 0, dead: tape.program.artifact.layout.dead_bytes, dead_buffers: tape.program.artifact.layout.dead_buffers,
 		}).collect()
 	}
 	pub fn infer(&self, input: &[f64]) -> Vec<f64> {
@@ -22911,7 +23079,7 @@ fn lower_delta(graph: &mut Graph, delta: DeltaBlock, config: Config) -> Result<(
 /// projection when selected. The input projection carries the query, key,
 /// and value planes, then any indexer planes.
 fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<BlockNormalization>) -> Result<()> {
-	let AttentionBlock { mut heads, width, mut keys, mut values, rope, yarn, index, project, window, factors, unscaled } = attention;
+	let AttentionBlock { mut heads, width, mut keys, mut values, rope, yarn, index, project, window, factors, unscaled, attn_factor } = attention;
 	let ordinary_precision = graph.block_precision;
 	require(window == 0 || index.is_none(), "sliding attention and sparse indexing cannot share one block")?;
 	require(!unscaled || index.is_none(), "unscaled attention and sparse indexing cannot share one block")?;
@@ -22965,6 +23133,7 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 				(mscale, factor, context as f64 / std::f64::consts::TAU, low, high)
 			}
 		};
+		let mscale = mscale * f64::from_bits(attn_factor);
 		// The seventh argument names the angle: 0 direct, 1 chained. Under the
 		// chain the second argument carries base^(-2/dims) from the host's powf
 		// (llama.cpp's theta_scale) instead of the base, so every backend chains
@@ -23971,8 +24140,8 @@ pub(crate) struct Precisions {
 	chain_angle: bool,
 	/// How attention takes its softmax: `full`, the scores of every key at
 	/// once; or `online`, llama.cpp's CPU order, one thread per query walking
-	/// the keys in position order with a running maximum, the query and the
-	/// value accumulator in the cache type, the exponentials from the CPU's
+	/// the keys in position order with a running maximum, the query in the
+	/// cache type, the value accumulator in the state type, the exponentials from the CPU's
 	/// libm, and the key dot in four 16-lane fused accumulators folded by halves.
 	online_softmax: bool,
 	/// Where the transcendental steps of the elementwise programs come from:
@@ -24753,7 +24922,9 @@ impl NativeTape {
 			window_begin: std::sync::atomic::AtomicU32::new(0),
 			tuner: Mutex::new(None),
 		};
-		tape.stage_lookups(0, tape.positions)?;
+		// Epochs read the whole training batch. Inference stages each bounded
+		// window in forward_window_gated, whose lookup buffer holds that window.
+		if training { tape.stage_lookups(0, tape.positions)?; }
 		tape.bind_knobs(graph)?;
 		Ok(tape)
 	}
@@ -25009,6 +25180,13 @@ impl NativeTape {
 				}
 				line.push_str(&format!(" device={}", self.device_label()?));
 				trace(&line)?;
+				for (region, (index, slot)) in self.program.artifact.layout.exchange_clocks.iter().enumerate().filter_map(|(index, slot)| slot.map(|slot| (index, slot))).enumerate() {
+					let stamps = self.contexts.download_range::<i64>(slot / 8, 5)?;
+					let node = &self.nodes[index];
+					trace(&format!("exchange phase region={region} node={index} die={} dies={} device={} positions={begin}..{end} post_ns={} signal_ns={} peer_wait_ns={} acquire_ns={} take_ns={}",
+						node.argument[1] as usize, node.argument[2] as usize, self.device_label()?,
+						stamps[1].wrapping_sub(stamps[0]), stamps[2].wrapping_sub(stamps[1]), stamps[3].wrapping_sub(stamps[2]), stamps[4].wrapping_sub(stamps[3]), node_ticks[index].wrapping_sub(stamps[4])))?;
+				}
 			}
 		}
 		Ok(())
@@ -28178,7 +28356,7 @@ impl Gpu {
 		// State-width gradient spans precede scratch rows on a boundary that
 		// every supported accumulator width divides.
 		let scratch_base = if loss.is_none() { 0 } else { narrow(native_gradient_arena(graph)?.1.next_multiple_of(NATIVE_SCRATCH_ROW_VALUES * 8), "native gradient scratch base")? };
-		trace(&format!("native schedule block={block} waves={waves} registers={register_count} shared={shared_values} contractions={contractions:?} attention={attention:?}"))?;
+		trace(&format!("native schedule block={block} waves={waves} registers={register_count} shared={shared_values} matrix={matrix} contractions={contractions:?} attention={attention:?}"))?;
 		let schedule = NativeSchedule {
 			element,
 			matrix,
@@ -28567,15 +28745,16 @@ fn devices() -> Result<&'static [&'static Gpu]> {
 		.map(Vec::as_slice)
 		.map_err(Clone::clone)
 }
+fn available_devices(found: &[&Gpu]) -> String { found.iter().map(|gpu| gpu.name.as_str()).collect::<Vec<_>>().join(", ") }
 fn device(name: Option<&str>) -> Result<&'static Gpu> {
 	if name == Some("cpu") {
 		return shared_cpu_device();
 	}
 	let found = devices()?;
 	if let Some(name) = name {
-		return found.iter().copied().find(|gpu| gpu.name == name).ok_or_else(|| RecipeError::new(format!("GPU {name:?} is absent")));
+		return found.iter().copied().find(|gpu| gpu.name == name).ok_or_else(|| RecipeError::new(format!("GPU {name:?} is absent, this machine has {}", available_devices(found))));
 	}
-	require(found.iter().filter(|gpu| !matches!(gpu.backend, Backend::Cpu)).count() <= 1, "multiple GPUs require named selection")?;
+	require(found.iter().filter(|gpu| !matches!(gpu.backend, Backend::Cpu)).count() <= 1, format!("multiple GPUs require named selection from {}", available_devices(found)))?;
 	Ok(&found[0])
 }
 #[cfg(unix)]
@@ -28630,7 +28809,7 @@ fn selected_gpus() -> Result<&'static [&'static Gpu]> {
 						Some(gpu) => gpu,
 						None => match name.split_once(':') {
 							Some((remote, device)) if remote != host && !local_only => connect_remote(remote, device, name)?,
-							_ => return Err(RecipeError::new(format!("device {name:?} is absent"))),
+							_ => return Err(RecipeError::new(format!("device {name:?} is absent, this machine has {}", available_devices(devices()?)))),
 						},
 					}
 				};
@@ -30268,13 +30447,18 @@ fn fit_svm(_: usize, data: &Prepared, rows: usize, config: Config) -> Result<Pre
 	let mut weights = vec![0.0; data.features];
 	let mut intercept = data.targets[..rows].iter().sum::<f64>() / rows as f64;
 	// Each row block accumulates the hinge gradient over its own rows in one pass, and the blocks reduce in block order.
+	// Centering a row once serves its prediction and its gradient, and the reduced sums divide by the row count once.
 	let blocks = (cpu_worker_threads()? as usize).min(rows);
+	let share = (rows as f64).recip();
 	for _ in 0..config.svm_iterations {
 		let partials = parallel_map(blocks, |block| {
 			let (start, end) = (block * rows / blocks, (block + 1) * rows / blocks);
-			let (mut bias_partial, mut partial) = (0.0, vec![0.0; data.features]);
+			let (mut bias_partial, mut partial, mut centered) = (0.0, vec![0.0; data.features], vec![0.0; data.features]);
 			for (sample, target) in data.samples[start * data.features..end * data.features].chunks_exact(data.features).zip(&data.targets[start..end]) {
-				let prediction = intercept + weights.iter().zip(sample).zip(&means).zip(&inverse).map(|(((weight, value), mean), scale)| weight * (value - mean) * scale).sum::<f64>();
+				for (((value, mean), scale), slot) in sample.iter().zip(&means).zip(&inverse).zip(&mut centered) {
+					*slot = (value - mean) * scale
+				}
+				let prediction = intercept + weights.iter().zip(&centered).map(|(weight, value)| weight * value).sum::<f64>();
 				let error = prediction - target;
 				let direction = if error > config.svm_epsilon {
 					1.0
@@ -30283,14 +30467,14 @@ fn fit_svm(_: usize, data: &Prepared, rows: usize, config: Config) -> Result<Pre
 				} else {
 					0.0
 				};
-				bias_partial += direction / rows as f64;
-				for (((value, mean), scale), value_gradient) in sample.iter().zip(&means).zip(&inverse).zip(&mut partial) {
-					*value_gradient += direction * (value - mean) * scale / rows as f64
+				bias_partial += direction;
+				for (value, value_gradient) in centered.iter().zip(&mut partial) {
+					*value_gradient += direction * value
 				}
 			}
 			(bias_partial, partial)
 		})?;
-		let mut gradient = weights.iter().map(|weight| config.svm_regularization * weight).collect::<Vec<_>>();
+		let mut gradient = vec![0.0; data.features];
 		let mut bias_gradient = 0.0;
 		for (bias_partial, partial) in partials {
 			bias_gradient += bias_partial;
@@ -30298,9 +30482,9 @@ fn fit_svm(_: usize, data: &Prepared, rows: usize, config: Config) -> Result<Pre
 				*value_gradient += partial
 			}
 		}
-		intercept -= config.svm_rate * bias_gradient;
+		intercept -= config.svm_rate * bias_gradient * share;
 		for (weight, gradient) in weights.iter_mut().zip(gradient) {
-			*weight -= config.svm_rate * gradient
+			*weight -= config.svm_rate * (config.svm_regularization * *weight + gradient * share)
 		}
 	}
 	// The fitted model lives in the predictor table as three feature-length
@@ -31554,9 +31738,11 @@ impl FeatureSelection {
 fn load_tables(data: &Data, sources: &[String]) -> Result<(Vec<Table>, Vec<PathBuf>)> {
 	// Preserve container-relative paths while recursively loading folders and archives.
 	let mut files = Vec::new();
+	let mut named = Vec::new();
 	for source in sources {
 		let path = fs::canonicalize(resolve_path(source)?).map_err(|error| RecipeError::new(format!("cannot resolve {source}: {error}")))?;
 		collect_files(&path, None, &mut files)?;
+		named.push(path);
 	}
 	files.sort_by(|left, right| left.0.cmp(&right.0));
 	files.dedup_by(|left, right| left.0 == right.0);
@@ -31567,7 +31753,14 @@ fn load_tables(data: &Data, sources: &[String]) -> Result<(Vec<Table>, Vec<PathB
 			continue;
 		}
 		let directory = path.parent().unwrap_or_else(|| Path::new("")).to_owned();
-		for mut table in decode_tables(path, bytes)? {
+		// A discovered leaf whose contents are no table contributes nothing, like a leaf whose
+		// extension names no table format. A source the caller named must decode.
+		let decoded = match decode_tables(path, bytes) {
+			Ok(decoded) => decoded,
+			Err(error) if named.contains(path) => return Err(error),
+			Err(_) => continue,
+		};
+		for mut table in decoded {
 			table.path = path.clone();
 			grouped.push((directory.clone(), table));
 		}

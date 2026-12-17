@@ -10,6 +10,31 @@ recipe run train.rs --cfg recipe --device amd0.cpu.archy:nv7.nv8 --ctx 4096 -p "
 
 The AMD backend supports discrete GPUs only and requires gfx8 or newer. AMD APUs and integrated GPUs are unsupported.
 
+## Script dependencies
+
+```rust
+//! ```cargo
+//! [dependencies]
+//! serde_json = "1"
+//! ```
+use recipe::*;
+
+fn main() {
+	let config: serde_json::Value = serde_json::from_str(r#"{"width":32}"#).unwrap();
+	let model = recipe.model().layer(config["width"].as_u64().unwrap() as usize);
+}
+```
+
+```bash
+recipe run model.rs --device archy:cpu
+```
+
+The leading `cargo` doc block contains Cargo dependency tables. Recipe links the
+installed `recipe` library; no `recipe` dependency is needed in the block. Cargo
+stores dependencies and a per-script lockfile under `$CARGO_HOME/recipe-scripts`
+(`~/.cargo/recipe-scripts` by default). Path dependencies use absolute paths.
+Scripts without a dependency block compile directly with `rustc`.
+
 ## **Data**
 
 ```rust
@@ -65,7 +90,7 @@ attn(heads).int(8)
 
 ```rust
 let attention = recipe.model()
-	.delta(48, 4).keys(16, 128).values(128).out(qwen35.embedding_length)
+	.delta(48, 4).keys(16, 128).values(128)
 	.delta_norms(l2, rms)
 	.delta_activations(Activation::Silu, Activation::Sigmoid)
 	.delta_gates(Activation::Softplus, Activation::Sigmoid)
@@ -92,7 +117,6 @@ let model = recipe.model()
 		.keys(count, width)
 		.values(width)
 		.delta_norms(l2, rms)
-		.out(width)
 		.delta_activations(convolution, output)
 		.delta_gates(decay, write)
 	perc(width)
@@ -213,15 +237,30 @@ train()
 	.log([run, time, epoch, r2, loss, blck, tile, score, choices, window]|all|dev)
 	.run(&model, &data)
 all:
-	run, time, epoch, r2, loss, blck
+	run, time, epoch, r2, loss, blck, score, choices, window
 dev:
-	tile, score, choices, window
+	all, tile
 ```
 
 ## **RAT**
 
 ```rust
 	.loss(mae|mse|...)|.loss(&evaluator)
+```
+
+```rust
+let evaluator = recipe.model().layer(16).gelu().layer(1).loss(mse);
+let proposer = recipe.model().layer(1).loss(&evaluator);
+recipe.train().epochs(n).rat(online, "./command").target(0).run(&proposer, &recipe.data(auto));
+```
+
+```
+<- reset | choose a=v,... | close
+-> state s=v,...
+	actions a,...
+	choice v,...
+	ready
+-> score v
 ```
 
 ## **Infer**
@@ -259,7 +298,7 @@ place(path, &[blocks])
 A script names the file tensors a block reads. A delta block names its nine, an attention block its projections, biases, scales, rotary factors and indexer, a mixture-of-experts block its router, expert banks, selection bias and shared expert, a hyper-connection block its gate projections and head mixer, a per-layer embedding block its projections, scales and taps, and a normalization its scale.
 
 ```rust
-let delta = recipe.model().delta(heads, kernel).keys(key_heads, state).values(state).out(width)
+let delta = recipe.model().delta(heads, kernel).keys(key_heads, state).values(state)
 	.delta_norms(l2, rms).delta_activations(Activation::Silu, Activation::Silu).delta_gates(Activation::Softplus, Activation::Sigmoid)
 	.delta_from(DeltaTensors::block(layer));
 model = model.res([norm(rms).scale_from("blk.0.attn_norm.weight"), Block::from(delta).norm(rms).scale_from("blk.0.post_attention_norm.weight")]);
