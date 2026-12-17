@@ -490,6 +490,7 @@ report.*
 	path
 	(formats|memory|links|aot|tiles|grids)[]
 	llvm.(instructions|intrinsics)[]
+infer().run().peak_resident_bytes  // Process high-water mark on Linux, None when unavailable
 train().run().*
 	(itl|fnl).*
 		(loss|r2)
