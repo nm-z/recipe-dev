@@ -70,6 +70,8 @@ let model = recipe.model()
 	.loss(mae);
 ```
 
+`conv(filters, kernel).int(8)` accepts windows of any positive width that fits the input. Inference quantizes each activation group in the window, multiplies signed bytes from the Q8_0 checkpoint and accumulates integer products up to each scale boundary. Training follows the precision table's `train` setting.
+
 ```rust
 frozen.blck.atvn.prec = block
 	│      │    │    └─ precision it computes in
