@@ -6339,7 +6339,7 @@ ret void
 ; fma(S, ms, vs), and the output the accumulator times one over the sum.
 define internal void @attention_online_query(ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %kv.context,
 i64 %row.stride, i64 %row.cache, i64 %output.row, i32 %head, i32 %position, i32 %heads, i32 %kv.heads, i32 %value.heads,
-i32 %width, i32 %length, i1 %unscaled, i32 %buffer.length, i32 %buffer.origin) #1 {
+i32 %width, i32 %length, i1 %unscaled, i32 %buffer.length, i32 %buffer.origin, i32 %window) #1 {
 entry:
 %q16 = alloca [256 x RECIPE_KV], align RECIPE_KV_ALIGN, addrspace(5)
 %values = alloca [256 x RECIPE_STATE], align RECIPE_STATE_ALIGN, addrspace(5)
@@ -6400,9 +6400,15 @@ q.done:
 ; Minus infinity as the state computes it: -1 / 0, so no literal names a type.
 %minus.one = call RECIPE_STATE @recipe.state.neg(RECIPE_STATE %one)
 %negative.infinity = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %minus.one, RECIPE_STATE %state.zero)
+%window.unlimited = icmp eq i32 %window, 0
+%window.fits = icmp ult i32 %position, %window
+%window.full = or i1 %window.unlimited, %window.fits
+%window.before = sub i32 %position, %window
+%window.start = add i32 %window.before, 1
+%first.key = select i1 %window.full, i32 0, i32 %window.start
 br label %key.loop
 key.loop:
-%key = phi i32 [ 0, %q.done ], [ %key.next, %key.finish ]
+%key = phi i32 [ %first.key, %q.done ], [ %key.next, %key.finish ]
 %m = phi RECIPE_STATE [ %negative.infinity, %q.done ], [ %m.next, %key.finish ]
 %s.sum = phi RECIPE_STATE [ %state.zero, %q.done ], [ %s.sum.next, %key.finish ]
 %key.more = icmp ule i32 %key, %position
@@ -6711,7 +6717,7 @@ online.query.step:
 %oq.output.row = mul i64 %oq.row.wide, %from.global
 call void @attention_online_query(ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %kv.context,
 i64 %oq.row.stride, i64 %oq.row.cache, i64 %oq.output.row, i32 %oq.head, i32 %oq.position, i32 %heads, i32 %kv.heads, i32 %value.heads,
-i32 %head.width, i32 %length, i1 %unscaled, i32 %buffer.length, i32 %buffer.origin)
+i32 %head.width, i32 %length, i1 %unscaled, i32 %buffer.length, i32 %buffer.origin, i32 %window)
 %oq.next = add i32 %oq, %threads
 br label %online.query.loop
 job.loop:

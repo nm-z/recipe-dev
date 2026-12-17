@@ -260,6 +260,8 @@ rope-pairs = "halves"
 feed-forward-activation = "silu"
 
 [architecture.gemma3]
+global-attention-period = "6"
+sliding-rope-base = "10000"
 attention-gate = "none"
 qk-norm = "rms"
 rope-factors = "none"
