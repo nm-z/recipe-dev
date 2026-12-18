@@ -1217,39 +1217,47 @@ define internal double @recipe.model.weight(ptr addrspace(1) %weights, i64 %inde
 %packed = icmp ne i32 %decode, 0 br i1 %packed, label %decoded, label %direct
 direct: %ptr = getelementptr inbounds double, ptr addrspace(1) %weights, i64 %index %loaded = load double, ptr addrspace(1) %ptr, align 8 ret double %loaded
 decoded: %value = call double @recipe.model.decode(ptr addrspace(1) %weights, i64 %index, i32 %decode) ret double %value }
-; Single-position GEMV. Decode appends one position at a time, so one output
-; row can be assigned to each lane without staging a full input vector or
-; synchronizing every K tile. The wrapper below selects this only for the
-; exact one-position, non-activation forward case.
+; One lane per output for single-position decode, short filters and
+; scalar projections. Rows and positions own disjoint output slots.
 define internal void @contraction_forward_gemv_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
 i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
-%groups = udiv i32 %threads, %block
 %state.zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
-%terms = add i32 %in.channels, 0
+%conv = icmp ne i32 %kernel, 0
+%span = select i1 %conv, i32 %kernel, i32 1
+%terms = mul i32 %in.channels, %span
 %terms.wide = zext i32 %terms to i64
 %weight.base.wide = add i64 %weight.base, 0
-%position = zext i32 %out.begin to i64
-%tiles.adjusted = add i32 %out.channels, %block
-%tiles.numerator = sub i32 %tiles.adjusted, 1
-%tiles = udiv i32 %tiles.numerator, %block
+%channels.wide = zext i32 %in.channels to i64
+%length.wide = zext i32 %in.length to i64
+%stride = mul i64 %channels.wide, %length.wide
+%output.width = zext i32 %out.channels to i64
+%rows.wide = zext i32 %rows to i64
+%plane.count = mul i64 %output.width, %rows.wide
+%window = zext i32 %out.span to i64
+%outputs = mul i64 %plane.count, %window
+%base = mul i32 %group, %block
+%start = add i32 %base, %lid
+%first = zext i32 %start to i64
+%advance = zext i32 %threads to i64
 br label %job.loop
 job.loop:
-%job = phi i32 [ %group, %entry ], [ %job.next, %job.done ]
-%job.more = icmp ult i32 %job, %tiles
+%job = phi i64 [ %first, %entry ], [ %job.next, %job.done ]
+%job.more = icmp ult i64 %job, %outputs
 br i1 %job.more, label %job.step, label %exit
 job.step:
-%n.base = mul i32 %job, %block
-%n.remaining = sub i32 %out.channels, %n.base
-%n.partial = icmp ult i32 %n.remaining, %block
-%n.count = select i1 %n.partial, i32 %n.remaining, i32 %block
-%lane.active = icmp ult i32 %lid, %n.count
-%channel = add i32 %n.base, %lid
-%channel.wide = zext i32 %channel to i64
-br i1 %lane.active, label %sum.loop, label %job.done
+%output.channel = udiv i64 %job, %window
+%local = urem i64 %job, %window
+%begin = zext i32 %out.begin to i64
+%position = add i64 %local, %begin
+%pos = trunc i64 %position to i32
+%row.wide = udiv i64 %output.channel, %output.width
+%channel.wide = urem i64 %output.channel, %output.width
+%row.offset = mul i64 %row.wide, %stride
+br label %sum.loop
 sum.loop:
 %k = phi i32 [ 0, %job.step ], [ %k.next, %weight.ready ]
 %partials = phi <32 x RECIPE_STATE> [ zeroinitializer, %job.step ], [ %partials.next, %weight.ready ]
@@ -1271,12 +1279,7 @@ weight.packed.load:
 br label %weight.ready
 weight.ready:
 %weight.model = phi double [ %weight.dense.model, %weight.dense.load ], [ %weight.packed.model, %weight.packed.load ]
-%input.channel = zext i32 %k to i64
-%input.length.wide = zext i32 %in.length to i64
-%input.offset = mul i64 %input.channel, %input.length.wide
-%input.index = add i64 %input.offset, %position
-%input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i64 %input.index
-%input.model = load double, ptr addrspace(1) %input.ptr, align 8
+%input.model = call double @contraction_input(ptr addrspace(1) %input, i64 %row.offset, i32 %pos, i32 %k, i32 %span, i32 %in.length, i1 %conv)
 %weight.wide = call RECIPE_STATE @recipe.decode(double %weight.model)
 %input.wide = call RECIPE_STATE @recipe.decode(double %input.model)
 %product = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %weight.wide, RECIPE_STATE %input.wide)
@@ -1299,9 +1302,8 @@ sum.done:
 %partial.partners.1 = shufflevector <32 x RECIPE_STATE> %partial.sums.2, <32 x RECIPE_STATE> poison, <32 x i32> <i32 1, i32 0, i32 3, i32 2, i32 5, i32 4, i32 7, i32 6, i32 9, i32 8, i32 11, i32 10, i32 13, i32 12, i32 15, i32 14, i32 17, i32 16, i32 19, i32 18, i32 21, i32 20, i32 23, i32 22, i32 25, i32 24, i32 27, i32 26, i32 29, i32 28, i32 31, i32 30>
 %partial.sums.1 = fadd <32 x RECIPE_STATE> %partial.sums.2, %partial.partners.1
 %sum = extractelement <32 x RECIPE_STATE> %partial.sums.1, i32 0
-%bias.base = mul i32 %out.channels, %terms
-%bias.index = add i32 %bias.base, %channel
-%bias.wide.index = zext i32 %bias.index to i64
+%bias.base = mul i64 %output.width, %terms.wide
+%bias.wide.index = add i64 %bias.base, %channel.wide
 br i1 %has.bias, label %bias.load, label %bias.zero
 bias.load:
 %bias.decode.index = add i64 %weight.base.wide, %bias.wide.index
@@ -1326,7 +1328,6 @@ bias.ready:
 %result.positive = call i1 @recipe.ogt(double %result.model, double 0.0)
 %result.activated = select i1 %result.positive, double %result.model, double 0.0
 %result = select i1 %relu, double %result.activated, double %result.model
-%output.channel = zext i32 %channel to i64
 %out.length.wide = zext i32 %out.length to i64
 %output.channel.base = mul i64 %output.channel, %out.length.wide
 %output.index = add i64 %output.channel.base, %position
@@ -1334,7 +1335,7 @@ bias.ready:
 store double %result, ptr addrspace(1) %output.ptr, align 8
 br label %job.done
 job.done:
-%job.next = add i32 %job, %groups
+%job.next = add i64 %job, %advance
 br label %job.loop
 exit:
 ret void
@@ -2405,7 +2406,23 @@ wave:
 call void @contraction_forward_gemv_wave_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
 ret void
 scalar.check:
-br i1 %fast.f, label %scalar, label %gemm
+; A scalar target spanning the sequence has no second output to reuse
+; staged operands. Keep each row's products private through the last sum.
+%target.scalar = icmp eq i32 %out.channels, 1
+%target.whole = icmp eq i32 %kernel, %in.length
+%target.conv = and i1 %target.scalar, %target.whole
+%target.present = and i1 %target.conv, %one
+; Each short filter fits the direct path's 32 private partials.
+%filter.terms = mul i32 %in.channels, %kernel
+%filter.small = icmp ule i32 %filter.terms, 32
+%filter.conv = icmp ne i32 %kernel, 0
+%filter.direct = and i1 %filter.conv, %filter.small
+%target.private = or i1 %target.present, %filter.direct
+%target.forward = and i1 %target.private, %reverse.off
+%target.direct = and i1 %target.forward, %transpose.off
+%target.single = and i1 %target.direct, %accumulate.off
+%scalar.fast = or i1 %fast.f, %target.single
+br i1 %scalar.fast, label %scalar, label %gemm
 scalar:
 call void @contraction_forward_gemv_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
 ret void
