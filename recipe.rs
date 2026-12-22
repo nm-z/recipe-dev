@@ -1945,6 +1945,8 @@ pub(crate) struct NativeArtifact {
 	pub(crate) precision: NativePrecision,
 	pub(crate) artifact: Vec<u8>,
 	pub(crate) path: PathBuf,
+	/// The LLVM IR the artifact comes from, kept only for `recipe export`.
+	ir: Option<String>,
 	pub(crate) storage: StorageImage,
 	pub(crate) training: bool,
 	step: bool,
@@ -2276,11 +2278,11 @@ fn inference_window(graph: &Graph, rows: usize, inference: bool) -> usize {
 	let length = graph.input.length;
 	// Token ids stay whole and are read at the window's first position; a part
 	// that continues another part's stream holds one window of it.
-	let ids = graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather);
+	let ids = graph.vocabulary != 0;
 	let bounded = inference && rows == 1 && (!ids || graph.input.channels == 1)
 		&& graph.nodes.iter().enumerate().all(|(index, node)| {
 			(node.input.length == length || node.input.length == 1) && (node.output.length == length || node.output.length == 1)
-				&& (index == 0 || node.source >= 0 || !ids || (node.source == -2 && matches!(node.op, Primitive::Lookup | Primitive::Recv))) && (node.second != -1 || !ids)
+				&& (index == 0 || node.source >= 0 || !ids || node.op == Primitive::Gather || (node.source == -2 && matches!(node.op, Primitive::Lookup | Primitive::Recv))) && (node.second != -1 || !ids)
 				&& match node.op {
 					// Each position on its own, or a state carried from the window's
 					// first position that the op reads at the window's origin.
@@ -7383,7 +7385,7 @@ impl NativeModelIr {
 	fn emit_pointers(&self, backend: Backend, index: usize, plan: &NodePlan, reverse: bool, ir: &mut String) -> Result<ModelPointers> {
 		let prefix = format!("n{index}");
 		let source = if plan.node.source >= 0 { format!("%{prefix}.source") }
-		else if self.layout.window_positions < self.graph.input.length && self.graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather) {
+		else if self.layout.window_positions < self.graph.input.length && self.graph.vocabulary != 0 {
 			ir.push_str(&format!("%{prefix}.input.begin = zext i32 %begin to i64\n%{prefix}.input = getelementptr i32, {} %samples, i64 %{prefix}.input.begin\n", pointer_type(backend)));
 			format!("%{prefix}.input")
 		} else { "%samples".to_owned() };
@@ -7828,10 +7830,7 @@ impl NativeModelIr {
 				String::new()
 			} else {
 				let formats = if node.table() || plan.packed {
-					plan.stored.as_ref().map(|stored| stored.format_segments().into_iter().map(|(format, count)| {
-						let name = format.spec().map_or_else(|| if format.0 == 0 { node.precision.label().to_owned() } else { quantization(format.0).to_ascii_lowercase() }, |spec| spec.codec.quantization().name.to_owned());
-						format!("{name}:{count}")
-					}).collect::<Vec<_>>().join("+"))
+					plan.stored.as_ref().map(|stored| node.stored_formats(stored))
 						.unwrap_or_else(|| format!("{}:{}", node.precision.label(), node.weights()))
 				} else {
 					format!("{}:{}", node.precision.label(), node.parameters)
@@ -8872,10 +8871,10 @@ fn token_id(value: f64, vocabulary: f64) -> Result<i32> {
 	Ok(value as i32)
 }
 
-/// The positions the first node consumes. A gather reads one token id per input
-/// element; every other opening block reads the input sequence.
+/// The positions of the model input: one for each token id, or the length of the
+/// sequence of values.
 fn graph_positions(graph: &Graph) -> usize {
-	if graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather) { graph.input.elements() } else { graph.input.length }
+	if graph.vocabulary != 0 { graph.input.elements() } else { graph.input.length }
 }
 
 /// The output positions one forward writes, named in the emitted IR.
@@ -9751,7 +9750,7 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 		let source = directory.join(format!("{stem}.ll"));
 		let output = directory.join(format!("{stem}.{}", target.artifact_extension()));
 		let temporary = NativeTemporaryFiles { paths: vec![source.clone(), output.clone()] };
-		fs::write(&source, ir).map_err(|error| RecipeError::new(format!("cannot write native LLVM IR: {error}")))?;
+		fs::write(&source, &ir).map_err(|error| RecipeError::new(format!("cannot write native LLVM IR: {error}")))?;
 		trace(&format!("native source key={key} path={}", source.display()))?;
 		// The artifact is cached on disk, so this is the one moment the compiler's
 		// view of the kernel exists. A cooperative grid requires every workgroup to
@@ -9769,7 +9768,7 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 		fs::read(&path).map_err(|error| RecipeError::new(format!("cannot read native artifact {}: {error}", path.display())))?
 	};
 	require(!artifact.is_empty(), format!("native artifact {} is empty", path.display()))?;
-	Ok(NativeArtifact { backend: target.clone(), layout: model.layout.clone(), precision: model.precision, artifact, path, storage: model.storage(), training: epoch, step, llvm, compile_seconds: compile_started.elapsed().as_secs_f64() })
+	Ok(NativeArtifact { backend: target.clone(), layout: model.layout.clone(), precision: model.precision, artifact, path, ir: export_stem().map(|_| ir), storage: model.storage(), training: epoch, step, llvm, compile_seconds: compile_started.elapsed().as_secs_f64() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17194,7 +17193,7 @@ fn infer_ids(path: &Path, sequences: &[&[u32]], device: &'static Gpu) -> Result<
 	let ids = sequences.concat();
 	let input = vec![0.0; width];
 	let graph = materialize_saved_graph(stored, &input, device, Config::load()?)?;
-	require(graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather), "model does not read token ids: its first block is not an embedding")?;
+	require(graph.vocabulary != 0, "model does not read token ids: its first block is not an embedding")?;
 	let tape = NativeTape::new(&graph, TapeInput::Ids(&ids), &[], &[], device, stored.precision, None)?;
 	tape.inject_bn_stats(&stored.bn_stats)?;
 	let outputs = stored.output.elements();
@@ -20768,6 +20767,55 @@ impl Drop for PeerPacket {
 	fn drop(&mut self) { self.gpu.free(self.slots); self.gpu.free(self.packet); }
 }
 
+/// Where the dies of a split meet right before they launch. A die waits in its
+/// kernel for values of the others, so all of them start or none does: each
+/// arrives with only the launch left to do, and one that leaves earlier, by an
+/// error or a panic, sends the others back.
+struct StartGate {
+	dies: usize,
+	state: Mutex<StartRound>,
+	moved: std::sync::Condvar,
+}
+#[derive(Default)]
+struct StartRound {
+	arrived: usize,
+	started: usize,
+	closed: bool,
+}
+const START_REFUSED: &str = "another die of the split did not start";
+impl StartGate {
+	fn new(dies: usize) -> Self {
+		Self { dies, state: Mutex::default(), moved: std::sync::Condvar::new() }
+	}
+	fn wait(&self) -> Result<()> {
+		let poisoned = || RecipeError::new("the start of the dies is poisoned");
+		let mut state = self.state.lock().map_err(|_| poisoned())?;
+		let round = state.started;
+		state.arrived += 1;
+		if state.arrived == self.dies {
+			// The last die to arrive decides on an interrupt for all of them.
+			if INTERRUPTED.load(Ordering::Acquire) {
+				state.closed = true;
+			} else if !state.closed {
+				(state.arrived, state.started) = (0, round + 1);
+			}
+			self.moved.notify_all();
+		}
+		while state.started == round && !state.closed {
+			state = self.moved.wait(state).map_err(|_| poisoned())?;
+		}
+		require(state.started != round, START_REFUSED)
+	}
+}
+/// A die's stay at the gate. Leaving closes it: after the last start nobody
+/// waits any more, and before it the others must not wait for this die.
+struct StartPass<'a>(&'a StartGate);
+impl Drop for StartPass<'_> {
+	fn drop(&mut self) {
+		self.0.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).closed = true;
+		self.0.moved.notify_all();
+	}
+}
 /// A model placed across the selected devices: contiguous block ranges, each
 /// held by one persistent tape on its own device, run in sequence with the
 /// stream moved at every hop. The tapes are the model's state, so a decode
@@ -21032,11 +21080,58 @@ impl Gpu {
 		}
 	}
 }
-/// Every die of a tensor split over `devices` with its tape, the slots between
-/// them, the bytes each die holds, and the bytes it sends the others for one
-/// token. Each die holds its share of the split nodes' weights and the whole of
-/// every other node's.
-fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, Links, Vec<usize>, Vec<usize>)> {
+/// The path `recipe export` writes the programs beside: the script's, without
+/// its extension, as the launcher passes it.
+fn export_stem() -> Option<PathBuf> {
+	std::env::var_os("RECIPE_EXPORT").map(PathBuf::from)
+}
+/// Ends an export run: the programs are written, and nothing is to be computed.
+fn end_export() {
+	if export_stem().is_some() {
+		std::process::exit(0);
+	}
+}
+/// Writes the program of every die as `STEM.die<index>.<device>`: its LLVM IR,
+/// the object the device loads, and the table of its nodes in their order.
+/// Each die is its graph, its device and the rows its program takes.
+fn export_dies(stem: &Path, dies: &[(&Graph, &'static Gpu, usize)], precision: Compute, loss: Option<LossFunction>) -> Result<()> {
+	let artifacts = std::thread::scope(|scope| {
+		let compiles = dies.iter().map(|(graph, device, rows)| scope.spawn(move || device.native_compile(graph, *rows, precision, loss, loss.is_some()).map(|(artifact, ..)| artifact))).collect::<Vec<_>>();
+		compiles.into_iter().map(|compile| compile.join().map_err(|_| RecipeError::new("a die compile panicked"))?).collect::<Result<Vec<_>>>()
+	})?;
+	for (die, ((graph, device, _), artifact)) in dies.iter().zip(&artifacts).enumerate() {
+		let ir = artifact.ir.as_ref().ok_or_else(|| RecipeError::new("an exported program has no LLVM IR"))?;
+		for (extension, bytes) in [("ll", ir.as_bytes()), (artifact.backend.artifact_extension(), &artifact.artifact[..]), ("tsv", graph.node_table().as_bytes())] {
+			let mut path = stem.as_os_str().to_owned();
+			path.push(format!(".die{die}.{}.{extension}", device.name.replace(':', ".")));
+			fs::write(&path, bytes).map_err(|error| RecipeError::new(format!("cannot export {}: {error}", path.to_string_lossy())))?;
+			eprintln!("exported: {}", path.to_string_lossy());
+		}
+	}
+	Ok(())
+}
+impl Graph {
+	/// One line for each node in the order the program runs them.
+	fn node_table(&self) -> String {
+		let run = |run: Run| if run.count == 0 { "all".to_owned() } else { format!("{}:{}:{}", run.first, run.count, run.period) };
+		let mut table = "node\toperation\tblock\tkind\tsource\tsecond\tinput\toutput\tprecision\tcache\trows\tterms\tweight_bytes\tweight_formats\targuments\n".to_owned();
+		for (index, node) in self.nodes.iter().enumerate() {
+			let stored = self.stored.get(index).and_then(Option::as_ref);
+			table.push_str(&format!(
+				"{index}\t{}\t{}\t{}\t{}\t{}\t{}x{}\t{}x{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+				node.primitive_name(), node.block_index, node.block_kind, node.source, node.second, node.input.channels, node.input.length, node.output.channels, node.output.length,
+				node.precision.label(), node.kv_precision.label(), run(node.shard.rows), run(node.shard.terms),
+				stored.map_or(node.parameters * node.precision.bytes(), |weight| weight.bytes.len()), stored.map_or_else(|| "none".to_owned(), |weight| node.stored_formats(weight)),
+				node.argument.iter().map(f64::to_string).collect::<Vec<_>>().join(",")
+			));
+		}
+		table
+	}
+}
+/// The dies of a tensor split over `devices` and the graph of each: it holds its
+/// share of the split nodes' weights and the whole of every other node's. A
+/// device that computes nothing is no die, and a die is known by its place here.
+fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Result<(Vec<&'static Gpu>, Vec<Graph>)> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	// A region saves each die the weights it reads a share of and costs a sum over
 	// the dies. One a position reads few bytes of stays whole on every die,
@@ -21103,6 +21198,22 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 			graphs = shard(&plan, &whole)?;
 		}
 	}
+	Ok((devices.to_vec(), graphs))
+}
+/// Compiles every graph for its device at once, one thread each, through LLVM
+/// and the driver's own compile; the tapes built next load the cached objects.
+fn prepare_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) -> Result<()> {
+	std::thread::scope(|scope| {
+		let compiles = graphs.iter().zip(devices).map(|(part, device)| scope.spawn(move || device.native_prepare(part, 1, precision, None, false))).collect::<Vec<_>>();
+		compiles.into_iter().try_for_each(|compile| compile.join().map_err(|_| RecipeError::new("a die compile panicked"))?)
+	})
+}
+/// One tape for every die, each the program of its own graph on its own device,
+/// the slots between the dies, the bytes each die holds, and the bytes it sends
+/// the others for one token. No die leads: each takes the whole input, and all
+/// start together.
+fn place_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, Links, Vec<usize>, Vec<usize>)> {
+	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	for (part, device) in graphs.iter().zip(devices) {
 		let required = part_bytes(part, precision)? as u64;
 		let available = device.free_bytes()?.saturating_sub(reserve);
@@ -21110,16 +21221,11 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 			return Err(RecipeError::new(format!("{}: {}", device.name, placement_memory_error(part, precision, available)?)));
 		}
 	}
-	std::thread::scope(|scope| {
-		let compiles = graphs.iter().zip(devices).map(|(part, device)| scope.spawn(move || device.native_prepare(part, 1, precision, None, false))).collect::<Vec<_>>();
-		compiles.into_iter().try_for_each(|compile| compile.join().map_err(|_| RecipeError::new("a die compile panicked"))?)
-	})?;
+	prepare_dies(graphs, devices, precision)?;
 	// Every die uploads its weights at once, each from its own thread.
-	let tokens = vec![0.0; graph_positions(graph)];
 	let tapes = std::thread::scope(|scope| {
 		let builds = graphs.iter().zip(devices).map(|(part, device)| {
-			let tokens = &tokens;
-			scope.spawn(move || range_tape(part, &vec![0.0; part.input.elements()], tokens, device, precision, &[], &mut 0, None))
+			scope.spawn(move || range_tape(part, &vec![0.0; part.input.elements()], &vec![0.0; graph_positions(part)], device, precision, &[], &mut 0, None))
 		}).collect::<Vec<_>>();
 		builds.into_iter().map(|build| build.join().map_err(|_| RecipeError::new("a die's tape build panicked"))?).collect::<Result<Vec<_>>>()
 	})?;
@@ -21146,12 +21252,19 @@ fn die_output(tapes: &[NativeTape], read: impl Fn(&NativeTape, std::ops::Range<u
 	require(end == channels, format!("the dies hold {end} of {channels} output rows"))?;
 	Ok(values)
 }
+/// A tape that computes output rows: the last range, or any die of a split that
+/// holds a share of them. A die without one ends in another node, whose window
+/// is not the output's.
+fn output_tape(tapes: &[NativeTape]) -> Result<&NativeTape> {
+	tapes.iter().rev().find(|tape| !tape.output_rows().is_empty()).ok_or_else(|| RecipeError::new("placement has no output"))
+}
 /// Puts the output positions the input window `begin..end` reached in their places
 /// in `output`, from the `tapes` that hold it. A buffer that holds one window loses
 /// them to the next, so a run over several windows reads each one as it ends.
 fn keep_window(tapes: &[NativeTape], begin: u32, end: u32, output: &mut Vec<f64>) -> Result<()> {
-	let tape = tapes.first().ok_or_else(|| RecipeError::new("placement has no output range"))?;
-	if window_shape(tape.output, tape.input.length, tape.program.artifact.layout.window_positions) == tape.output {
+	let tape = output_tape(tapes)?;
+	let whole = |tape: &NativeTape| window_shape(tape.output, tape.input.length, tape.program.artifact.layout.window_positions) == tape.output;
+	if tapes.iter().filter(|tape| !tape.output_rows().is_empty()).all(whole) {
 		*output = if tapes.len() == 1 { tape.predictions()? } else { die_output(tapes, |tape, rows| tape.output(rows.start * tape.output.length, rows.len() * tape.output.length))? };
 		return Ok(());
 	}
@@ -21211,7 +21324,7 @@ impl DeviceMemory {
 fn part_memory(part: &Graph, precision: Compute) -> Result<DeviceMemory> {
 	let (_, weights) = native_weight_arena(part, precision, true)?;
 	let layout = NativeLayout::for_graph(part, 1, precision, true, false)?;
-	let input_element = if part.nodes.first().is_some_and(|node| node.op == Primitive::Gather) { size_of::<i32>() } else { part.nodes.first().map_or(precision, |node| node.precision).bytes() };
+	let input_element = if part.vocabulary != 0 { size_of::<i32>() } else { part.nodes.first().map_or(precision, |node| node.precision).bytes() };
 	let input = checked_mul(part.input.elements(), input_element, "part input bytes")?;
 	Ok(DeviceMemory { device: String::new(), input, weights, values: layout.values_bytes, contexts: layout.contexts_bytes, scratch: storage_scratch_bytes(part), dead: layout.dead_bytes, dead_buffers: layout.dead_buffers })
 }
@@ -21366,6 +21479,7 @@ fn graph_part(graph: &Graph, start: usize, end: usize) -> Result<Graph> {
 		stored: graph.stored[start..end].to_vec(),
 		requantize: graph.requantize[start..end].to_vec(),
 		input: if start == 0 { graph.input } else { graph.nodes[start - 1].output },
+		vocabulary: if start == 0 { graph.vocabulary } else { 0 },
 		output: last.output,
 		source: (end - start) as i32 - 1,
 		state: TrainingState::default(),
@@ -21387,12 +21501,13 @@ fn graph_part(graph: &Graph, start: usize, end: usize) -> Result<Graph> {
 	})
 }
 /// A stored weight a split can slice: packed, one format, every byte on the
-/// machine, with its block of values and the bytes the block takes.
+/// machine, with its block of values and the bytes the block takes. An integer
+/// sum stays whole: its kernel computes no share of a node.
 fn sliceable(graph: &Graph, index: usize) -> Option<(&StoredWeight, usize, usize)> {
 	let rows = graph.nodes[index].output.channels;
 	let weight = graph.stored[index]
 		.as_ref()
-		.filter(|weight| graph.nodes[index].packed && !weight.bytes.absent_runs() && (weight.format_segments().len() == 1 || bias_tail(weight).is_some_and(|(_, count, _)| count == rows)))?;
+		.filter(|weight| graph.nodes[index].packed && graph.nodes[index].int_bits == 0 && !weight.bytes.absent_runs() && (weight.format_segments().len() == 1 || bias_tail(weight).is_some_and(|(_, count, _)| count == rows)))?;
 	let spec = weight.format.spec()?;
 	Some((weight, spec.block, spec.stride))
 }
@@ -21817,8 +21932,9 @@ fn window_runs(shape: Shape, begin: u32, end: u32) -> Vec<(usize, usize)> {
 	let (begin, end) = (begin as usize, end as usize);
 	if begin == 0 && end == shape.length { vec![(0, shape.elements())] } else { (0..shape.channels).map(|channel| (channel * shape.length + begin, end - begin)).collect() }
 }
-/// Build one persistent tape for every contiguous device range of `graph`.
-fn place_ranges(graph: &Graph, split: &[usize], devices: &'static [&'static Gpu], precision: Compute, bn_stats: &[f64], source: Option<&RetainedSource>) -> Result<(Vec<usize>, Vec<NativeTape>, Vec<usize>, Vec<usize>, usize)> {
+/// Build one persistent tape for every contiguous device range of `graph`. An
+/// export writes the programs under `label` instead and builds no tape.
+fn place_ranges(graph: &Graph, label: &str, split: &[usize], devices: &'static [&'static Gpu], precision: Compute, bn_stats: &[f64], source: Option<&RetainedSource>) -> Result<(Vec<usize>, Vec<NativeTape>, Vec<usize>, Vec<usize>, usize)> {
 	let split = if split.is_empty() { measured_split(graph, precision, devices)? } else { split.to_vec() };
 	let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
 	require(split.len() <= devices.len(), format!("the split names {} devices but {} are selected", split.len(), devices.len()))?;
@@ -21836,12 +21952,12 @@ fn place_ranges(graph: &Graph, split: &[usize], devices: &'static [&'static Gpu]
 			return Err(placement_memory_error(graph, precision, available)?);
 		}
 	}
-	// Every range compiles at once, one thread each, through LLVM and the
-	// driver's own compile; the tapes below then load the cached objects.
-	std::thread::scope(|scope| {
-		let compiles = parts.iter().zip(devices).map(|(part, device)| scope.spawn(move || device.native_prepare(part, 1, precision, None, false))).collect::<Vec<_>>();
-		compiles.into_iter().try_for_each(|compile| compile.join().map_err(|_| RecipeError::new("a range compile panicked"))?)
-	})?;
+	if let Some(mut stem) = export_stem() {
+		stem.as_mut_os_string().push(label);
+		export_dies(&stem, &parts.iter().zip(devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
+		return Ok((split, Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0));
+	}
+	prepare_dies(&parts, devices, precision)?;
 	let (mut ranges, mut resident, mut movement, mut moved, mut statistics) = (Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0, 0);
 	let tokens = vec![0.0; graph_positions(graph)];
 	for (index, (part, device)) in parts.iter().zip(devices).enumerate() {
@@ -21876,9 +21992,10 @@ fn place_model(path: &Path, split: &[usize], devices: &'static [&'static Gpu]) -
 	let path = resolve_path(path)?;
 	let (_, graphs) = bundle::load_semantic(&path)?;
 	let (mut chosen, mut tapes, mut resident, mut movement, mut moved) = (split.to_vec(), Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0);
-	for stored in &graphs {
+	for (index, stored) in graphs.iter().enumerate() {
 		let graph = materialize_saved_graph(stored, &vec![0.0; stored.input.elements()], devices[0], Config::load()?)?;
-		let (next, ranges, bytes, graph_movement, graph_moved) = place_ranges(&graph, &chosen, devices, stored.precision, &stored.bn_stats, None)?;
+		let label = if graphs.len() > 1 { format!(".graph{index}") } else { String::new() };
+		let (next, ranges, bytes, graph_movement, graph_moved) = place_ranges(&graph, &label, &chosen, devices, stored.precision, &stored.bn_stats, None)?;
 		if chosen.is_empty() {
 			chosen = next;
 		}
@@ -21891,6 +22008,7 @@ fn place_model(path: &Path, split: &[usize], devices: &'static [&'static Gpu]) -
 		moved += graph_moved;
 		tapes.push(ranges);
 	}
+	end_export();
 	Ok(Placed { source: PlacedSource::Saved(graphs), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: chosen, tapes, resident, movement, moved, links: None })
 }
 /// Place a GGUF-bound model over the selected devices through the same graph
@@ -21918,11 +22036,20 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 	};
 	if tensor && devices.len() > 1 && split.is_empty() {
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
-		let (dies, links, resident, movement) = place_tensor(&graph, devices, Config::load()?.precision)?;
-		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, moved: movement.iter().sum(), movement, links: Some(links) });
+		let precision = Config::load()?.precision;
+		let (devices, graphs) = tensor_graphs(&graph, devices, precision)?;
+		// Each die's graph has its weights; the whole one would hold them once more.
+		drop(graph);
+		if let Some(stem) = export_stem() {
+			export_dies(&stem, &graphs.iter().zip(&devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
+			end_export();
+		}
+		let (dies, links, resident, movement) = place_dies(&graphs, &devices, precision)?;
+		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), split: vec![blocks; devices.len()], devices, tapes: vec![dies], resident, moved: movement.iter().sum(), movement, links: Some(links) });
 	}
 	let retained = retained_source(&model.file)?;
-	let (split, ranges, resident, movement, moved) = place_ranges(&graph, split, devices, Config::load()?.precision, &[], retained.as_ref())?;
+	let (split, ranges, resident, movement, moved) = place_ranges(&graph, "", split, devices, Config::load()?.precision, &[], retained.as_ref())?;
+	end_export();
 	Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split, tapes: vec![ranges], resident, movement, moved, links: None })
 }
 impl Placed {
@@ -22172,14 +22299,15 @@ impl Placed {
 			}
 		}
 		let count = tapes.len();
-		let gate = std::sync::Barrier::new(count);
-		let ran = std::thread::scope(|scope| {
+		let gate = StartGate::new(count);
+		let runs = std::thread::scope(|scope| {
 			let runs = tapes
 				.iter()
 				.enumerate()
 				.map(|(index, tape)| {
 					let gate = &gate;
 					scope.spawn(move || {
+						let _pass = StartPass(gate);
 						let run = tape.forward_window_gated(tape.samples.pointer, begin, end, ForwardMode::Inference, &mut |reached, _| {
 							if index + 1 == count && let Some(progress) = progress { progress.prefilled(reached as usize); }
 						}, Some(gate));
@@ -22188,19 +22316,23 @@ impl Placed {
 					})
 				})
 				.collect::<Vec<_>>();
-			runs.into_iter().try_for_each(|run| run.join().map_err(|_| RecipeError::new("a die's window panicked"))?)
+			runs.into_iter().map(|run| run.join().unwrap_or_else(|_| Err(RecipeError::new("a die's window panicked")))).collect::<Vec<_>>()
 		});
-		if ran.is_err() { links.rearm(tapes)?; }
-		ran?;
+		if runs.iter().any(Result::is_err) { links.rearm(tapes)?; }
+		// The die that failed says why; the others only that they did not start.
+		let refused = |run: &Result<()>| run.as_ref().is_err_and(|error| error.to_string().contains(START_REFUSED));
+		let (stopped, ended): (Vec<_>, Vec<_>) = runs.into_iter().partition(refused);
+		ended.into_iter().chain(stopped).collect::<Result<()>>()?;
 		read(tapes, begin, end)
 	}
+	fn output_tape(&self) -> Result<&NativeTape> {
+		output_tape(self.tapes.last().ok_or_else(|| RecipeError::new("placement has no output range"))?)
+	}
 	fn output_shape(&self) -> Result<Shape> {
-		let tape = self.tapes.last().and_then(|ranges| ranges.last()).ok_or_else(|| RecipeError::new("placement has no output range"))?;
-		Ok(tape.output)
+		Ok(self.output_tape()?.output)
 	}
 	fn last_logits(&self, predictions: &[f64], begin: u32, end: u32) -> Result<Vec<f64>> {
-		let tape = self.tapes.last().and_then(|ranges| ranges.last()).ok_or_else(|| RecipeError::new("placement has no output range"))?;
-		tape.last_logits(predictions, begin, end)
+		self.output_tape()?.last_logits(predictions, begin, end)
 	}
 	/// Run a window through either a saved semantic pipeline or one directly
 	/// bound GGUF graph, using the placement's persistent range tapes.
@@ -22250,8 +22382,7 @@ impl Placed {
 		let shape = self.output_shape()?;
 		require(ids.len() <= sequence.min(shape.length), format!("{} scored tokens exceed {sequence} input or {} output positions", ids.len(), shape.length))?;
 		self.run_bound(&samples, 0, narrow(ids.len(), "scored positions")? as u32, None, &mut |tapes, begin, end| {
-			let tape = tapes.first().ok_or_else(|| RecipeError::new("placement has no output range"))?;
-			let (begin, end) = tape.output_window(begin, end)?;
+			let (begin, end) = output_tape(tapes)?.output_window(begin, end)?;
 			let width = (end - begin) as usize;
 			let values = die_output(tapes, |tape, rows| tape.output_window_values(rows, begin, end))?;
 			let mut logits = vec![0.0; shape.channels];
@@ -22457,6 +22588,13 @@ impl ScalarProgram {
 	}
 }
 impl Node {
+	/// The formats of this node's stored weights and the values in each.
+	fn stored_formats(&self, stored: &StoredWeight) -> String {
+		stored.format_segments().into_iter().map(|(format, count)| {
+			let name = format.spec().map_or_else(|| if format.0 == 0 { self.precision.label().to_owned() } else { quantization(format.0).to_ascii_lowercase() }, |spec| spec.codec.quantization().name.to_owned());
+			format!("{name}:{count}")
+		}).collect::<Vec<_>>().join("+")
+	}
 	// A gather owns no trainable parameters: its table is the packed context the
 	// kernel reads, so its tensor spans the vocabulary instead of a parameter span.
 	// A lookup's table stays on the host and spans its rows of the head width.
@@ -22596,6 +22734,10 @@ struct Graph {
 	/// bytes, which it decodes into the block's format when the model loads.
 	requantize: Vec<Option<StoredWeight>>,
 	input: Shape,
+	/// The vocabulary the model input's token ids come from, or zero when the
+	/// input holds values. Every die of a split keeps it, whatever node it
+	/// starts with.
+	vocabulary: usize,
 	output: Shape,
 	source: i32,
 	state: TrainingState,
@@ -22645,6 +22787,7 @@ impl Graph {
 			stored: Vec::new(),
 			requantize: Vec::new(),
 			input: shape,
+			vocabulary: 0,
 			output: shape,
 			source: -1,
 			lanes: 0,
@@ -22880,6 +23023,7 @@ fn split_at_block(graph: &Graph, block: usize) -> Result<(Option<Graph>, Graph)>
 		}
 	}
 	tail.input = tail.nodes[0].input;
+	if at != 0 { tail.vocabulary = 0; }
 	tail.source = tail.nodes.len() as i32 - 1;
 	let head = (at != 0).then(|| {
 		let mut head = graph.clone();
@@ -22925,6 +23069,7 @@ fn append_graph(graph: &mut Graph, mut part: Graph) -> Result<i32> {
 			node.program_offset = checked_add(node.program_offset, program_base, "model program offset")?;
 		}
 	}
+	if graph.nodes.is_empty() { graph.vocabulary = part.vocabulary; }
 	graph.parameters.extend(part.parameters);
 	graph.frozen.extend(part.frozen);
 	graph.programs.extend(part.programs);
@@ -23133,6 +23278,7 @@ fn requantize_bound(graph: &mut Graph, index: usize, format: StorageFormat, conf
 static REQUANTIZED: OnceLock<Mutex<std::collections::HashMap<(u16, usize, Vec<(usize, usize, usize, usize, usize)>), (StoredBytes, StoredWeight)>>> = OnceLock::new();
 fn push_node(graph: &mut Graph, op: Primitive, output: Shape, parameters: usize, argument: [f64; 9], second: i32) -> Result<()> {
 	let (source, offset, index) = (graph.source, graph.parameters.len(), graph.nodes.len());
+	if op == Primitive::Gather && index == 0 { graph.vocabulary = argument[0] as usize; }
 	// The block's own suffix for this kind of op, else the run's table.
 	let kind = precision_kind(op, graph.block_kind);
 	let named = if kind.blck() { graph.block_blck_precision } else { graph.block_precision };
@@ -25219,6 +25365,8 @@ struct NativeTape {
 	step: u32,
 	input: Shape,
 	output: Shape,
+	/// The output node, or -2 on a die that computes no output rows.
+	source: i32,
 	nodes: Vec<Node>,
 	storage: Vec<String>,
 	capacity: usize,
@@ -25467,8 +25615,8 @@ impl NativeTape {
 		let (target_buffer, label_count) = encode_targets(targets, output, layout.output_precision)?;
 		let adjoints_bytes = if training { layout.adjoints_bytes.max(1) } else { 1 };
 		let input_adjoint_bytes = if training { checked_mul(samples.len(), layout.input_adjoint_precision.bytes(), "native input adjoint allocation")?.max(1) } else { 1 };
-		// A graph that starts with a gather reads its input as i32 token ids.
-		let vocabulary = graph.nodes.first().filter(|node| node.op == Primitive::Gather).map_or(0.0, |node| node.argument[0]);
+		// Token ids enter as i32.
+		let vocabulary = graph.vocabulary as f64;
 		let token_count = tokens.len();
 		let tokens = Mutex::new(tokens.to_vec());
 		let samples = match (samples, vocabulary > 0.0) {
@@ -25624,6 +25772,7 @@ impl NativeTape {
 			step,
 			input: graph.input,
 			output: graph.output,
+			source: graph.source,
 			nodes: graph.nodes.clone(),
 			programs: graph.programs.clone(),
 			storage,
@@ -25829,7 +25978,7 @@ impl NativeTape {
 	/// A window whose launch waits at `gate` for the other dies of a tensor
 	/// split, so every die starts its step together and none waits at its
 	/// first received value for another's host work.
-	fn forward_window_gated(&self, samples: u64, begin: u32, end: u32, mode: ForwardMode, observed: &mut dyn FnMut(u32, f64), gate: Option<&std::sync::Barrier>) -> Result<()> {
+	fn forward_window_gated(&self, samples: u64, begin: u32, end: u32, mode: ForwardMode, observed: &mut dyn FnMut(u32, f64), gate: Option<&StartGate>) -> Result<()> {
 		require(begin <= end && end <= self.positions, format!("forward window {begin}..{end} is outside the {} input positions", self.positions))?;
 		let capacity = self.program.artifact.layout.window_positions as u32;
 		if end - begin > capacity {
@@ -25862,11 +26011,12 @@ impl NativeTape {
 		}
 		let mode = mode as i32;
 		let mut call = ptrs![samples, self.weights.pointer, self.values.pointer, self.contexts.pointer, rows, thread_count, begin, end, mode];
-		if let Some(gate) = gate {
-			gate.wait();
-		}
-		let machine_started = Instant::now();
-		self.program.launch_forward(&mut call, single).map_err(|error| RecipeError::new(format!("forward: {error}")))?;
+		let mut machine_started = Instant::now();
+		self.program.launch_forward(&mut call, single, || {
+			gate.map_or(Ok(()), StartGate::wait)?;
+			machine_started = Instant::now();
+			Ok(())
+		}).map_err(|error| RecipeError::new(format!("forward: {error}")))?;
 		self.program.gpu.synchronize()?;
 		let seconds = if self.program.gpu.backend == Backend::Cpu { machine_started.elapsed().as_secs_f64() } else { self.kernel_seconds()? };
 		self.last_device_seconds.store(seconds.to_bits(), Ordering::Release);
@@ -25974,13 +26124,13 @@ impl NativeTape {
 		result
 	}
 	/// The runs of the one-row input that the input positions `begin..end`
-	/// occupy: one run of ids for a graph that starts with a gather, and one run
+	/// occupy: one run of ids where the input is token ids, and one run
 	/// per channel otherwise, as the arenas hold a row channel by channel.
 	fn input_runs(&self, begin: u32, end: u32) -> Vec<(usize, usize)> {
 		if self.vocabulary > 0.0 { vec![(begin as usize, (end - begin) as usize)] } else { window_runs(self.input, begin, end) }
 	}
-	/// Replace a run of the input values from element `first`. A graph that
-	/// starts with a gather holds its input as i32 token ids.
+	/// Replace a run of the input values from element `first`. Token ids are
+	/// held as i32.
 	fn write_samples(&self, first: usize, values: &[f64]) -> Result<()> {
 		if self.vocabulary > 0.0 {
 			let ids = values.iter().map(|value| token_id(*value, self.vocabulary).map(i32::to_ne_bytes)).collect::<Result<Vec<_>>>()?;
@@ -26069,14 +26219,15 @@ impl NativeTape {
 	fn predictions(&self) -> Result<Vec<f64>> {
 		self.output(0, self.rows as usize * self.output.elements())
 	}
-	/// The output channels this tape computes: all of them, or the rows a tensor
-	/// split leaves on this die.
+	/// The output channels this tape computes: all of them, the rows a split
+	/// leaves on this die, or none.
 	fn output_rows(&self) -> std::ops::Range<usize> {
 		let mut last = self.nodes.last();
 		while let Some(node) = last && node.op == Primitive::Send {
 			last = usize::try_from(node.source).ok().and_then(|source| self.nodes.get(source));
 		}
 		match last {
+			_ if self.source < 0 => 0..0,
 			// A value is whole on the die that gathered it.
 			Some(node) if node.op != Primitive::Recv && node.shard.rows.count != 0 => node.shard.rows.first..node.shard.rows.first + node.shard.rows.count,
 			_ => 0..self.output.channels,
@@ -27049,6 +27200,10 @@ impl DeviceTape {
 			"batch normalization computes whole-batch statistics, so this model trains on one device",
 		)?;
 		let (route, counts, mut placement) = select_route(gpus, graph, rows, loss, config)?;
+		if let Some(stem) = export_stem() {
+			export_dies(&stem, &route.iter().zip(&counts).map(|(device, count)| (graph, gpus[*device], *count)).collect::<Vec<_>>(), precision, Some(loss))?;
+			end_export();
+		}
 		let (mut shards, mut start) = (Vec::new(), 0);
 		for (device, count) in route.iter().zip(&counts) {
 			let end = start + count;
@@ -30169,17 +30324,18 @@ impl NativeProgram {
 		}
 	}
 
-	fn launch_forward(&self, arguments: &mut [Ptr], single: bool) -> Result<()> {
+	/// `ready` runs once every check is passed, right before the launch.
+	fn launch_forward(&self, arguments: &mut [Ptr], single: bool, ready: impl FnOnce() -> Result<()>) -> Result<()> {
 		#[cfg(amd)]
 		if single && let NativeBackend::Amd(program) = &self.backend && let Some(dispatch) = program.step {
-			return self.launch_dispatch(NativeEntry::Forward, arguments, dispatch.geometry.threads()?, dispatch);
+			return self.launch_dispatch(NativeEntry::Forward, arguments, dispatch.geometry.threads()?, dispatch, ready);
 		}
 		#[cfg(nvidia)]
 		if single && let NativeBackend::Nvidia(program) = &self.backend && let Some(dispatch) = program.step {
-			return self.launch_dispatch(NativeEntry::Forward, arguments, dispatch.geometry.threads()?, dispatch);
+			return self.launch_dispatch(NativeEntry::Forward, arguments, dispatch.geometry.threads()?, dispatch, ready);
 		}
 		let _ = single;
-		self.launch(NativeEntry::Forward, arguments, self.forward.geometry.threads()?)
+		self.launch_dispatch(NativeEntry::Forward, arguments, self.forward.geometry.threads()?, self.forward, ready)
 	}
 
 	fn launch_epoch(&self, arguments: &mut [Ptr]) -> Result<()> {
@@ -30193,9 +30349,9 @@ impl NativeProgram {
 	}
 
 	fn launch(&self, entry: NativeEntry, arguments: &mut [Ptr], threads: u32) -> Result<()> {
-		self.launch_dispatch(entry, arguments, threads, self.dispatch(entry)?)
+		self.launch_dispatch(entry, arguments, threads, self.dispatch(entry)?, || Ok(()))
 	}
-	fn launch_dispatch(&self, entry: NativeEntry, arguments: &mut [Ptr], threads: u32, dispatch: Dispatch) -> Result<()> {
+	fn launch_dispatch(&self, entry: NativeEntry, arguments: &mut [Ptr], threads: u32, dispatch: Dispatch, ready: impl FnOnce() -> Result<()>) -> Result<()> {
 		let gpu = self.gpu;
 		require(!INTERRUPTED.load(Ordering::Acquire), "interrupted before native dispatch")?;
 		require(arguments.len() == dispatch.kernel.layout.len(), "native argument count is invalid")?;
@@ -30205,6 +30361,7 @@ impl NativeProgram {
 		let shared = dispatch.kernel.shared.checked_add(dynamic).ok_or_else(|| RecipeError::new("native shared memory size overflows"))?;
 		require(shared <= gpu.shared_limit, "native shared memory exceeds device limit")?;
 		let _guard = gpu.dispatch.lock().map_err(|_| RecipeError::new("GPU dispatch lock is poisoned"))?;
+		ready()?;
 		unsafe { launch_backend(gpu, &self.backend, &dispatch, entry, arguments, threads, dynamic, shared) }
 	}
 }
