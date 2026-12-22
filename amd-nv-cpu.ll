@@ -3800,9 +3800,9 @@ ret void }
 ; each head the channel pairs (i, i + dims/2) below %dims rotate by
 ; position * base^(-2i/dims). With %reverse the transpose rotation is added
 ; into %output, which makes the same body the adjoint pass.
-define internal i32 @rope_position(ptr addrspace(1) %context, i1 %sectioned, i64 %p, i64 %per.row, i64 %length.wide, i64 %position, i32 %index.i32, i32 %position.origin) #1 {
+define internal i32 @rope_position(ptr addrspace(1) %context, i1 %sectioned, i64 %p, i64 %per.row, i64 %length.wide, i64 %position, i32 %index.i32, i32 %position.origin, i32 %position.stride, i64 %table.length) #1 {
 entry:
-%position.local = trunc i64 %position to i32 %position.i32 = add i32 %position.local, %position.origin
+%position.local = trunc i64 %position to i32 %position.scaled = mul i32 %position.local, %position.stride %position.i32 = add i32 %position.scaled, %position.origin
 br i1 %sectioned, label %axis.pick, label %plain
 plain:
 ret i32 %position.i32
@@ -3827,7 +3827,7 @@ axis.pick:
 %turn.limit = mul i32 %axes, %turn.size.pick %turn.inside = icmp ult i32 %sector, %turn.limit %interleaved.axis = select i1 %turn.inside, i32 %turn, i32 %last.axis
 %axis = select i1 %interleave, i32 %interleaved.axis, i32 %blocked.axis
 %row = udiv i64 %p, %per.row %axes.wide = zext i32 %axes to i64 %axis.wide = zext i32 %axis to i64
-%row.axes = mul i64 %row, %axes.wide %row.axis = add i64 %row.axes, %axis.wide %row.axis.base = mul i64 %row.axis, %length.wide %origin.wide = zext i32 %position.origin to i64 %column = add i64 %position, %origin.wide %table.local = add i64 %row.axis.base, %column
+%row.axes = mul i64 %row, %axes.wide %row.axis = add i64 %row.axes, %axis.wide %row.axis.base = mul i64 %row.axis, %table.length %column = zext i32 %position.i32 to i64 %table.local = add i64 %row.axis.base, %column
 %table.index = add i64 %table.local, 6 %table.ptr = getelementptr inbounds i32, ptr addrspace(1) %context, i64 %table.index %axis.position = load i32, ptr addrspace(1) %table.ptr, align 4
 ret i32 %axis.position
 }
@@ -3916,7 +3916,7 @@ finish.direct:
 ret RECIPE_STATE %rotated.value
 }
 define internal void @rope_body( ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %context, i1 %sectioned, i64 %p, i32 %channels, i32 %length,
-	i32 %head.width, i32 %dims, i32 %rotated, RECIPE_STATE %base.wide, RECIPE_STATE %mscale.wide, RECIPE_STATE %factor.wide, i1 %chain.on, RECIPE_STATE %low.wide, RECIPE_STATE %high.wide, i1 %has.factors, i1 %reverse, i32 %position.origin ) #1 { entry: %channels.wide = zext i32 %channels to i64 %length.wide = zext i32 %length to i64 %head.width.wide = zext i32 %head.width to i64 %dims.wide = zext i32 %dims to i64 %rotated.wide = zext i32 %rotated to i64 %per.row = mul i64 %channels.wide, %length.wide
+	i32 %head.width, i32 %dims, i32 %rotated, RECIPE_STATE %base.wide, RECIPE_STATE %mscale.wide, RECIPE_STATE %factor.wide, i1 %chain.on, RECIPE_STATE %low.wide, RECIPE_STATE %high.wide, i1 %has.factors, i1 %reverse, i32 %position.origin, i32 %position.stride, i32 %table.length ) #1 { entry: %channels.wide = zext i32 %channels to i64 %length.wide = zext i32 %length to i64 %head.width.wide = zext i32 %head.width to i64 %dims.wide = zext i32 %dims to i64 %rotated.wide = zext i32 %rotated to i64 %per.row = mul i64 %channels.wide, %length.wide
 %within = urem i64 %p, %per.row %channel = udiv i64 %within, %length.wide %position = urem i64 %within, %length.wide
 %local = urem i64 %channel, %head.width.wide %half = udiv i64 %dims.wide, 2
 %input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i64 %p
@@ -3943,7 +3943,8 @@ factor.one:
 br label %factor.ready
 factor.ready:
 %frequency.factor = phi RECIPE_STATE [ %factor.loaded, %factor.load ], [ %one, %factor.one ]
-%position.i32 = call i32 @rope_position(ptr addrspace(1) %context, i1 %sectioned, i64 %p, i64 %per.row, i64 %length.wide, i64 %position, i32 %index.i32, i32 %position.origin)
+%table.wide = zext i32 %table.length to i64
+%position.i32 = call i32 @rope_position(ptr addrspace(1) %context, i1 %sectioned, i64 %p, i64 %per.row, i64 %length.wide, i64 %position, i32 %index.i32, i32 %position.origin, i32 %position.stride, i64 %table.wide)
 %rotated.value = call RECIPE_STATE @rope_pair(RECIPE_STATE %value, RECIPE_STATE %other, RECIPE_STATE %base.wide, RECIPE_STATE %mscale.wide, RECIPE_STATE %factor.wide, RECIPE_STATE %low.wide, RECIPE_STATE %high.wide, RECIPE_STATE %frequency.factor, i64 %index, i32 %dims, i32 %position.i32, i1 %upper, i1 %reverse, i1 %chain.on)
 br label %finish.direct
 finish.direct:
@@ -3980,7 +3981,7 @@ factor.one:
 br label %factor.ready
 factor.ready:
 %frequency.factor = phi RECIPE_STATE [ %factor.loaded, %factor.load ], [ %one, %factor.one ]
-%position.i32 = call i32 @rope_position(ptr addrspace(1) %context, i1 %sectioned, i64 %p, i64 %per.row, i64 %length.wide, i64 %position, i32 %index.i32, i32 0)
+%position.i32 = call i32 @rope_position(ptr addrspace(1) %context, i1 %sectioned, i64 %p, i64 %per.row, i64 %length.wide, i64 %position, i32 %index.i32, i32 0, i32 1, i64 %length.wide)
 %rotated.value = call RECIPE_STATE @rope_pair(RECIPE_STATE %value, RECIPE_STATE %other, RECIPE_STATE %base.wide, RECIPE_STATE %mscale.wide, RECIPE_STATE %factor.wide, RECIPE_STATE %low.wide, RECIPE_STATE %high.wide, RECIPE_STATE %frequency.factor, i64 %index, i32 %dims, i32 %position.i32, i1 %upper, i1 %reverse, i1 %chain.on)
 br label %finish.direct
 finish.direct:
@@ -5500,7 +5501,7 @@ entry:
 define internal void @attention_forward_step_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture writeonly %output,
 ptr addrspace(1) %context, ptr addrspace(1) %kv.context,
-i32 %from, i32 %heads, i32 %channels, i32 %position, i32 %kv.heads, i32 %threads, i32 %buffer.length, i32 %buffer.origin, i32 %select.block, i32 %index.width, i32 %window) #3 {
+i32 %from, i32 %heads, i32 %channels, i32 %position, i32 %kv.heads, i32 %threads, i32 %buffer.length, i32 %buffer.origin, i32 %window) #3 {
 entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
@@ -5513,18 +5514,6 @@ entry:
 %kv.channels = mul i32 %kv.heads, %width
 %kv.plane = mul i32 %kv.channels, %length
 %reached = add i32 %position, 1
-; With a selection block, the indexer's flags keep some blocks of keys for
-; this query; they sit past the statistics and the block representatives.
-%select.on = icmp ne i32 %select.block, 0
-%select.divisor = select i1 %select.on, i32 %select.block, i32 1
-%select.blocks.over = add i32 %length, %select.divisor
-%select.blocks.less = sub i32 %select.blocks.over, 1
-%select.blocks = udiv i32 %select.blocks.less, %select.divisor
-%select.statistics = mul i32 %heads, %length
-%select.representatives = mul i32 %select.statistics, 2
-%select.representative.total = mul i32 %select.blocks, %index.width
-%select.base = add i32 %select.representatives, %select.representative.total
-%select.base.wide = zext i32 %select.base to i64
 %wave.width = call i32 @recipe.wavefront.width()
 %wave = udiv i32 %lid, %wave.width
 %lane = urem i32 %lid, %wave.width
@@ -5627,15 +5616,8 @@ score.key.compute:
 %score.kv.head = udiv i32 %head, %kv.group
 %score.scaled.raw = call RECIPE_STATE @attention_step_key_dot(ptr addrspace(3) %tile.RECIPE_STATE, ptr addrspace(1) %kv.context, i32 %score.key, i32 %score.kv.head, i32 %width, i32 %length)
 %score.scaled = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %score.scaled.raw, RECIPE_STATE %scale)
-br i1 %select.on, label %score.select, label %score.selected
-score.select:
-%score.kept.flag = call i1 @attention_selected(ptr addrspace(1) %context, i64 %select.base.wide, i32 %select.blocks, i32 %select.divisor, i32 %position, i32 %score.key)
-br label %score.selected
-score.selected:
-%score.kept = phi i1 [ true, %score.key.compute ], [ %score.kept.flag, %score.select ]
 %score.near = call i1 @attention_visible(i32 %position, i32 %score.key, i32 %window)
-%score.visible = and i1 %score.kept, %score.near
-%score.masked = select i1 %score.visible, RECIPE_STATE %score.scaled, RECIPE_STATE %score.floor
+%score.masked = select i1 %score.near, RECIPE_STATE %score.scaled, RECIPE_STATE %score.floor
 %score.row = mul i32 %head, %length
 %score.slot = add i32 %score.row, %score.key
 %score.slot.wide = zext i32 %score.slot to i64
@@ -5918,427 +5900,311 @@ define internal i1 @attention_visible(i32 %query, i32 %key, i32 %window) #1 { en
 ret i1 %result
 }
 ; True when the query keeps the block that holds this key. Each query owns one
-; row of block scores followed by one admission flag per block.
-define internal i1 @attention_selected(ptr addrspace(1) nocapture readonly %context, i64 %score.row, i32 %blocks, i32 %select.block, i32 %query, i32 %key) #1 { entry:
-%blocks.wide = zext i32 %blocks to i64 %stride.wide = mul i64 %blocks.wide, 2
+; row of admission flags, one byte per block.
+define internal i1 @attention_selected(ptr addrspace(1) nocapture readonly %flags, i64 %flags.row, i32 %blocks, i32 %select.block, i32 %query, i32 %key) #1 { entry:
+%blocks.wide = zext i32 %blocks to i64
 %query.wide = zext i32 %query to i64
-%row = mul i64 %query.wide, %stride.wide
-%start = add i64 %score.row, %row
+%query.row = mul i64 %query.wide, %blocks.wide
+%start = add i64 %flags.row, %query.row
 %block.index = udiv i32 %key, %select.block
-%flag.local = add i32 %blocks, %block.index
-%flag.local.wide = zext i32 %flag.local to i64
-%flag.index = add i64 %start, %flag.local.wide
-%flag.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %flag.index
-%flag = load double, ptr addrspace(1) %flag.ptr, align 8
-%result = call i1 @recipe.ogt(double %flag, double 0.5)
+%block.wide = zext i32 %block.index to i64
+%flag.index = add i64 %start, %block.wide
+%flag.ptr = getelementptr inbounds i8, ptr addrspace(1) %flags, i64 %flag.index
+%flag = load i8, ptr addrspace(1) %flag.ptr, align 1
+%result = icmp ne i8 %flag, 0
 ret i1 %result
 }
-; Append one causal block representative. Running sums round after each key;
-; mean pooling, trained normalization, and rotary each execute once per prefix.
-define internal void @attention_index_cache(ptr addrspace(1) nocapture readonly %key.weights, ptr addrspace(1) %context,
-i64 %sum.start, i64 %cache.start, i32 %filled, i32 %block.index, i32 %select.block, i32 %index.heads, i32 %index.width,
-i32 %mode, i32 %dims, RECIPE_STATE %base, double %epsilon, i1 %pooled) #1 { entry:
-%state.zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
-%filled.value = call double @recipe.from.u32(i32 %filled)
-br label %mean.loop
-mean.loop:
-%d = phi i32 [ 0, %entry ], [ %d.next, %mean.next ]
-%sum = phi RECIPE_STATE [ %state.zero, %entry ], [ %sum.next, %mean.next ]
-%more = icmp ult i32 %d, %index.width
-br i1 %more, label %mean.step, label %norm.prepare
-mean.step:
-%d.wide = zext i32 %d to i64
-%sum.index = add i64 %sum.start, %d.wide
-%sum.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %sum.index
-%total = load double, ptr addrspace(1) %sum.ptr, align 8
-%mean = call double @recipe.div(double %total, double %filled.value)
-%mean.index = add i64 %cache.start, %d.wide
-%mean.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %mean.index
-store double %mean, ptr addrspace(1) %mean.ptr, align 8
-br i1 %pooled, label %mean.square, label %mean.next
-mean.square:
-%mean.wide = call RECIPE_STATE @recipe.decode(double %mean)
-%square = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %mean.wide, RECIPE_STATE %mean.wide)
-%sum.added = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %sum, RECIPE_STATE %square)
-br label %mean.next
-mean.next:
-%sum.next = phi RECIPE_STATE [ %sum, %mean.step ], [ %sum.added, %mean.square ]
-%d.next = add i32 %d, 1
-br label %mean.loop
-norm.prepare:
-br i1 %pooled, label %norm.mode, label %rope.prepare
-norm.mode:
-%rms = icmp eq i32 %mode, 2
-%epsilon.wide = call RECIPE_STATE @recipe.decode(double %epsilon)
-br i1 %rms, label %norm.rms, label %norm.l2
-norm.rms:
-%width.value = call RECIPE_STATE @recipe.state.from.u32(i32 %index.width)
-%variance = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %sum, RECIPE_STATE %width.value)
-%adjusted = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %variance, RECIPE_STATE %epsilon.wide)
-%rms.deviation = call RECIPE_STATE @recipe.state.sqrt(RECIPE_STATE %adjusted)
-br label %norm.loop.prepare
-norm.l2:
-%root = call RECIPE_STATE @recipe.state.sqrt(RECIPE_STATE %sum)
-%root.model = call double @recipe.encode(RECIPE_STATE %root)
-%epsilon.model = call double @recipe.encode(RECIPE_STATE %epsilon.wide)
-%above = call i1 @recipe.ogt(double %root.model, double %epsilon.model)
-%l2.deviation = select i1 %above, RECIPE_STATE %root, RECIPE_STATE %epsilon.wide
-br label %norm.loop.prepare
-norm.loop.prepare:
-%deviation = phi RECIPE_STATE [ %rms.deviation, %norm.rms ], [ %l2.deviation, %norm.l2 ]
-%heads.wide = zext i32 %index.heads to i64
-%width.wide = zext i32 %index.width to i64
-%scale.base = mul i64 %heads.wide, %width.wide
-br label %norm.loop
-norm.loop:
-%norm.d = phi i32 [ 0, %norm.loop.prepare ], [ %norm.next, %norm.store ]
-%norm.more = icmp ult i32 %norm.d, %index.width
-br i1 %norm.more, label %norm.step, label %rope.prepare
-norm.step:
-%norm.d.wide = zext i32 %norm.d to i64
-%norm.index = add i64 %cache.start, %norm.d.wide
-%norm.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %norm.index
-%norm.mean = load double, ptr addrspace(1) %norm.ptr, align 8
-%norm.mean.wide = call RECIPE_STATE @recipe.decode(double %norm.mean)
-%unit = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %norm.mean.wide, RECIPE_STATE %deviation)
-br i1 %rms, label %norm.scale, label %norm.plain
-norm.scale:
-%scale.index = add i64 %scale.base, %norm.d.wide
-%scale.ptr = getelementptr inbounds double, ptr addrspace(1) %key.weights, i64 %scale.index
-%scale.model = load double, ptr addrspace(1) %scale.ptr, align 8
-%scale = call RECIPE_STATE @recipe.decode(double %scale.model)
-%scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %unit, RECIPE_STATE %scale)
-br label %norm.store
-norm.plain:
-br label %norm.store
-norm.store:
-%norm.value = phi RECIPE_STATE [ %scaled, %norm.scale ], [ %unit, %norm.plain ]
-%norm.model = call double @recipe.encode(RECIPE_STATE %norm.value)
-store double %norm.model, ptr addrspace(1) %norm.ptr, align 8
-%norm.next = add i32 %norm.d, 1
-br label %norm.loop
-rope.prepare:
-%half = udiv i32 %dims, 2
-%rotated = icmp ne i32 %half, 0
-br i1 %rotated, label %rope.constants, label %exit
-rope.constants:
-%log.base = call RECIPE_STATE @recipe.state.log(RECIPE_STATE %base)
-%dims.value = call RECIPE_STATE @recipe.state.from.u32(i32 %dims)
-%position = mul i32 %block.index, %select.block
-%position.value = call RECIPE_STATE @recipe.state.from.u32(i32 %position)
-br label %rope.loop
-rope.loop:
-%rope.d = phi i32 [ 0, %rope.constants ], [ %rope.next, %rope.step ]
-%rope.more = icmp ult i32 %rope.d, %half
-br i1 %rope.more, label %rope.step, label %exit
-rope.step:
-%partner = add i32 %rope.d, %half
-%rope.d.wide = zext i32 %rope.d to i64
-%partner.wide = zext i32 %partner to i64
-%lower.index = add i64 %cache.start, %rope.d.wide
-%upper.index = add i64 %cache.start, %partner.wide
-%lower.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %lower.index
-%upper.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %upper.index
-%lower.model = load double, ptr addrspace(1) %lower.ptr, align 8
-%upper.model = load double, ptr addrspace(1) %upper.ptr, align 8
-%lower = call RECIPE_STATE @recipe.decode(double %lower.model)
-%upper = call RECIPE_STATE @recipe.decode(double %upper.model)
-%two.index = mul i32 %rope.d, 2
-%two.value = call RECIPE_STATE @recipe.state.from.u32(i32 %two.index)
-%ratio = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %two.value, RECIPE_STATE %dims.value)
-%exponent.positive = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %ratio, RECIPE_STATE %log.base)
-%exponent = call RECIPE_STATE @recipe.state.neg(RECIPE_STATE %exponent.positive)
-%frequency = call RECIPE_STATE @recipe.state.exp(RECIPE_STATE %exponent)
-%angle = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %position.value, RECIPE_STATE %frequency)
-%cos = call RECIPE_STATE @recipe.state.cos(RECIPE_STATE %angle)
-%sin = call RECIPE_STATE @recipe.state.sin(RECIPE_STATE %angle)
-%lower.cos = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %lower, RECIPE_STATE %cos)
-%upper.sin = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %upper, RECIPE_STATE %sin)
-%upper.cos = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %upper, RECIPE_STATE %cos)
-%lower.sin = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %lower, RECIPE_STATE %sin)
-%lower.result = call RECIPE_STATE @recipe.state.sub(RECIPE_STATE %lower.cos, RECIPE_STATE %upper.sin)
-%upper.result = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %upper.cos, RECIPE_STATE %lower.sin)
-%lower.out = call double @recipe.encode(RECIPE_STATE %lower.result)
-%upper.out = call double @recipe.encode(RECIPE_STATE %upper.result)
-store double %lower.out, ptr addrspace(1) %lower.ptr, align 8
-store double %upper.out, ptr addrspace(1) %upper.ptr, align 8
-%rope.next = add i32 %rope.d, 1
-br label %rope.loop
-exit:
-ret void
+; The keys one query attends to: every key up to its own, or the admitted
+; blocks and the tail its own block leaves unfinished.
+define internal i32 @attention_key_count(i32 %query, i32 %select.block, i32 %select.keep) #1 { entry:
+%reached = add i32 %query, 1
+%select = icmp ne i32 %select.block, 0
+br i1 %select, label %selected, label %whole
+whole:
+ret i32 %reached
+selected:
+%complete = udiv i32 %reached, %select.block
+%tail = urem i32 %reached, %select.block
+%over = icmp ugt i32 %complete, %select.keep
+%admitted = select i1 %over, i32 %select.keep, i32 %complete
+%keys = mul i32 %admitted, %select.block
+%count = add i32 %keys, %tail
+ret i32 %count
 }
-
-; The running sum of indexer keys of one key block, extended by the keys of the
-; block that lie in the forward window `begin..end`. A block whose first key
-; lies in the window starts from zero; one that began earlier keeps the sum an
-; earlier window left, so a decode step adds one key to one block.
-define internal void @attention_index_body( ptr addrspace(1) nocapture readonly %indexer, ptr addrspace(1) nocapture readonly %key.weights, ptr addrspace(1) %context,
-i64 %p, i32 %begin, i32 %end, i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width,
-i32 %select.block, i1 %gate, double %epsilon, i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base ) #1 { entry:
-%from.wide = zext i32 %from to i64 %channels.wide = zext i32 %channels to i64 %rows.wide = zext i32 %rows to i64 %heads.wide = zext i32 %heads to i64 %index.heads.wide = zext i32 %index.heads to i64 %index.width.wide = zext i32 %index.width to i64 %select.block.wide = zext i32 %select.block to i64 %begin.wide = zext i32 %begin to i64 %end.wide = zext i32 %end to i64
-%length = udiv i64 %from.wide, %channels.wide
-%index.query.channels = mul i64 %index.heads.wide, %index.width.wide
-%index.channels = add i64 %index.query.channels, %index.width.wide
-%row.stride = mul i64 %index.channels, %length
-%index.key.base = mul i64 %index.query.channels, %length
-%blocks.numerator = add i64 %length, %select.block.wide
-%blocks.less = sub i64 %blocks.numerator, 1
-%blocks = udiv i64 %blocks.less, %select.block.wide
-%statistics.rows = mul i64 %rows.wide, %heads.wide
-%statistics.plane = mul i64 %statistics.rows, %length
-%representative.base = mul i64 %statistics.plane, 2
-%representative.stride = mul i64 %blocks, %index.width.wide
-%representative.total = mul i64 %representative.stride, %rows.wide
-%score.base = add i64 %representative.base, %representative.total
-%queries = mul i64 %rows.wide, %length
-%score.stride = mul i64 %blocks, 2
-%score.cache.total = mul i64 %queries, %score.stride
-%raw.base = add i64 %score.base, %score.cache.total
-%cache.total = mul i64 %queries, %index.width.wide
-%cache.base = add i64 %raw.base, %cache.total
-%prefix.base = add i64 %cache.base, %cache.total
-%counts.base = add i64 %prefix.base, %cache.total
-%counts.byte.base = mul i64 %counts.base, RECIPE_MODEL_BYTES
-%counts.ptr = getelementptr i8, ptr addrspace(1) %context, i64 %counts.byte.base
-%count.ptr = getelementptr i64, ptr addrspace(1) %counts.ptr, i64 %p
-%row = udiv i64 %p, %blocks
-%block.index = urem i64 %p, %blocks
-%row.base = mul i64 %row, %row.stride
-%key.origin = add i64 %row.base, %index.key.base
-%cache.row.positions = mul i64 %row, %length
-%cache.row = mul i64 %cache.row.positions, %index.width.wide
-%representative.row = mul i64 %row, %representative.stride
-%representative.block = mul i64 %block.index, %index.width.wide
-%representative.start.row = add i64 %representative.base, %representative.row
-%representative.start = add i64 %representative.start.row, %representative.block
-%start = mul i64 %block.index, %select.block.wide
-%stop.full = add i64 %start, %select.block.wide
-%stop.over = icmp ugt i64 %stop.full, %end.wide
-%stop = select i1 %stop.over, i64 %end.wide, i64 %stop.full
-%first.before = icmp ult i64 %start, %begin.wide
-%first = select i1 %first.before, i64 %begin.wide, i64 %start
-%fresh = icmp uge i64 %start, %begin.wide
-%extends = icmp ult i64 %first, %stop
-%clear = and i1 %fresh, %extends
-%state.zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
-%model.zero = call double @recipe.encode(RECIPE_STATE %state.zero)
-%prior.count = load i64, ptr addrspace(1) %count.ptr, align 1
-%initial.count = select i1 %clear, i64 0, i64 %prior.count
-br i1 %clear, label %clear.loop, label %key.loop
-clear.loop:
-%clear.d = phi i32 [ 0, %entry ], [ %clear.next, %clear.step ]
-%clear.more = icmp ult i32 %clear.d, %index.width
-br i1 %clear.more, label %clear.step, label %key.loop
-clear.step:
-%clear.d.wide = zext i32 %clear.d to i64
-%clear.index = add i64 %representative.start, %clear.d.wide
-%clear.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %clear.index
-store double %model.zero, ptr addrspace(1) %clear.ptr, align 8
-%clear.next = add i32 %clear.d, 1
-br label %clear.loop
+; The position of the key a query attends to at %slot, in ascending order. The
+; order row names the admitted blocks and then the unfinished one.
+define internal i32 @attention_key_position(ptr addrspace(1) nocapture readonly %order, i64 %order.row, i32 %select.block, i32 %slot) #1 { entry:
+%select = icmp ne i32 %select.block, 0
+br i1 %select, label %selected, label %whole
+whole:
+ret i32 %slot
+selected:
+%entry.index = udiv i32 %slot, %select.block
+%entry.key = urem i32 %slot, %select.block
+%entry.wide = zext i32 %entry.index to i64
+%order.index = add i64 %order.row, %entry.wide
+%order.ptr = getelementptr inbounds i32, ptr addrspace(1) %order, i64 %order.index
+%block.index = load i32, ptr addrspace(1) %order.ptr, align 4
+%block.start = mul i32 %block.index, %select.block
+%position = add i32 %block.start, %entry.key
+ret i32 %position
+}
+; The mean of one channel over a completed block's raw keys. The sum runs in
+; the accumulator and rounds once, to the type of the raw keys. Element %p
+; counts rows, channels and blocks; the raw keys lie channel by channel.
+define internal double @attention_index_mean(ptr addrspace(1) nocapture readonly %raw, i64 %p, i32 %blocks, i32 %length, i32 %select.block) #1 { entry:
+%blocks.wide = zext i32 %blocks to i64 %length.wide = zext i32 %length to i64 %select.block.wide = zext i32 %select.block to i64
+%channel = udiv i64 %p, %blocks.wide
+%block.index = urem i64 %p, %blocks.wide
+%channel.base = mul i64 %channel, %length.wide
+%block.start = mul i64 %block.index, %select.block.wide
+%first = add i64 %channel.base, %block.start
+%zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
+br label %key.loop
 key.loop:
-%key = phi i64 [ %first, %entry ], [ %first, %clear.loop ], [ %key.advance, %key.step ]
-%filled = phi i64 [ %initial.count, %entry ], [ %initial.count, %clear.loop ], [ %filled.next, %key.step ]
-%key.more = icmp ult i64 %key, %stop
-br i1 %key.more, label %key.prepare, label %exit
-key.prepare:
-%key.position = add i64 %key.origin, %key
-%cache.position = mul i64 %key, %index.width.wide
-%cache.local = add i64 %cache.row, %cache.position
-%raw.start = add i64 %raw.base, %cache.local
-%cache.start = add i64 %cache.base, %cache.local
-%prefix.start = add i64 %prefix.base, %cache.local
+%key = phi i64 [ 0, %entry ], [ %key.next, %key.step ]
+%sum = phi RECIPE_STATE [ %zero, %entry ], [ %sum.next, %key.step ]
+%key.more = icmp ult i64 %key, %select.block.wide
+br i1 %key.more, label %key.step, label %key.done
+key.step:
+%raw.index = add i64 %first, %key
+%raw.ptr = getelementptr inbounds double, ptr addrspace(1) %raw, i64 %raw.index
+%raw.value = load double, ptr addrspace(1) %raw.ptr, align 8
+%raw.wide = call RECIPE_STATE @recipe.decode(double %raw.value)
+%sum.next = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %sum, RECIPE_STATE %raw.wide)
+%key.next = add i64 %key, 1
+br label %key.loop
+key.done:
+%count = call RECIPE_STATE @recipe.state.from.u32(i32 %select.block)
+%mean.wide = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %sum, RECIPE_STATE %count)
+%mean = call double @recipe.encode(RECIPE_STATE %mean.wide)
+ret double %mean
+}
+; Scores the completed blocks for each query of the window: every head's dot
+; product with the pooled key is rectified before the heads add up. The score
+; stays in the accumulator, because its order decides which blocks a query
+; keeps. A query that keeps all of its blocks needs no score.
+define internal void @attention_index_score(ptr addrspace(1) nocapture readonly %indexer, ptr addrspace(1) nocapture readonly %keys, ptr addrspace(1) nocapture writeonly %scores,
+i32 %begin, i32 %span, i32 %rows, i32 %length, i32 %blocks, i32 %index.heads, i32 %index.width, i32 %select.block, i32 %select.keep, i32 %tid, i32 %threads, i32 %pitch, i32 %origin) #1 { entry:
+%end = add i32 %begin, %span
+%stop = udiv i32 %end, %select.block
+%span.wide = zext i32 %span to i64 %stop.wide = zext i32 %stop to i64 %rows.wide = zext i32 %rows to i64 %length.wide = zext i32 %length to i64 %blocks.wide = zext i32 %blocks to i64 %index.heads.wide = zext i32 %index.heads to i64 %index.width.wide = zext i32 %index.width to i64 %pitch.wide = zext i32 %pitch to i64 %tid.wide = zext i32 %tid to i64 %threads.wide = zext i32 %threads to i64
+%query.channels = mul i64 %index.heads.wide, %index.width.wide
+%side.channels = add i64 %query.channels, %index.width.wide
+%pairs.row = mul i64 %span.wide, %stop.wide
+%pairs = mul i64 %pairs.row, %rows.wide
+%score.stride = mul i64 %length.wide, %blocks.wide
+%zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
+br label %pair.loop
+pair.loop:
+%pair = phi i64 [ %tid.wide, %entry ], [ %pair.next, %pair.advance ]
+%pair.more = icmp ult i64 %pair, %pairs
+br i1 %pair.more, label %pair.step, label %exit
+pair.step:
+%row = udiv i64 %pair, %pairs.row
+%pair.local = urem i64 %pair, %pairs.row
+%query.local = udiv i64 %pair.local, %stop.wide
+%block.index = urem i64 %pair.local, %stop.wide
+%query.local.i32 = trunc i64 %query.local to i32
+%query = add i32 %begin, %query.local.i32
+%reached = add i32 %query, 1
+%complete = udiv i32 %reached, %select.block
+%complete.wide = zext i32 %complete to i64
+%known = icmp ult i64 %block.index, %complete.wide
+%choosing = icmp ugt i32 %complete, %select.keep
+%scored = and i1 %known, %choosing
+br i1 %scored, label %pair.prepare, label %pair.advance
+pair.prepare:
+%column = sub i32 %query, %origin
+%column.wide = zext i32 %column to i64
+%side.row = mul i64 %row, %side.channels
+%key.row = mul i64 %row, %blocks.wide
+%key.block = add i64 %key.row, %block.index
+%key.start = mul i64 %key.block, %index.width.wide
+br label %head.loop
+head.loop:
+%head = phi i64 [ 0, %pair.prepare ], [ %head.next, %head.done ]
+%total = phi RECIPE_STATE [ %zero, %pair.prepare ], [ %total.next, %head.done ]
+%head.more = icmp ult i64 %head, %index.heads.wide
+br i1 %head.more, label %head.prepare, label %pair.store
+head.prepare:
+%head.channel = mul i64 %head, %index.width.wide
+%head.start = add i64 %side.row, %head.channel
 br label %dim.loop
 dim.loop:
-%dim = phi i32 [ 0, %key.prepare ], [ %dim.advance, %dim.step ]
-%dim.more = icmp ult i32 %dim, %index.width
-br i1 %dim.more, label %dim.step, label %key.step
+%dim = phi i64 [ 0, %head.prepare ], [ %dim.next, %dim.step ]
+%dot = phi RECIPE_STATE [ %zero, %head.prepare ], [ %dot.next, %dim.step ]
+%dim.more = icmp ult i64 %dim, %index.width.wide
+br i1 %dim.more, label %dim.step, label %head.done
 dim.step:
-%dim.wide = zext i32 %dim to i64 %dim.offset = mul i64 %dim.wide, %length
-%dim.index = add i64 %key.position, %dim.offset
-%dim.ptr = getelementptr inbounds double, ptr addrspace(1) %indexer, i64 %dim.index
-%dim.value = load double, ptr addrspace(1) %dim.ptr, align 8
-%raw.index = add i64 %raw.start, %dim.wide
-%raw.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %raw.index
-store double %dim.value, ptr addrspace(1) %raw.ptr, align 8
-%dim.target = add i64 %representative.start, %dim.wide
-%dim.target.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %dim.target
-%dim.prior = load double, ptr addrspace(1) %dim.target.ptr, align 8
-%dim.sum = call double @recipe.add(double %dim.prior, double %dim.value)
-store double %dim.sum, ptr addrspace(1) %dim.target.ptr, align 8
-%prefix.index = add i64 %prefix.start, %dim.wide
-%prefix.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %prefix.index
-store double %dim.sum, ptr addrspace(1) %prefix.ptr, align 8
-%dim.advance = add i32 %dim, 1
+%query.channel = add i64 %head.start, %dim
+%query.plane = mul i64 %query.channel, %pitch.wide
+%query.index = add i64 %query.plane, %column.wide
+%query.ptr = getelementptr inbounds double, ptr addrspace(1) %indexer, i64 %query.index
+%query.value = load double, ptr addrspace(1) %query.ptr, align 8
+%query.value.wide = call RECIPE_STATE @recipe.decode(double %query.value)
+%key.index = add i64 %key.start, %dim
+%key.ptr = getelementptr inbounds double, ptr addrspace(1) %keys, i64 %key.index
+%key.value = load double, ptr addrspace(1) %key.ptr, align 8
+%key.value.wide = call RECIPE_STATE @recipe.decode(double %key.value)
+%term = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %query.value.wide, RECIPE_STATE %key.value.wide)
+%dot.next = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %dot, RECIPE_STATE %term)
+%dim.next = add i64 %dim, 1
 br label %dim.loop
-key.step:
-%filled.next = add i64 %filled, 1
-%filled.i32 = trunc i64 %filled.next to i32
-%block.i32 = trunc i64 %block.index to i32
-call void @attention_index_cache(ptr addrspace(1) %key.weights, ptr addrspace(1) %context,
-i64 %representative.start, i64 %cache.start, i32 %filled.i32, i32 %block.i32, i32 %select.block, i32 %index.heads, i32 %index.width,
-i32 %index.mode, i32 %index.dims, RECIPE_STATE %index.base, double %epsilon, i1 %index.pooled)
-store i64 %filled.next, ptr addrspace(1) %count.ptr, align 1
-%key.advance = add i64 %key, 1
-br label %key.loop
+head.done:
+%positive = call i1 @recipe.state.ogt(RECIPE_STATE %dot, RECIPE_STATE %zero)
+%rectified = select i1 %positive, RECIPE_STATE %dot, RECIPE_STATE %zero
+%total.next = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %total, RECIPE_STATE %rectified)
+%head.next = add i64 %head, 1
+br label %head.loop
+pair.store:
+%score.row = mul i64 %row, %score.stride
+%score.query = mul i64 %query.local, %blocks.wide
+%score.base = add i64 %score.row, %score.query
+%score.index = add i64 %score.base, %block.index
+%score.ptr = getelementptr inbounds RECIPE_STATE, ptr addrspace(1) %scores, i64 %score.index
+store RECIPE_STATE %total, ptr addrspace(1) %score.ptr, align RECIPE_STATE_ALIGN
+br label %pair.advance
+pair.advance:
+%pair.next = add i64 %pair, %threads.wide
+br label %pair.loop
 exit:
 ret void
 }
-; Each query scores cached causal representatives. Its own block uses that
-; query's prefix; an earlier block uses its final filled position.
-define internal void @attention_select_body( ptr addrspace(1) nocapture readonly %indexer, ptr addrspace(1) nocapture readonly %key.weights, ptr addrspace(1) %context,
-i64 %p, i32 %keep, i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %kv.heads, i32 %value.heads, i32 %index.heads,
-i32 %index.width, i32 %select.block, i1 %gate, double %epsilon, i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base ) #1 { entry:
-%from.wide = zext i32 %from to i64 %channels.wide = zext i32 %channels to i64 %rows.wide = zext i32 %rows to i64 %heads.wide = zext i32 %heads to i64 %index.heads.wide = zext i32 %index.heads to i64 %index.width.wide = zext i32 %index.width to i64 %select.block.wide = zext i32 %select.block to i64
-%length = udiv i64 %from.wide, %channels.wide
-%index.query.channels = mul i64 %index.heads.wide, %index.width.wide
-%index.channels = add i64 %index.query.channels, %index.width.wide
-%row.stride = mul i64 %index.channels, %length
-%index.key.base = mul i64 %index.query.channels, %length
-%blocks.numerator = add i64 %length, %select.block.wide
-%blocks.less = sub i64 %blocks.numerator, 1
-%blocks = udiv i64 %blocks.less, %select.block.wide
-%score.stride = mul i64 %blocks, 2
-%statistics.rows = mul i64 %rows.wide, %heads.wide
-%statistics.plane = mul i64 %statistics.rows, %length
-%representative.base = mul i64 %statistics.plane, 2
-%representative.stride = mul i64 %blocks, %index.width.wide
-%representative.total = mul i64 %representative.stride, %rows.wide
-%score.base = add i64 %representative.base, %representative.total
-%row = udiv i64 %p, %length
-%query = urem i64 %p, %length
-%queries = mul i64 %rows.wide, %length
-%score.cache.total = mul i64 %queries, %score.stride
-%raw.base = add i64 %score.base, %score.cache.total
-%cache.total = mul i64 %queries, %index.width.wide
-%cache.base = add i64 %raw.base, %cache.total
-%cache.row.positions = mul i64 %row, %length
-%cache.row = mul i64 %cache.row.positions, %index.width.wide
-%row.base = mul i64 %row, %row.stride
-%key.origin = add i64 %row.base, %index.key.base
-%query.position = add i64 %row.base, %query
-%count.less = udiv i64 %query, %select.block.wide
-%count.wide = add i64 %count.less, 1
-%count = trunc i64 %count.wide to i32
-%score.query = mul i64 %p, %score.stride
-%score.start = add i64 %score.base, %score.query
-%representative.row = mul i64 %row, %representative.stride
-%representative.start = add i64 %representative.base, %representative.row
-%query.i32 = trunc i64 %query to i32 %length.i32 = trunc i64 %length to i32
-%state.zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
-%model.zero = call double @recipe.encode(RECIPE_STATE %state.zero)
-br label %clear.loop
-clear.loop:
-%clear.b = phi i32 [ 0, %entry ], [ %clear.next, %clear.step ]
-%clear.more = icmp ult i32 %clear.b, %count
-br i1 %clear.more, label %clear.step, label %head.loop
-clear.step:
-%clear.b.wide = zext i32 %clear.b to i64 %clear.index = add i64 %score.start, %clear.b.wide
-%clear.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %clear.index
-store double %model.zero, ptr addrspace(1) %clear.ptr, align 8
-%clear.next = add i32 %clear.b, 1
-br label %clear.loop
-head.loop:
-%head = phi i32 [ 0, %clear.loop ], [ %head.advance, %head.done ]
-%head.more = icmp ult i32 %head, %index.heads
-br i1 %head.more, label %head.prepare, label %threshold.prepare
-head.prepare:
-%head.wide = zext i32 %head to i64 %head.offset = mul i64 %head.wide, %index.width.wide
-%head.plane = mul i64 %head.offset, %length
-%head.base = add i64 %query.position, %head.plane
-br label %score.loop
-score.loop:
-%score.b = phi i32 [ 0, %head.prepare ], [ %score.advance, %score.store ]
-%score.more = icmp ult i32 %score.b, %count
-br i1 %score.more, label %score.prepare, label %head.done
-score.prepare:
-%score.block.wide = zext i32 %score.b to i64
-%score.block.next = add i64 %score.block.wide, 1
-%score.block.end = mul i64 %score.block.next, %select.block.wide
-%score.block.last = sub i64 %score.block.end, 1
-%score.block.future = icmp ugt i64 %score.block.last, %query
-%score.position = select i1 %score.block.future, i64 %query, i64 %score.block.last
-%score.cache.position = mul i64 %score.position, %index.width.wide
-%score.cache.local = add i64 %cache.row, %score.cache.position
-%score.cache.start = add i64 %cache.base, %score.cache.local
-br label %score.dim.loop
-score.dim.loop:
-%score.d = phi i32 [ 0, %score.prepare ], [ %score.d.advance, %score.dim.step ]
-%score.sum = phi RECIPE_STATE [ %state.zero, %score.prepare ], [ %score.sum.next, %score.dim.step ]
-%score.dim.more = icmp ult i32 %score.d, %index.width
-br i1 %score.dim.more, label %score.dim.step, label %score.store
-score.dim.step:
-%score.d.wide = zext i32 %score.d to i64 %score.dim.offset = mul i64 %score.d.wide, %length
-%score.query.index = add i64 %head.base, %score.dim.offset
-%score.query.ptr = getelementptr inbounds double, ptr addrspace(1) %indexer, i64 %score.query.index
-%score.query.value = load double, ptr addrspace(1) %score.query.ptr, align 8
-%score.cache.index = add i64 %score.cache.start, %score.d.wide
-%score.cache.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %score.cache.index
-%score.representative.value = load double, ptr addrspace(1) %score.cache.ptr, align 8
-%score.query.wide = call RECIPE_STATE @recipe.decode(double %score.query.value)
-%score.representative.wide = call RECIPE_STATE @recipe.decode(double %score.representative.value)
-%score.term = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %score.query.wide, RECIPE_STATE %score.representative.wide)
-%score.sum.next = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %score.sum, RECIPE_STATE %score.term)
-%score.d.advance = add i32 %score.d, 1
-br label %score.dim.loop
-score.store:
-%score.sum.model = call double @recipe.encode(RECIPE_STATE %score.sum)
-%score.positive = call i1 @recipe.ogt(double %score.sum.model, double 0.0)
-%score.head.model = select i1 %score.positive, double %score.sum.model, double %model.zero
-%score.head.wide = call RECIPE_STATE @recipe.decode(double %score.head.model)
-%score.b.wide = zext i32 %score.b to i64 %score.index = add i64 %score.start, %score.b.wide
-%score.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %score.index
-%score.prior = load double, ptr addrspace(1) %score.ptr, align 8
-%score.prior.wide = call RECIPE_STATE @recipe.decode(double %score.prior)
-%score.total = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %score.prior.wide, RECIPE_STATE %score.head.wide)
-%score.value = call double @recipe.encode(RECIPE_STATE %score.total)
-store double %score.value, ptr addrspace(1) %score.ptr, align 8
-%score.advance = add i32 %score.b, 1
-br label %score.loop
-head.done:
-%head.advance = add i32 %head, 1
-br label %head.loop
-threshold.prepare:
-%flag.base = add i64 %score.start, %blocks
+; Admits the %select.keep best of each query's completed blocks and always the
+; unfinished one. A block is out once that many others are ahead of it, so the
+; count ends there; of two equal scores the earlier block is ahead.
+define internal void @attention_index_admit(ptr addrspace(1) nocapture readonly %scores, ptr addrspace(1) nocapture writeonly %flags,
+i32 %begin, i32 %span, i32 %rows, i32 %length, i32 %blocks, i32 %select.block, i32 %select.keep, i32 %tid, i32 %threads) #1 { entry:
+%end = add i32 %begin, %span
+%stop.over = add i32 %end, %select.block
+%stop.less = sub i32 %stop.over, 1
+%stop = udiv i32 %stop.less, %select.block
+%span.wide = zext i32 %span to i64 %stop.wide = zext i32 %stop to i64 %rows.wide = zext i32 %rows to i64 %length.wide = zext i32 %length to i64 %blocks.wide = zext i32 %blocks to i64 %tid.wide = zext i32 %tid to i64 %threads.wide = zext i32 %threads to i64
+%pairs.row = mul i64 %span.wide, %stop.wide
+%pairs = mul i64 %pairs.row, %rows.wide
+%score.stride = mul i64 %length.wide, %blocks.wide
+br label %pair.loop
+pair.loop:
+%pair = phi i64 [ %tid.wide, %entry ], [ %pair.next, %pair.advance ]
+%pair.more = icmp ult i64 %pair, %pairs
+br i1 %pair.more, label %pair.step, label %exit
+pair.step:
+%row = udiv i64 %pair, %pairs.row
+%pair.local = urem i64 %pair, %pairs.row
+%query.local = udiv i64 %pair.local, %stop.wide
+%block.index = urem i64 %pair.local, %stop.wide
+%block.i32 = trunc i64 %block.index to i32
+%query.local.i32 = trunc i64 %query.local to i32
+%query = add i32 %begin, %query.local.i32
+%reached = add i32 %query, 1
+%complete = udiv i32 %reached, %select.block
+%score.row = mul i64 %row, %score.stride
+%score.query = mul i64 %query.local, %blocks.wide
+%score.base = add i64 %score.row, %score.query
+%score.index = add i64 %score.base, %block.index
+%future = icmp ugt i32 %block.i32, %complete
+br i1 %future, label %pair.advance, label %pair.known
+pair.known:
+%unfinished = icmp eq i32 %block.i32, %complete
+%choosing = icmp ugt i32 %complete, %select.keep
+%whole = xor i1 %choosing, true
+%free = or i1 %unfinished, %whole
+br i1 %free, label %pair.store, label %rank.prepare
+rank.prepare:
+%own.ptr = getelementptr inbounds RECIPE_STATE, ptr addrspace(1) %scores, i64 %score.index
+%own = load RECIPE_STATE, ptr addrspace(1) %own.ptr, align RECIPE_STATE_ALIGN
 br label %rank.loop
 rank.loop:
-%rank.b = phi i32 [ 0, %threshold.prepare ], [ %rank.b.next, %rank.store ]
-%rank.more = icmp ult i32 %rank.b, %count
-br i1 %rank.more, label %rank.body, label %select.exit
-rank.body:
-%rank.b.wide = zext i32 %rank.b to i64 %rank.b.index = add i64 %score.start, %rank.b.wide
-%rank.b.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %rank.b.index
-%rank.b.score = load double, ptr addrspace(1) %rank.b.ptr, align 8
-br label %rank.inner
-rank.inner:
-%rank.c = phi i32 [ 0, %rank.body ], [ %rank.c.next, %rank.inner.step ]
-%rank.ahead = phi i32 [ 0, %rank.body ], [ %rank.ahead.next, %rank.inner.step ]
-%rank.inner.more = icmp ult i32 %rank.c, %count
-br i1 %rank.inner.more, label %rank.inner.step, label %rank.decide
-rank.inner.step:
-%rank.c.wide = zext i32 %rank.c to i64 %rank.c.index = add i64 %score.start, %rank.c.wide
-%rank.c.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %rank.c.index
-%rank.c.score = load double, ptr addrspace(1) %rank.c.ptr, align 8
-%rank.greater = call i1 @recipe.ogt(double %rank.c.score, double %rank.b.score)
-%rank.same = call i1 @recipe.oeq(double %rank.c.score, double %rank.b.score)
-%rank.earlier = icmp ult i32 %rank.c, %rank.b
-%rank.tie = and i1 %rank.same, %rank.earlier
-%rank.before = or i1 %rank.greater, %rank.tie
-%rank.one = zext i1 %rank.before to i32
-%rank.ahead.next = add i32 %rank.ahead, %rank.one
-%rank.c.next = add i32 %rank.c, 1
-br label %rank.inner
-rank.decide:
-%rank.admit = icmp ult i32 %rank.ahead, %keep
-br label %rank.store
-rank.store:
-%rank.flag = call double @recipe.from.u1(i1 %rank.admit)
-%rank.store.b.wide = zext i32 %rank.b to i64 %rank.flag.index = add i64 %flag.base, %rank.store.b.wide
-%rank.flag.ptr = getelementptr inbounds double, ptr addrspace(1) %context, i64 %rank.flag.index
-store double %rank.flag, ptr addrspace(1) %rank.flag.ptr, align 8
-%rank.b.next = add i32 %rank.b, 1
+%other = phi i32 [ 0, %rank.prepare ], [ %other.next, %rank.step ]
+%ahead = phi i32 [ 0, %rank.prepare ], [ %ahead.next, %rank.step ]
+%other.more = icmp ult i32 %other, %complete
+%room = icmp ult i32 %ahead, %select.keep
+%rank.more = and i1 %other.more, %room
+br i1 %rank.more, label %rank.step, label %rank.done
+rank.step:
+%other.wide = zext i32 %other to i64
+%other.index = add i64 %score.base, %other.wide
+%other.ptr = getelementptr inbounds RECIPE_STATE, ptr addrspace(1) %scores, i64 %other.index
+%other.score = load RECIPE_STATE, ptr addrspace(1) %other.ptr, align RECIPE_STATE_ALIGN
+%greater = call i1 @recipe.state.ogt(RECIPE_STATE %other.score, RECIPE_STATE %own)
+%less = call i1 @recipe.state.ogt(RECIPE_STATE %own, RECIPE_STATE %other.score)
+%not.less = xor i1 %less, true
+%earlier = icmp ult i32 %other, %block.i32
+%tie = and i1 %not.less, %earlier
+%before = or i1 %greater, %tie
+%one = zext i1 %before to i32
+%ahead.next = add i32 %ahead, %one
+%other.next = add i32 %other, 1
 br label %rank.loop
-select.exit:
+rank.done:
+br label %pair.store
+pair.store:
+%admitted = phi i1 [ true, %pair.known ], [ %room, %rank.done ]
+%flag = zext i1 %admitted to i8
+%flag.ptr = getelementptr inbounds i8, ptr addrspace(1) %flags, i64 %score.index
+store i8 %flag, ptr addrspace(1) %flag.ptr, align 1
+br label %pair.advance
+pair.advance:
+%pair.next = add i64 %pair, %threads.wide
+br label %pair.loop
+exit:
+ret void
+}
+; Lists each query's admitted blocks in ascending order and the unfinished one
+; after them, so a single query walks its keys without passing the others.
+define internal void @attention_index_order(ptr addrspace(1) nocapture readonly %flags, ptr addrspace(1) nocapture writeonly %order,
+i32 %begin, i32 %span, i32 %rows, i32 %length, i32 %blocks, i32 %select.block, i32 %select.slots, i32 %tid, i32 %threads) #1 { entry:
+%rows.wide = zext i32 %rows to i64 %span.wide = zext i32 %span to i64 %length.wide = zext i32 %length to i64 %blocks.wide = zext i32 %blocks to i64 %slots.wide = zext i32 %select.slots to i64 %tid.wide = zext i32 %tid to i64 %threads.wide = zext i32 %threads to i64
+%queries = mul i64 %rows.wide, %span.wide
+br label %query.loop
+query.loop:
+%p = phi i64 [ %tid.wide, %entry ], [ %p.next, %query.store ]
+%p.more = icmp ult i64 %p, %queries
+br i1 %p.more, label %query.step, label %exit
+query.step:
+%row = udiv i64 %p, %span.wide
+%query.local = urem i64 %p, %span.wide
+%query.local.i32 = trunc i64 %query.local to i32
+%query = add i32 %begin, %query.local.i32
+%reached = add i32 %query, 1
+%complete = udiv i32 %reached, %select.block
+%row.queries = mul i64 %row, %length.wide
+%query.index = add i64 %row.queries, %query.local
+%flag.start = mul i64 %query.index, %blocks.wide
+%order.start = mul i64 %query.index, %slots.wide
+br label %block.loop
+block.loop:
+%block.index = phi i32 [ 0, %query.step ], [ %block.next, %block.advance ]
+%listed = phi i32 [ 0, %query.step ], [ %listed.next, %block.advance ]
+%block.more = icmp ult i32 %block.index, %complete
+br i1 %block.more, label %block.step, label %query.store
+block.step:
+%block.wide = zext i32 %block.index to i64
+%flag.index = add i64 %flag.start, %block.wide
+%flag.ptr = getelementptr inbounds i8, ptr addrspace(1) %flags, i64 %flag.index
+%flag = load i8, ptr addrspace(1) %flag.ptr, align 1
+%kept = icmp ne i8 %flag, 0
+br i1 %kept, label %block.store, label %block.advance
+block.store:
+%listed.wide = zext i32 %listed to i64
+%order.index = add i64 %order.start, %listed.wide
+%order.ptr = getelementptr inbounds i32, ptr addrspace(1) %order, i64 %order.index
+store i32 %block.index, ptr addrspace(1) %order.ptr, align 4
+br label %block.advance
+block.advance:
+%kept.one = zext i1 %kept to i32
+%listed.next = add i32 %listed, %kept.one
+%block.next = add i32 %block.index, 1
+br label %block.loop
+query.store:
+%tail.wide = zext i32 %listed to i64
+%tail.index = add i64 %order.start, %tail.wide
+%tail.ptr = getelementptr inbounds i32, ptr addrspace(1) %order, i64 %tail.index
+store i32 %complete, ptr addrspace(1) %tail.ptr, align 4
+%p.next = add i64 %p, %threads.wide
+br label %query.loop
+exit:
 ret void
 }
 
@@ -6395,7 +6261,7 @@ i32 %query.shared, i32 %key.shared, i32 %delta.shared, i32 %value.shared,
 i32 %probability.shared, i32 %derivative.shared, i32 %product.shared,
 i32 %query.base, i32 %key.base, i32 %query.count, i32 %key.count, i32 %tile.n,
 i64 %head.job, i64 %length, i64 %statistics.denominator.base, i32 %head.width,
-double %scale, i32 %lid, i32 %block, i64 %score.row, i32 %blocks, i32 %select.block, i1 %select) #1 { entry:
+double %scale, i32 %lid, i32 %block, ptr addrspace(1) nocapture readonly %flags, i64 %flags.row, i32 %blocks, i32 %select.block, i1 %select) #1 { entry:
 %state.zero = call RECIPE_STATE @recipe.state.from.u1(i1 false) %state.one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
 %query.shared.wide = zext i32 %query.shared to i64 %probability.shared.wide = zext i32 %probability.shared to i64 %derivative.shared.wide = zext i32 %derivative.shared to i64 %product.shared.wide = zext i32 %product.shared to i64 %query.base.wide = zext i32 %query.base to i64 %key.base.wide = zext i32 %key.base to i64 %tile.n.wide = zext i32 %tile.n to i64 %head.job.wide = add i64 %head.job, 0 %length.wide = add i64 %length, 0 %statistics.denominator.base.wide = add i64 %statistics.denominator.base, 0 %head.width.wide = zext i32 %head.width to i64
 %pair.count = mul i32 %query.count, %key.count
@@ -6415,7 +6281,7 @@ br i1 %causal, label %selection, label %invalid
 selection:
 br i1 %select, label %selection.chosen, label %complete
 selection.chosen:
-%query.i32 = trunc i64 %query to i32 %key.i32 = trunc i64 %key to i32 %kept = call i1 @attention_selected(ptr addrspace(1) %context, i64 %score.row, i32 %blocks, i32 %select.block, i32 %query.i32, i32 %key.i32)
+%query.i32 = trunc i64 %query to i32 %key.i32 = trunc i64 %key to i32 %kept = call i1 @attention_selected(ptr addrspace(1) %flags, i64 %flags.row, i32 %blocks, i32 %select.block, i32 %query.i32, i32 %key.i32)
 br i1 %kept, label %complete, label %invalid
 complete:
 %score.raw = call RECIPE_STATE @attention_tile_dot_state(i32 %query.local, i32 %key.local, i32 %head.width, i32 %query.shared, i32 %key.shared)
@@ -6467,7 +6333,8 @@ ret void
 ; fma(S, ms, vs), and the output the accumulator times one over the sum.
 define internal void @attention_online_query(ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %kv.context,
 i64 %row.stride, i64 %row.cache, i64 %output.row, i32 %head, i32 %position, i32 %heads, i32 %kv.heads, i32 %value.heads,
-i32 %width, i32 %length, i1 %unscaled, i1 %round.values, i32 %buffer.length, i32 %buffer.origin, i32 %window) #1 {
+i32 %width, i32 %length, i1 %unscaled, i1 %round.values, i32 %buffer.length, i32 %buffer.origin, i32 %window,
+i32 %select.block, i32 %select.keep, ptr addrspace(1) nocapture readonly %select.order, i64 %order.row) #1 {
 entry:
 %q16 = alloca [256 x RECIPE_KV], align RECIPE_KV_ALIGN, addrspace(5)
 %values = alloca [256 x RECIPE_STATE], align RECIPE_STATE_ALIGN, addrspace(5)
@@ -6534,15 +6401,20 @@ q.done:
 %window.before = sub i32 %position, %window
 %window.start = add i32 %window.before, 1
 %first.key = select i1 %window.full, i32 0, i32 %window.start
+; The walk counts the keys the query attends to, in ascending order.
+%key.count = call i32 @attention_key_count(i32 %position, i32 %select.block, i32 %select.keep)
 br label %key.loop
 key.loop:
-%key = phi i32 [ %first.key, %q.done ], [ %key.next, %key.finish ]
+%slot = phi i32 [ %first.key, %q.done ], [ %slot.next, %key.finish ]
 %m = phi RECIPE_STATE [ %negative.infinity, %q.done ], [ %m.next, %key.finish ]
 %s.sum = phi RECIPE_STATE [ %state.zero, %q.done ], [ %s.sum.next, %key.finish ]
-%key.more = icmp ule i32 %key, %position
-br i1 %key.more, label %lane.zero.loop, label %key.done
+%key.more = icmp ult i32 %slot, %key.count
+br i1 %key.more, label %key.place, label %key.done
+key.place:
+%key = call i32 @attention_key_position(ptr addrspace(1) %select.order, i64 %order.row, i32 %select.block, i32 %slot)
+br label %lane.zero.loop
 lane.zero.loop:
-%lz = phi i32 [ 0, %key.loop ], [ %lz.next, %lane.zero.step ]
+%lz = phi i32 [ 0, %key.place ], [ %lz.next, %lane.zero.step ]
 %lz.more = icmp ult i32 %lz, 64
 br i1 %lz.more, label %lane.zero.step, label %chunk.loop
 lane.zero.step:
@@ -6690,7 +6562,7 @@ store RECIPE_STATE %acc.next, ptr addrspace(5) %values.ptr, align RECIPE_STATE_A
 br label %value.loop
 key.finish:
 %s.sum.next = call RECIPE_STATE @recipe.state.madd(RECIPE_STATE %vs, RECIPE_STATE %s.sum, RECIPE_STATE %ms)
-%key.next = add i32 %key, 1
+%slot.next = add i32 %slot, 1
 br label %key.loop
 key.done:
 %inverse = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %one, RECIPE_STATE %s.sum)
@@ -6723,8 +6595,8 @@ define internal void @attention_forward_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly %weights,
 ptr addrspace(1) nocapture writeonly %output, ptr addrspace(1) %context, ptr addrspace(1) %kv.context, i1 %carry,
 i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %query.begin, i32 %query.span, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
-i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width, i32 %select.block, double %epsilon,
-i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1 %online, i1 %round.values, i32 %buffer.length, i32 %buffer.origin, i32 %window ) #3 { entry:
+i32 %kv.heads, i32 %value.heads, i32 %select.block, i32 %select.keep, i32 %select.slots, double %epsilon,
+ptr addrspace(1) nocapture readonly %select.flags, ptr addrspace(1) nocapture readonly %select.order, i1 %online, i1 %round.values, i32 %buffer.length, i32 %buffer.origin, i32 %window ) #3 { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
@@ -6745,9 +6617,6 @@ i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1
 %value.plane = mul i32 %value.channels, %length
 %kv.planes = add i32 %kv.plane, %value.plane
 %value.plane.base = add i32 %from, %kv.plane
-%index.query.channels = mul i32 %index.heads, %index.width
-%index.channels = add i32 %index.query.channels, %index.width
-%index.plane = mul i32 %index.channels, %length
 %row.stride = add i32 %from, %kv.planes
 %select = icmp ne i32 %select.block, 0
 %block.divisor = select i1 %select, i32 %select.block, i32 1
@@ -6755,26 +6624,18 @@ i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1
 %blocks.less = sub i32 %blocks.numerator, 1
 %blocks.full = udiv i32 %blocks.less, %block.divisor
 %blocks = select i1 %select, i32 %blocks.full, i32 0
-%score.stride = mul i32 %blocks, 2
 %tile.m.less.one = sub i32 %tile.m, 1
 %query.tiles.rounded = add i32 %query.span, %tile.m.less.one
 %query.tiles = udiv i32 %query.tiles.rounded, %tile.m
 %head.jobs = mul i32 %rows, %heads
-%statistics.plane = mul i32 %head.jobs, %length
-%representative.base = mul i32 %statistics.plane, 2
-%representative.stride = mul i32 %blocks, %index.width
-%representative.total = mul i32 %representative.stride, %rows
-%score.base = add i32 %representative.base, %representative.total
-%rows.global = zext i32 %rows to i64 %from.global = zext i32 %from to i64 %channels.global = zext i32 %channels to i64 %heads.global = zext i32 %heads to i64 %length.global = zext i32 %length to i64 %head.width.global = zext i32 %head.width to i64 %blocks.global = zext i32 %blocks to i64 %index.width.global = zext i32 %index.width to i64 %block.divisor.global = zext i32 %block.divisor to i64 %kv.heads.global = zext i32 %kv.heads to i64 %index.heads.global = zext i32 %index.heads to i64
+%rows.global = zext i32 %rows to i64 %from.global = zext i32 %from to i64 %channels.global = zext i32 %channels to i64 %heads.global = zext i32 %heads to i64 %length.global = zext i32 %length to i64 %head.width.global = zext i32 %head.width to i64 %blocks.global = zext i32 %blocks to i64 %block.divisor.global = zext i32 %block.divisor to i64 %kv.heads.global = zext i32 %kv.heads to i64
 %kv.channels.global = mul i64 %kv.heads.global, %head.width.global %kv.plane.global = mul i64 %kv.channels.global, %length.global %value.heads.global = zext i32 %value.heads to i64 %value.channels.global = mul i64 %value.heads.global, %head.width.global %value.plane.global = mul i64 %value.channels.global, %length.global %kv.planes.global = add i64 %kv.plane.global, %value.plane.global %value.plane.base.global = add i64 %from.global, %kv.plane.global
-%index.query.channels.global = mul i64 %index.heads.global, %index.width.global %index.channels.global = add i64 %index.query.channels.global, %index.width.global %index.plane.global = mul i64 %index.channels.global, %length.global
 %row.stride.global = add i64 %from.global, %kv.planes.global
 %blocks.numerator.global = add i64 %length.global, %block.divisor.global %blocks.less.global = sub i64 %blocks.numerator.global, 1 %blocks.full.global = udiv i64 %blocks.less.global, %block.divisor.global %blocks.selected.global = select i1 %select, i64 %blocks.full.global, i64 0
-%score.stride.global = mul i64 %blocks.selected.global, 2 %head.jobs.global = mul i64 %rows.global, %heads.global %statistics.plane.global = mul i64 %head.jobs.global, %length.global %representative.base.global = mul i64 %statistics.plane.global, 2 %representative.stride.global = mul i64 %blocks.selected.global, %index.width.global %representative.total.global = mul i64 %representative.stride.global, %rows.global %score.base.global = add i64 %representative.base.global, %representative.total.global
-%score.base.wide = add i64 %score.base.global, 0
-%length.wide = add i64 %length.global, 0
-%score.stride.wide = add i64 %score.stride.global, 0
-%score.row.stride = mul i64 %length.wide, %score.stride.wide
+%head.jobs.global = mul i64 %rows.global, %heads.global %statistics.plane.global = mul i64 %head.jobs.global, %length.global
+%select.slots.global = zext i32 %select.slots to i64
+%flags.row.stride = mul i64 %length.global, %blocks.selected.global
+%order.row.stride = mul i64 %length.global, %select.slots.global
 %jobs = mul i32 %head.jobs, %query.tiles
 %query.values = mul i32 %tile.m, %head.width
 %key.values = mul i32 %tile.n, %head.width
@@ -6791,9 +6652,13 @@ i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1
 %online.cache.channels = add i32 %kv.channels, %value.channels
 %online.cache.per.row = mul i32 %online.cache.channels, %query.span
 %online.cache.total = mul i32 %online.cache.per.row, %rows
-br i1 %online, label %online.cache.loop, label %job.loop
-; The online order: the window's keys and values enter the cache in the cache
-; type first, then one thread per row, head and query walks its keys.
+; The online order reads the keys and values from the cache alone, and so does
+; a selection: a step must keep a key that no query of its window admits.
+%select.cached = and i1 %carry, %select
+%cache.first = or i1 %online, %select.cached
+br i1 %cache.first, label %online.cache.loop, label %job.loop
+; The window's keys and values enter the cache in the cache type first. In the
+; online order one thread per row, head and query then walks its keys.
 online.cache.loop:
 %oc = phi i32 [ %online.id, %entry ], [ %oc.next, %online.cache.step ]
 %oc.more = icmp ult i32 %oc, %online.cache.total
@@ -6834,7 +6699,7 @@ online.cache.done:
 call void @grid_barrier(i32 %threads)
 %online.queries.per.row = mul i32 %heads, %query.span
 %online.queries = mul i32 %online.queries.per.row, %rows
-br label %online.query.loop
+br i1 %online, label %online.query.loop, label %job.loop
 online.query.loop:
 %oq = phi i32 [ %online.id, %online.cache.done ], [ %oq.next, %online.query.step ]
 %oq.more = icmp ult i32 %oq, %online.queries
@@ -6849,13 +6714,18 @@ online.query.step:
 %oq.row.stride = mul i64 %oq.row.wide, %row.stride.global
 %oq.row.cache = mul i64 %oq.row.wide, %kv.planes.global
 %oq.output.row = mul i64 %oq.row.wide, %from.global
+%oq.order.row = mul i64 %oq.row.wide, %order.row.stride
+%oq.local.wide = zext i32 %oq.local to i64
+%oq.order.query = mul i64 %oq.local.wide, %select.slots.global
+%oq.order.base = add i64 %oq.order.row, %oq.order.query
 call void @attention_online_query(ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %kv.context,
 i64 %oq.row.stride, i64 %oq.row.cache, i64 %oq.output.row, i32 %oq.head, i32 %oq.position, i32 %heads, i32 %kv.heads, i32 %value.heads,
-i32 %head.width, i32 %length, i1 %unscaled, i1 %round.values, i32 %buffer.length, i32 %buffer.origin, i32 %window)
+i32 %head.width, i32 %length, i1 %unscaled, i1 %round.values, i32 %buffer.length, i32 %buffer.origin, i32 %window,
+i32 %select.block, i32 %select.keep, ptr addrspace(1) %select.order, i64 %oq.order.base)
 %oq.next = add i32 %oq, %threads
 br label %online.query.loop
 job.loop:
-%job = phi i32 [ %group, %entry ], [ %job.next, %job.finish ]
+%job = phi i32 [ %group, %entry ], [ %group, %online.cache.done ], [ %job.next, %job.finish ]
 %job.more = icmp ult i32 %job, %jobs
 br i1 %job.more, label %job.prepare, label %exit
 job.prepare:
@@ -6878,8 +6748,21 @@ job.prepare:
 %row.wide = zext i32 %row to i64
 %row.base.wide = mul i64 %row.wide, %row.stride.global
 %head.start.wide = zext i32 %head.start to i64
-%score.row = mul i64 %row.wide, %score.row.stride
-%score.row.base = add i64 %score.base.wide, %score.row
+%flags.row = mul i64 %row.wide, %flags.row.stride
+; A query alone in its tile walks only the keys it admits, in ascending order.
+; Queries that share a tile share its keys, so each masks what it leaves out;
+; a masked key changes neither the sums nor their rounding.
+%query.alone = icmp eq i32 %query.count, 1
+%gather = and i1 %select, %query.alone
+%query.shared = xor i1 %query.alone, true
+%filter = and i1 %select, %query.shared
+%gather.block = select i1 %gather, i32 %select.block, i32 0
+%gather.count = call i32 @attention_key_count(i32 %query.base, i32 %gather.block, i32 %select.keep)
+%key.stop = select i1 %gather, i32 %gather.count, i32 %query.last
+%order.head.row = mul i64 %row.wide, %order.row.stride
+%order.local = zext i32 %query.local.base to i64
+%order.query = mul i64 %order.local, %select.slots.global
+%order.row = add i64 %order.head.row, %order.query
 %active.query.values = mul i32 %query.count, %head.width
 br label %query.stage.loop
 query.stage.loop:
@@ -6924,14 +6807,14 @@ query.norm.done:
 br label %key.tile.loop
 key.tile.loop:
 %key.tile.base = phi i32 [ 0, %query.norm.done ], [ %key.tile.next, %key.tile.advance ]
-%key.tile.more = icmp ult i32 %key.tile.base, %query.last
+%key.tile.more = icmp ult i32 %key.tile.base, %key.stop
 br i1 %key.tile.more, label %key.tile.prepare, label %output.loop
 key.tile.prepare:
-%key.remaining = sub i32 %query.last, %key.tile.base
+%key.remaining = sub i32 %key.stop, %key.tile.base
 %key.full = icmp ult i32 %key.remaining, %tile.n
 %key.count = select i1 %key.full, i32 %key.remaining, i32 %tile.n
 %active.key.values = mul i32 %key.count, %head.width
-br i1 %select, label %tile.scan.prepare, label %key.stage.loop
+br i1 %filter, label %tile.scan.prepare, label %key.stage.loop
 tile.scan.prepare:
 %tile.first.block = udiv i32 %key.tile.base, %select.block
 %tile.stop = add i32 %key.tile.base, %key.count
@@ -6944,6 +6827,7 @@ tile.scan.loop:
 br i1 %tile.scan.more, label %tile.scan.query, label %key.tile.advance
 tile.scan.query:
 %tile.scan.query.index = add i32 %query.base, %tile.scan.q
+%tile.scan.query.local = add i32 %query.local.base, %tile.scan.q
 br label %tile.scan.block.loop
 tile.scan.block.loop:
 %tile.scan.b = phi i32 [ %tile.first.block, %tile.scan.query ], [ %tile.scan.b.next, %tile.scan.block.advance ]
@@ -6954,7 +6838,7 @@ tile.scan.block.step:
 %tile.scan.before = icmp ult i32 %tile.scan.block.start, %key.tile.base
 %tile.scan.key = select i1 %tile.scan.before, i32 %key.tile.base, i32 %tile.scan.block.start
 %tile.scan.causal = icmp ule i32 %tile.scan.key, %tile.scan.query.index
-%tile.scan.kept = call i1 @attention_selected(ptr addrspace(1) %context, i64 %score.row.base, i32 %blocks, i32 %select.block, i32 %tile.scan.query.index, i32 %tile.scan.key)
+%tile.scan.kept = call i1 @attention_selected(ptr addrspace(1) %select.flags, i64 %flags.row, i32 %blocks, i32 %select.block, i32 %tile.scan.query.local, i32 %tile.scan.key)
 %tile.scan.hit = and i1 %tile.scan.causal, %tile.scan.kept
 br i1 %tile.scan.hit, label %key.stage.loop, label %tile.scan.block.advance
 tile.scan.block.advance:
@@ -6970,7 +6854,8 @@ br i1 %key.p.more, label %key.stage.step, label %key.stage.done
 key.stage.step:
 %key.local = udiv i32 %key.p, %head.width
 %key.channel.local = urem i32 %key.p, %head.width
-%key.position = add i32 %key.tile.base, %key.local
+%key.slot = add i32 %key.tile.base, %key.local
+%key.position = call i32 @attention_key_position(ptr addrspace(1) %select.order, i64 %order.row, i32 %gather.block, i32 %key.slot)
 %key.channel = add i32 %kv.head.start, %key.channel.local
 %key.channel.wide = zext i32 %key.channel to i64 %key.channel.base = mul i64 %key.channel.wide, %length.global
 %key.local.wide = zext i32 %key.local to i64 %key.position.wide = zext i32 %key.position to i64 %key.input.local = add i64 %key.channel.base, %key.position.wide
@@ -6979,7 +6864,8 @@ key.stage.step:
 %key.plane = add i64 %row.base.wide, %from.global
 %key.input.index = add i64 %key.plane, %key.input.local
 %key.past = icmp ult i32 %key.position, %query.begin
-%key.use.cache = and i1 %carry, %key.past
+%key.settled = or i1 %select, %key.past
+%key.use.cache = and i1 %carry, %key.settled
 br i1 %key.use.cache, label %key.cache.load, label %key.source.load
 key.cache.load:
 %key.cache.row = mul i64 %row.wide, %kv.planes.global
@@ -7048,11 +6934,13 @@ score.prepare:
 %score.query = add i32 %query.base, %score.query.local
 %score.key = add i32 %key.tile.base, %score.key.local
 %score.visible = call i1 @attention_visible(i32 %score.query, i32 %score.key, i32 %window)
-br i1 %score.visible, label %score.selection, label %score.invalid
+%score.open = or i1 %gather, %score.visible
+br i1 %score.open, label %score.selection, label %score.invalid
 score.selection:
-br i1 %select, label %score.selection.chosen, label %score.complete
+br i1 %filter, label %score.selection.chosen, label %score.complete
 score.selection.chosen:
-%score.kept = call i1 @attention_selected(ptr addrspace(1) %context, i64 %score.row.base, i32 %blocks, i32 %select.block, i32 %score.query, i32 %score.key)
+%score.query.window = add i32 %query.local.base, %score.query.local
+%score.kept = call i1 @attention_selected(ptr addrspace(1) %select.flags, i64 %flags.row, i32 %blocks, i32 %select.block, i32 %score.query.window, i32 %score.key)
 br i1 %score.kept, label %score.complete, label %score.invalid
 score.complete:
 %score.scaled = call double @attention_tile_score(i32 %score.query.local, i32 %score.key.local, i32 %head.width, i32 %key.base.shared, double %scale)
@@ -7260,8 +7148,8 @@ define internal void @attention_forward_matrix_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly %weights,
 ptr addrspace(1) nocapture writeonly %output, ptr addrspace(1) %context, ptr addrspace(1) %kv.context, i1 %carry,
 i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
-i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width, i32 %select.block, double %epsilon,
-i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i32 %window ) #3 { entry:
+i32 %kv.heads, i32 %value.heads, i32 %select.block, i32 %select.keep, i32 %select.slots, double %epsilon,
+ptr addrspace(1) nocapture readonly %select.flags, ptr addrspace(1) nocapture readonly %select.order, i32 %window ) #3 { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
@@ -7909,8 +7797,8 @@ define internal void @attention_reverse_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly %output, ptr addrspace(1) %context,
 ptr addrspace(1) nocapture readonly %delta, ptr addrspace(1) nocapture writeonly %previous,
 i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
-i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width, i32 %select.block, double %epsilon,
-i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base ) #3 { entry:
+i32 %kv.heads, i32 %value.heads, i32 %select.block, i32 %select.keep, i32 %select.slots, double %epsilon,
+ptr addrspace(1) nocapture readonly %select.flags, ptr addrspace(1) nocapture readonly %select.order ) #3 { entry:
 %state.zero = call RECIPE_STATE @recipe.state.from.u1(i1 false) %state.one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
@@ -7933,9 +7821,6 @@ i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base ) #
 %value.plane = mul i32 %value.channels, %length
 %kv.planes = add i32 %kv.plane, %value.plane
 %value.plane.base = add i32 %from, %kv.plane
-%index.query.channels = mul i32 %index.heads, %index.width
-%index.channels = add i32 %index.query.channels, %index.width
-%index.plane = mul i32 %index.channels, %length
 %row.stride = add i32 %from, %kv.planes
 %select = icmp ne i32 %select.block, 0
 %block.divisor = select i1 %select, i32 %select.block, i32 1
@@ -7943,19 +7828,13 @@ i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base ) #
 %blocks.less = sub i32 %blocks.numerator, 1
 %blocks.full = udiv i32 %blocks.less, %block.divisor
 %blocks = select i1 %select, i32 %blocks.full, i32 0
-%score.stride = mul i32 %blocks, 2
 %head.jobs = mul i32 %rows, %heads
 %statistics.rows = mul i32 %head.jobs, %length
 %statistics.denominator.base = add i32 0, %statistics.rows
-%representative.base = mul i32 %statistics.rows, 2
-%representative.stride = mul i32 %blocks, %index.width
-%representative.total = mul i32 %representative.stride, %rows
-%score.base = add i32 %representative.base, %representative.total
-%score.row.stride = mul i32 %length, %score.stride
-%attn.rows.wide = zext i32 %rows to i64 %attn.from.wide = zext i32 %from to i64 %attn.heads.wide = zext i32 %heads to i64 %attn.channels.wide = zext i32 %channels to i64 %attn.length.wide = zext i32 %length to i64 %attn.head.width.wide = zext i32 %head.width to i64 %attn.kv.heads.wide = zext i32 %kv.heads to i64 %attn.index.heads.wide = zext i32 %index.heads to i64 %attn.index.width.wide = zext i32 %index.width to i64
+%attn.rows.wide = zext i32 %rows to i64 %attn.from.wide = zext i32 %from to i64 %attn.heads.wide = zext i32 %heads to i64 %attn.channels.wide = zext i32 %channels to i64 %attn.length.wide = zext i32 %length to i64 %attn.head.width.wide = zext i32 %head.width to i64 %attn.kv.heads.wide = zext i32 %kv.heads to i64
 %attn.kv.channels.wide = mul i64 %attn.kv.heads.wide, %attn.head.width.wide %attn.kv.plane.wide = mul i64 %attn.kv.channels.wide, %attn.length.wide %attn.value.heads.wide = zext i32 %value.heads to i64 %attn.value.channels.wide = mul i64 %attn.value.heads.wide, %attn.head.width.wide %attn.value.plane.wide = mul i64 %attn.value.channels.wide, %attn.length.wide %attn.kv.planes.wide = add i64 %attn.kv.plane.wide, %attn.value.plane.wide %attn.value.plane.base.wide = add i64 %attn.from.wide, %attn.kv.plane.wide
 %attn.row.stride.wide = add i64 %attn.from.wide, %attn.kv.planes.wide
-%attn.blocks.wide = zext i32 %blocks to i64 %attn.score.stride.wide = mul i64 %attn.blocks.wide, 2 %attn.head.jobs.wide = mul i64 %attn.rows.wide, %attn.heads.wide %attn.statistics.rows.wide = mul i64 %attn.head.jobs.wide, %attn.length.wide %attn.representative.base.wide = mul i64 %attn.statistics.rows.wide, 2 %attn.representative.stride.wide = mul i64 %attn.blocks.wide, %attn.index.width.wide %attn.representative.total.wide = mul i64 %attn.representative.stride.wide, %attn.rows.wide %attn.score.base.wide = add i64 %attn.representative.base.wide, %attn.representative.total.wide %attn.score.row.stride.wide = mul i64 %attn.length.wide, %attn.score.stride.wide
+%attn.blocks.wide = zext i32 %blocks to i64 %flags.row.stride = mul i64 %attn.length.wide, %attn.blocks.wide
 %query.values = mul i32 %tile.m, %head.width
 %key.values = mul i32 %tile.n, %head.width
 %pair.values = mul i32 %tile.m, %tile.n
@@ -7993,8 +7872,7 @@ dq.job.prepare:
 %dq.value.head = udiv i32 %dq.head, %value.group %dq.value.head.start = mul i32 %dq.value.head, %head.width
 %dq.input.row = mul i32 %dq.row, %row.stride %dq.input.row.wide = mul i64 %dq.row.wide, %attn.row.stride.wide
 %dq.output.row = mul i32 %dq.row, %from %dq.output.row.wide = mul i64 %dq.row.wide, %attn.from.wide
-%dq.score.row = mul i32 %dq.row, %score.row.stride %dq.score.row.wide = mul i64 %dq.row.wide, %attn.score.row.stride.wide
-%dq.score.row.base = add i64 %attn.score.base.wide, %dq.score.row.wide
+%dq.flags.row = mul i64 %dq.row.wide, %flags.row.stride
 %dq.active.query.values = mul i32 %dq.query.count, %head.width
 br label %dq.query.stage.loop
 dq.query.stage.loop:
@@ -8066,7 +7944,7 @@ dq.scan.block.step:
 %dq.scan.before = icmp ult i32 %dq.scan.block.start, %dq.key.tile.base
 %dq.scan.key = select i1 %dq.scan.before, i32 %dq.key.tile.base, i32 %dq.scan.block.start
 %dq.scan.causal = icmp ule i32 %dq.scan.key, %dq.scan.query.index
-%dq.scan.kept = call i1 @attention_selected(ptr addrspace(1) %context, i64 %dq.score.row.base, i32 %blocks, i32 %select.block, i32 %dq.scan.query.index, i32 %dq.scan.key)
+%dq.scan.kept = call i1 @attention_selected(ptr addrspace(1) %select.flags, i64 %dq.flags.row, i32 %blocks, i32 %select.block, i32 %dq.scan.query.index, i32 %dq.scan.key)
 %dq.scan.hit = and i1 %dq.scan.causal, %dq.scan.kept
 br i1 %dq.scan.hit, label %dq.key.stage.loop, label %dq.scan.block.advance
 dq.scan.block.advance:
@@ -8116,7 +7994,7 @@ i32 %dq.delta.base.shared, i32 %dq.value.base.shared, i32 %dq.probability.base.s
 i32 %dq.derivative.base.shared, i32 %dq.product.base.shared, i32 %dq.query.base,
 i32 %dq.key.tile.base, i32 %dq.query.count, i32 %dq.key.count, i32 %tile.n,
 i64 %dq.head.job.arg, i64 %attn.length.wide, i64 %dq.statistics.denominator.base.arg, i32 %head.width,
-double %scale, i32 %lid, i32 %block, i64 %dq.score.row.base, i32 %blocks, i32 %select.block, i1 %select)
+double %scale, i32 %lid, i32 %block, ptr addrspace(1) %select.flags, i64 %dq.flags.row, i32 %blocks, i32 %select.block, i1 %select)
 call void @recipe.local.barrier()
 br label %dq.accumulate.loop
 dq.accumulate.loop:
@@ -8226,9 +8104,8 @@ dkv.job.prepare:
 %dkv.store.value.head.start = mul i32 %dkv.fixed.value.head, %head.width
 %dkv.input.row = mul i32 %dkv.row, %row.stride
 %dkv.output.row = mul i32 %dkv.row, %from
-%dkv.score.row = mul i32 %dkv.row, %score.row.stride
-%dkv.score.row.base.narrow = add i32 %score.base, %dkv.score.row
-%dkv.score.row.base = zext i32 %dkv.score.row.base.narrow to i64
+%dkv.flags.index = zext i32 %dkv.row to i64
+%dkv.flags.row = mul i64 %dkv.flags.index, %flags.row.stride
 %dkv.active.key.values = mul i32 %dkv.key.count, %head.width
 %dkv.head.row = mul i32 %dkv.row, %heads
 %dkv.head.base.key = mul i32 %dkv.fixed.head, %kv.group
@@ -8335,7 +8212,7 @@ dkv.scan.block.step:
 %dkv.scan.before = icmp ult i32 %dkv.scan.block.start, %dkv.key.base
 %dkv.scan.key = select i1 %dkv.scan.before, i32 %dkv.key.base, i32 %dkv.scan.block.start
 %dkv.scan.causal = icmp ule i32 %dkv.scan.key, %dkv.scan.query.index
-%dkv.scan.kept = call i1 @attention_selected(ptr addrspace(1) %context, i64 %dkv.score.row.base, i32 %blocks, i32 %select.block, i32 %dkv.scan.query.index, i32 %dkv.scan.key)
+%dkv.scan.kept = call i1 @attention_selected(ptr addrspace(1) %select.flags, i64 %dkv.flags.row, i32 %blocks, i32 %select.block, i32 %dkv.scan.query.index, i32 %dkv.scan.key)
 %dkv.scan.hit = and i1 %dkv.scan.causal, %dkv.scan.kept
 br i1 %dkv.scan.hit, label %dkv.query.stage.loop, label %dkv.scan.block.advance
 dkv.scan.block.advance:
@@ -8386,7 +8263,7 @@ i32 %dkv.delta.base.shared, i32 %dkv.value.base.shared, i32 %dkv.probability.bas
 i32 %dkv.derivative.base.shared, i32 %dkv.product.base.shared, i32 %dkv.query.base,
 i32 %dkv.key.base, i32 %dkv.query.count, i32 %dkv.key.count, i32 %tile.n,
 i64 %dkv.head.job.arg, i64 %attn.length.wide, i64 %dkv.statistics.denominator.base.arg, i32 %head.width,
-double %scale, i32 %lid, i32 %block, i64 %dkv.score.row.base, i32 %blocks, i32 %select.block, i1 %select)
+double %scale, i32 %lid, i32 %block, ptr addrspace(1) %select.flags, i64 %dkv.flags.row, i32 %blocks, i32 %select.block, i1 %select)
 call void @recipe.local.barrier()
 br label %dkv.accumulate.loop
 dkv.accumulate.loop:

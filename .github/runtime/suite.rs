@@ -504,6 +504,206 @@ fn check_attention_window(report: &mut Report, work: &Path, train: bool) {
 	}
 }
 
+const INDEXED_VOCABULARY: usize = 11;
+const INDEXED_WIDTH: usize = 12;
+/// Query heads and channels of each head; one key and value head serves them all.
+const INDEXED_ATTENTION: (usize, usize) = (2, 8);
+/// Query heads and channels of each head of the indexer.
+const INDEXED_SCORE: (usize, usize) = (2, 8);
+const INDEXED_ROPE: (usize, f64) = (4, 100.0);
+/// Keys of one block, and the blocks a query keeps.
+const INDEXED_BLOCKS: (usize, usize) = (4, 3);
+const INDEXED_EPSILON: f32 = 1e-5;
+const INDEXED_POSITIONS: usize = 160;
+
+/// The f32 tensors of one sparse attention between an embedding and an output projection.
+struct IndexedCheckpoint {
+	tensors: Vec<(&'static str, usize, Vec<f32>)>,
+}
+
+impl IndexedCheckpoint {
+	/// Weights from a fixed linear congruence, spread evenly over -1 to 1.
+	fn new() -> Self {
+		let ((heads, head), (score_heads, score)) = (INDEXED_ATTENTION, INDEXED_SCORE);
+		let mut state = 17_u32;
+		let mut draw = |count: usize| {
+			(0..count)
+				.map(|_| {
+					state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+					(state >> 8) as f32 / (1 << 23) as f32 - 1.0
+				})
+				.collect::<Vec<_>>()
+		};
+		let tensors = [
+			("token_embd.weight", INDEXED_WIDTH, INDEXED_VOCABULARY),
+			("blk.0.attn_q.weight", INDEXED_WIDTH, heads * head),
+			("blk.0.attn_k.weight", INDEXED_WIDTH, head),
+			("blk.0.attn_v.weight", INDEXED_WIDTH, head),
+			("blk.0.attn_output.weight", heads * head, INDEXED_WIDTH),
+			("blk.0.indexer.q_proj.weight", INDEXED_WIDTH, score_heads * score),
+			("blk.0.indexer.k_proj.weight", INDEXED_WIDTH, score),
+			("blk.0.indexer.q_norm.weight", score, 1),
+			("blk.0.indexer.k_norm.weight", score, 1),
+			("output.weight", INDEXED_WIDTH, INDEXED_VOCABULARY),
+		];
+		Self { tensors: tensors.into_iter().map(|(name, columns, rows)| (name, columns, draw(columns * rows))).collect() }
+	}
+
+	fn write(&self, path: &Path) {
+		let mut out = b"GGUF".to_vec();
+		out.extend_from_slice(&3u32.to_le_bytes());
+		out.extend_from_slice(&(self.tensors.len() as u64).to_le_bytes());
+		out.extend_from_slice(&2u64.to_le_bytes());
+		gguf_text(&mut out, "general.architecture");
+		out.extend_from_slice(&8u32.to_le_bytes());
+		gguf_text(&mut out, "qwen4exp");
+		gguf_text(&mut out, "qwen4exp.attention.layer_norm_rms_epsilon");
+		out.extend_from_slice(&6u32.to_le_bytes());
+		out.extend_from_slice(&INDEXED_EPSILON.to_le_bytes());
+		let mut data = Vec::new();
+		for (name, columns, values) in &self.tensors {
+			gguf_text(&mut out, name);
+			let rows = values.len() / columns;
+			let shape = if rows == 1 { vec![*columns as u64] } else { vec![*columns as u64, rows as u64] };
+			out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+			for dimension in shape { out.extend_from_slice(&dimension.to_le_bytes()); }
+			out.extend_from_slice(&0u32.to_le_bytes());
+			out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+			for value in values { data.extend_from_slice(&value.to_le_bytes()); }
+			while data.len() % 32 != 0 { data.push(0); }
+		}
+		while out.len() % 32 != 0 { out.push(0); }
+		out.extend(data);
+		std::fs::write(path, out).expect("cannot write the indexed checkpoint");
+	}
+
+	fn tensor(&self, name: &str) -> &[f32] {
+		&self.tensors.iter().find(|(known, ..)| *known == name).unwrap_or_else(|| panic!("the indexed checkpoint has no {name}")).2
+	}
+
+	fn project(&self, name: &str, input: &[f64]) -> Vec<f64> {
+		self.tensor(name).chunks(input.len()).map(|row| row.iter().zip(input).map(|(weight, value)| f64::from(*weight) * value).sum()).collect()
+	}
+
+	/// Divides `values` by their root mean square and applies the named scale.
+	fn normalize(&self, name: &str, values: &mut [f64]) {
+		let mean = values.iter().map(|value| value * value).sum::<f64>() / values.len() as f64;
+		let root = (mean + f64::from(INDEXED_EPSILON)).sqrt();
+		for (value, scale) in values.iter_mut().zip(self.tensor(name)) { *value = *value / root * f64::from(*scale); }
+	}
+
+	/// The logits after each position in fp64, by the rules of Qwen4ExpTextQSAIndexer in Transformers 8498ed4:
+	/// a completed block is scored by the mean of its raw keys, normalized and then rotated to its first position;
+	/// each head's score is rectified before the sum; the best blocks and every key after the last completed one are kept.
+	fn logits(&self, ids: &[u32]) -> Vec<Vec<f64>> {
+		let ((heads, head), (_, score), (block, keep)) = (INDEXED_ATTENTION, INDEXED_SCORE, INDEXED_BLOCKS);
+		let rotate = |values: &mut [f64], position: usize| {
+			let half = INDEXED_ROPE.0 / 2;
+			for pair in 0..half {
+				let (sine, cosine) = (position as f64 * INDEXED_ROPE.1.powf(-(pair as f64) / half as f64)).sin_cos();
+				let (lower, upper) = (values[pair], values[pair + half]);
+				(values[pair], values[pair + half]) = (lower * cosine - upper * sine, upper * cosine + lower * sine);
+			}
+		};
+		let dot = |left: &[f64], right: &[f64]| left.iter().zip(right).map(|(left, right)| left * right).sum::<f64>();
+		let (mut keys, mut values, mut raw, mut pooled) = (Vec::new(), Vec::new(), Vec::<Vec<f64>>::new(), Vec::new());
+		let mut logits = Vec::new();
+		for (position, id) in ids.iter().enumerate() {
+			let stream = self.tensor("token_embd.weight").chunks(INDEXED_WIDTH).nth(*id as usize).expect("the id is outside the vocabulary").iter().map(|value| f64::from(*value)).collect::<Vec<_>>();
+			let mut key = self.project("blk.0.attn_k.weight", &stream);
+			rotate(&mut key, position);
+			keys.push(key);
+			values.push(self.project("blk.0.attn_v.weight", &stream));
+			raw.push(self.project("blk.0.indexer.k_proj.weight", &stream));
+			let complete = (position + 1) / block;
+			if complete > pooled.len() {
+				let first = pooled.len() * block;
+				let mut mean = (0..score).map(|channel| raw[first..first + block].iter().map(|key| key[channel]).sum::<f64>() / block as f64).collect::<Vec<_>>();
+				self.normalize("blk.0.indexer.k_norm.weight", &mut mean);
+				rotate(&mut mean, first);
+				pooled.push(mean);
+			}
+			let mut scores = vec![0.0; complete];
+			for query in self.project("blk.0.indexer.q_proj.weight", &stream).chunks_mut(score) {
+				self.normalize("blk.0.indexer.q_norm.weight", query);
+				rotate(query, position);
+				for (total, key) in scores.iter_mut().zip(&pooled) { *total += dot(query, key).max(0.0); }
+			}
+			let mut best = (0..complete).collect::<Vec<_>>();
+			best.sort_by(|left, right| scores[*right].total_cmp(&scores[*left]));
+			best.truncate(keep);
+			let kept = best.into_iter().flat_map(|index| index * block..(index + 1) * block).chain(complete * block..position + 1).collect::<Vec<_>>();
+			let mut attended = Vec::new();
+			for query in self.project("blk.0.attn_q.weight", &stream).chunks_mut(head) {
+				rotate(query, position);
+				let weights = kept.iter().map(|key| (dot(query, &keys[*key]) / (head as f64).sqrt()).exp()).collect::<Vec<_>>();
+				let total = weights.iter().sum::<f64>();
+				attended.extend((0..head).map(|channel| kept.iter().zip(&weights).map(|(key, weight)| weight * values[*key][channel]).sum::<f64>() / total));
+			}
+			assert_eq!(attended.len(), heads * head);
+			let output = stream.iter().zip(self.project("blk.0.attn_output.weight", &attended)).map(|(stream, value)| stream + value).collect::<Vec<_>>();
+			logits.push(self.project("output.weight", &output));
+		}
+		logits
+	}
+}
+
+/// A sparse attention on one device against its definition: every step, every split between a prefill and the
+/// steps after it, a prompt that changes in the middle, and a budget that keeps every block against no indexer.
+fn check_indexer(report: &mut Report, work: &Path) {
+	let ((heads, head), (score_heads, score), (dims, base), (block, keep)) = (INDEXED_ATTENTION, INDEXED_SCORE, INDEXED_ROPE, INDEXED_BLOCKS);
+	let checkpoint = IndexedCheckpoint::new();
+	let path = work.join("indexed.gguf");
+	checkpoint.write(&path);
+	let file = Gguf::open(&path).expect("cannot open the indexed checkpoint");
+	let place = |keep: usize| {
+		let dense = attn(heads).fp(32).kv(1).fp(32).width(head).rope(neox, dims, base).fp(32);
+		let attention = if keep == 0 { dense } else { dense.index(score_heads, score, block, keep).score(rms, dims) };
+		let model = recipe.model().no(bias).embed(INDEXED_VOCABULARY, INDEXED_WIDTH).fp(32).res([attention]).fp(32).layer(INDEXED_VOCABULARY).fp(32);
+		file.place(&model, INDEXED_POSITIONS, &[])
+	};
+	let ids = (0..INDEXED_POSITIONS).map(|position| (position * position + 3 * position / 2) as u32 % INDEXED_VOCABULARY as u32).collect::<Vec<_>>();
+	let placed = place(keep);
+	let steps = ids.iter().enumerate().map(|(position, id)| if position == 0 { placed.prefill(&[*id]) } else { placed.step(*id) }).collect::<Vec<_>>();
+	let expected = checkpoint.logits(&ids);
+	let mut worst = (0.0_f64, 0);
+	for (position, (got, want)) in steps.iter().zip(&expected).enumerate() {
+		let range = want.iter().copied().fold(f64::MIN, f64::max) - want.iter().copied().fold(f64::MAX, f64::min);
+		let share = worst_absolute(got, want) / range;
+		if share > worst.0 || share.is_nan() { worst = (share, position); }
+	}
+	report.record("indexer_matches_reference", worst.0 < 1e-4, format!("positions={INDEXED_POSITIONS} worst_share_of_range={:.3e} at={}", worst.0, worst.1));
+
+	let mut splits = Vec::new();
+	for split in [2_usize, 7, 8, 64, 127, 128, 130, INDEXED_POSITIONS] {
+		let mut logits = placed.prefill(&ids[..split]);
+		let mut same = prediction_bits(&logits) == prediction_bits(&steps[split - 1]);
+		for (position, id) in ids.iter().enumerate().skip(split) {
+			logits = placed.step(*id);
+			same &= prediction_bits(&logits) == prediction_bits(&steps[position]);
+		}
+		splits.push((split, same));
+	}
+	report.record("indexer_steps_match_prefill", splits.iter().all(|(_, same)| *same), format!("splits={splits:?}"));
+
+	let turn = 70;
+	let mut changed = ids.clone();
+	for id in &mut changed[turn..] { *id = (*id + 1) % INDEXED_VOCABULARY as u32; }
+	let mut sampler = recipe.sampler();
+	placed.decode(&ids, &mut sampler, &[], 0);
+	let rewound = placed.decode(&changed, &mut sampler, &[], 0);
+	let fresh = placed.prefill(&changed);
+	report.record("indexer_rewinds", rewound.cached == turn && prediction_bits(&rewound.logits) == prediction_bits(&fresh), format!("cached={} changed_at={turn}", rewound.cached));
+
+	let (covering, dense) = (place(INDEXED_POSITIONS), place(0));
+	let mut same = 0;
+	for (position, id) in ids.iter().enumerate() {
+		let logits = [&covering, &dense].map(|placed| prediction_bits(&if position == 0 { placed.prefill(&[*id]) } else { placed.step(*id) }));
+		same += usize::from(logits[0] == logits[1]);
+	}
+	report.record("indexer_covering_budget_is_dense", same == ids.len(), format!("equal_steps={same} of {}", ids.len()));
+}
+
 /// Compare a public GPT-2 GGUF with teacher-forced CPU logits from llama.cpp b10705.
 /// The reference stores GPTNORM1, four u32 counts (prompt, sequence, vocabulary,
 /// steps), sequence u32 token IDs, then step-major fp32 logits, all little-endian.
@@ -603,6 +803,12 @@ fn main() {
 	}
 	script_dependencies(&work, &mut report);
 
+	if std::env::args().any(|argument| argument == "--indexer") {
+		check_indexer(&mut report, &work);
+		let failed = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect::<Vec<_>>();
+		assert!(failed.is_empty(), "indexer checks failed: {failed:?}");
+		return;
+	}
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
@@ -650,6 +856,8 @@ fn main() {
 		("--attention-rescale", Some("llamacpp"), "attention_online_fp16_kv_wide_rescale"),
 		("--rotary-base", None, "rotary_chain_fp16_base"),
 		("--rotary-base", Some("check64"), "rotary_direct_fp16_base"),
+		("--indexer", None, "indexer"),
+		("--indexer", Some("llamacpp"), "indexer_online"),
 	] {
 		let mut attention_command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
 		attention_command.arg(mode);

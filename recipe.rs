@@ -2467,7 +2467,8 @@ impl NativeLayout {
 			casts.push(node_casts);
 			cast_adjoints.push(node_cast_adjoints);
 			let mut context_node = node.clone();
-			if node.op != Primitive::Attention {
+			// The key state of an attention and a position table cover the sequence.
+			if !matches!(node.op, Primitive::Attention | Primitive::Rope) {
 				context_node.input = window_shape(node.input, graph.input.length, window_positions);
 				context_node.output = output;
 			}
@@ -4774,45 +4775,10 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(reverse, Primitive::Rope) => {
-					let body = if reverse { "rope_body_adjoint" } else { "rope_body" };
 					let (input, output) = if reverse { (&pointers.delta, &pointers.source_adjoint) } else { (&pointers.source, &pointers.value) };
-					// The angle is computed in the state type. A narrow storage type
-					// saturates a large base: 10,000,000 becomes 65,504 in fp16.
-					let precision = self.node_precision(node);
-					let ty = precision.state_type;
-					let constant = |value: f64| native_literal(precision.state, ty, value);
-					let (base, mscale, factor) = (constant(node.argument[1]), constant(node.argument[4]), constant(node.argument[5]));
-					let (fast, slow) = (constant(node.argument[7]), constant(node.argument[8].abs()));
-					let chain = node.argument[6] > 0.0;
-					let mut emit = |ir: &mut String, _p: &str, wide: &str| {
-						ir.push_str(&format!(
-							"call void @{body}{v}( {pointer} {input}, {pointer} {weights}, {pointer} {output}, {pointer} {context}, i1 {sectioned}, i64 {wide}, i32 {channels}, i32 {length}, i32 {head_width}, i32 {dims}, i32 {rotated}, {ty} {base}, {ty} {mscale}, {ty} {factor}, i1 {chain}, {ty} {fast}, {ty} {slow}, i1 {has_factors}, i1 {reverse}{position_origin} )\n",
-							context = pointers.context,
-							sectioned = node.program_count != 0,
-							position_origin = if reverse { "" } else if self.layout.window_positions < self.graph.input.length { ", i32 %begin" } else { ", i32 0" },
-							pointer = pointer_type(backend),
-							weights = pointers.weights,
-							has_factors = node.parameters != 0,
-							body = body,
-							v = v,
-							input = input,
-							output = output,
-							wide = wide,
-							ty = ty,
-							base = base,
-							mscale = mscale,
-							factor = factor,
-							chain = chain,
-							fast = fast,
-							slow = slow,
-							reverse = reverse,
-							channels = node.output.channels,
-							length = node.output.length,
-							head_width = node.argument[2],
-							dims = node.argument[0],
-							rotated = node.argument[3]
-						));
-					};
+					let origin = if self.layout.window_positions < self.graph.input.length { "%begin" } else { "0" };
+					let places = (!reverse).then_some((origin, 1, self.graph.nodes[index].output.length));
+					let mut emit = |ir: &mut String, _p: &str, wide: &str| ir.push_str(&self.rope_call(backend, node, input, output, &pointers.weights, &pointers.context, wide, places));
 					if window.begin == "0" && window.span == node.output.length.to_string() {
 						emit_row_loop(&mut ir, index, if reverse { "rope.reverse" } else { "rope" }, node.output.elements(), &mut emit)?;
 					} else {
@@ -5141,39 +5107,13 @@ impl NativeModelIr {
 					let round_values = self.graph.profile.online_softmax == AttentionOrder::OnlineKv;
 					require(!online_order || node.output.channels <= 256 * heads.max(1) as usize, "online attention head width exceeds 256")?;
 					let sliding = attention_window(node);
-					let attention = if !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
-					let geometry = self.indexer_geometry(index)?;
-					let selectors = attention_selectors(node, &self.node_precision(node), geometry.mode, geometry.dims, geometry.pooled, geometry.base)?;
-					let (from, channels) = (node.output.elements(), node.output.channels);
 					let blocks = attention_blocks(node);
+					let attention = if blocks == 0 && !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
+					let selectors = self.emit_attention_selectors(backend, index, &pointers.context, &mut ir)?;
+					let (from, channels) = (node.output.elements(), node.output.channels);
 					if blocks != 0 {
-						// Keep running key sums in context and score only touched window blocks.
-						let (pointer, source, context) = (pointer_type(backend), &pointers.second, &pointers.context);
-						let key_weights = &geometry.key_weights;
-						let shared = format!("i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {selectors}");
-						let keep = integer_argument(node.argument[4], "indexer blocks kept")?;
-						// The selection clears the block score gradients the reverse pass
-						// accumulates; an inference layout holds none.
-						let block = integer_argument(node.argument[3], "indexer block")?;
-						let (first, count) = (format!("%n{index}.index.first"), format!("%n{index}.index.count"));
-						let end = format!("%n{index}.end");
-						ir.push_str(&format!(
-							"{first} = udiv i32 {begin}, {block}\n%n{index}.index.stop = add i32 {end}, {last}\n%n{index}.index.last = udiv i32 %n{index}.index.stop, {block}\n%n{index}.index.touched = sub i32 %n{index}.index.last, {first}\n%n{index}.index.empty = icmp eq i32 {span}, 0\n{count} = select i1 %n{index}.index.empty, i32 0, i32 %n{index}.index.touched\n",
-							last = block - 1
-						));
-						let touched = NodeWindow { begin: first, span: count };
-						emit_runtime_window_loop(&mut ir, index, "index", Shape { channels: 1, length: blocks }, &touched, |ir, _p, wide| {
-							ir.push_str(&format!(
-								"call void @attention_index_body{v}( {pointer} {source}, {pointer} {key_weights}, {pointer} {context}, i64 {wide}, i32 {begin}, i32 {end}, {shared} )\n"
-							));
-						})?;
-						ir.push_str(barrier(backend));
-						emit_runtime_window_loop(&mut ir, index, "select", Shape { channels: 1, length: node.output.length }, &window, |ir, _p, wide| {
-							ir.push_str(&format!(
-								"call void @attention_select_body{v}( {pointer} {source}, {pointer} {key_weights}, {pointer} {context}, i64 {wide}, i32 {keep}, {shared} )\n"
-							));
-						})?;
-						ir.push_str(barrier(backend));
+						let reached = NodeWindow { begin: begin.to_owned(), span: span.clone() };
+						self.emit_index(backend, index, &pointers.second, &pointers.context, &reached, compact, &mut ir)?;
 					}
 					// The matrix body scores the whole sequence at once. Its keys past
 					// the window are zero and the causal mask drops them, so it stays
@@ -5211,7 +5151,7 @@ impl NativeModelIr {
 					if fast_attention {
 						let prefix = format!("n{index}.attention.step");
 						let kv_heads = integer_argument(node.argument[1], "attention key-value heads")?;
-						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0, i32 {sliding} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
+						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
 						ir.push_str(&format!("br i1 %{prefix}.one, label %{prefix}.fast, label %{prefix}.generic\n{prefix}.fast:\n{fast_call}br label %{prefix}.done\n{prefix}.generic:\n{normal_call}br label %{prefix}.done\n{prefix}.done:\n"));
 					} else {
 						ir.push_str(&normal_call);
@@ -5703,8 +5643,7 @@ impl NativeModelIr {
 					let attention = "attention_reverse_body";
 					let sliding = attention_window(node);
 					require(sliding == 0, format!("attention sliding window is {sliding}, but this graph has {} positions; the reverse pass has no sliding mask", node.output.length))?;
-					let geometry = self.indexer_geometry(index)?;
-					let selectors = attention_selectors(node, &self.node_precision(node), geometry.mode, geometry.dims, geometry.pooled, geometry.base)?;
+					let selectors = self.emit_attention_selectors(backend, index, &pointers.context, &mut ir)?;
 					let (heads, from, channels) = (integer_argument(node.argument[0], "attention heads")?, node.output.elements(), node.output.channels);
 					ir.push_str(&format!("call void @{attention}{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {delta}, {pointer} {source_adjoint}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, delta = pointers.delta, source_adjoint = pointers.source_adjoint, tile_m = extent.m, tile_n = extent.n, tile_k = extent.k));
 					ir.push_str(barrier(backend));
@@ -5895,55 +5834,7 @@ impl NativeModelIr {
 					}
 				}
 				(false, Primitive::Normalize) => {
-					let mode = normalize_mode(node.argument[0])?;
-					let pointer = pointer_type(backend);
-					let ty = self.node_precision(node).model_type;
-					let prefix = format!("n{index}.normalize");
-					let weight = (node.parameters != 0).then_some(pointers.weights.as_str());
-					if mode != program_ir::NormalizeMode::Evaluation && (training || mode.per_row()) {
-						ir.push_str(&self.emit_normalize_stats(backend, index, node, &pointers, mode, &window)?);
-						ir.push_str(barrier(backend));
-					}
-							emit_runtime_window_loop(&mut ir, index, "normalize", node.output, &window, |ir, _p, wide| {
-						let source_pointer = format!("%{prefix}.source.ptr");
-						let source_value = format!("%{prefix}.source.value");
-						ir.push_str(&format!(
-							"{source_pointer} = getelementptr inbounds {ty}, {pointer} {source}, i64 {wide}\n{source_value} = load {ty}, {pointer} {source_pointer}, align {align}\n",
-							source = pointers.source,
-							wide = wide,
-							align = alignment(ty)
-						));
-						let fragment = program_ir::emit_normalize(
-							program_ir::NormalizeContext {
-								value_type: ty,
-								suffix: v,
-								pointer_type: pointer,
-								alignment: alignment(ty),
-								source_value: &source_value,
-								context: &pointers.context,
-								rows: "%rows",
-								channels: node.output.channels,
-								length: node.output.length,
-								width: normalize_width(node),
-								span: normalize_span(node),
-								weight,
-								shift: mode == program_ir::NormalizeMode::Layer && node.parameters == 2 * normalize_span(node),
-								mode,
-								prefix: &prefix,
-							},
-							wide,
-						);
-						ir.push_str(&fragment.code);
-						let output_pointer = format!("%{prefix}.output.ptr");
-						ir.push_str(&format!(
-							"{output_pointer} = getelementptr inbounds {ty}, {pointer} {value}, i64 {wide}\nstore {ty} {result}, {pointer} {output_pointer}, align {align}\n",
-							value = pointers.value,
-							wide = wide,
-							result = fragment.value,
-							align = alignment(ty)
-						));
-					})?;
-					ir.push_str(barrier(backend));
+					self.emit_normalized(backend, index, node, node, &pointers, &window, training, &mut ir)?;
 				}
 				(true, Primitive::Normalize) => {
 					let mode = normalize_mode(node.argument[0])?;
@@ -7334,6 +7225,204 @@ impl NativeModelIr {
 	/// into the node's own over the positions the node writes, and the node reads
 	/// the converted copy. On the reverse pass the node writes its adjoint
 	/// contribution for that operand into a slot of its own type instead.
+	/// One forward normalization over `window` from `pointers.source` to
+	/// `pointers.value`: the statistics of each group, then every element, stored
+	/// as the model type of `target`.
+	fn emit_normalized(&self, backend: Backend, index: usize, node: &Node, target: &Node, pointers: &ModelPointers, window: &NodeWindow, training: bool, ir: &mut String) -> Result<()> {
+		let (mode, v) = (normalize_mode(node.argument[0])?, self.variant(node));
+		let (pointer, ty, target_ty) = (pointer_type(backend), self.node_precision(node).model_type, self.node_precision(target).model_type);
+		let prefix = format!("n{index}.normalize");
+		let weight = (node.parameters != 0).then_some(pointers.weights.as_str());
+		if mode != program_ir::NormalizeMode::Evaluation && (training || mode.per_row()) {
+			ir.push_str(&self.emit_normalize_stats(backend, index, node, pointers, mode, window)?);
+			ir.push_str(barrier(backend));
+		}
+		emit_runtime_window_loop(ir, index, "normalize", node.output, window, |ir, _p, wide| {
+			let source_value = format!("%{prefix}.source.value");
+			ir.push_str(&format!(
+				"%{prefix}.source.ptr = getelementptr inbounds {ty}, {pointer} {source}, i64 {wide}\n{source_value} = load {ty}, {pointer} %{prefix}.source.ptr, align {align}\n",
+				source = pointers.source,
+				align = alignment(ty)
+			));
+			let fragment = program_ir::emit_normalize(
+				program_ir::NormalizeContext {
+					value_type: ty,
+					suffix: v,
+					pointer_type: pointer,
+					alignment: alignment(ty),
+					source_value: &source_value,
+					context: &pointers.context,
+					rows: "%rows",
+					channels: node.output.channels,
+					length: node.output.length,
+					width: normalize_width(node),
+					span: normalize_span(node),
+					weight,
+					shift: mode == program_ir::NormalizeMode::Layer && node.parameters == 2 * normalize_span(node),
+					mode,
+					prefix: &prefix,
+				},
+				wide,
+			);
+			ir.push_str(&fragment.code);
+			let result = self.emit_converted(ir, &format!("{prefix}.target"), node, target, &fragment.value);
+			ir.push_str(&format!(
+				"%{prefix}.output.ptr = getelementptr inbounds {target_ty}, {pointer} {value}, i64 {wide}\nstore {target_ty} {result}, {pointer} %{prefix}.output.ptr, align {align}\n",
+				value = pointers.value,
+				align = alignment(target_ty)
+			));
+		})?;
+		ir.push_str(barrier(backend));
+		Ok(())
+	}
+
+	/// The call that turns element `wide` of `node`. A forward pass names its
+	/// `places`: the position of the first column, the positions between two
+	/// columns and the length of the node's position table.
+	fn rope_call(&self, backend: Backend, node: &Node, input: &str, output: &str, weights: &str, context: &str, wide: &str, places: Option<(&str, i32, usize)>) -> String {
+		let (body, reverse) = if places.is_some() { ("rope_body", false) } else { ("rope_body_adjoint", true) };
+		// The angle is computed in the state type. A narrow storage type
+		// saturates a large base: 10,000,000 becomes 65,504 in fp16.
+		let (v, pointer, precision) = (self.variant(node), pointer_type(backend), self.node_precision(node));
+		let ty = precision.state_type;
+		let literal = |value: f64| native_literal(precision.state, ty, value);
+		format!(
+			"call void @{body}{v}( {pointer} {input}, {pointer} {weights}, {pointer} {output}, {pointer} {context}, i1 {sectioned}, i64 {wide}, i32 {channels}, i32 {length}, i32 {head_width}, i32 {dims}, i32 {rotated}, {ty} {base}, {ty} {mscale}, {ty} {factor}, i1 {chain}, {ty} {fast}, {ty} {slow}, i1 {has_factors}, i1 {reverse}{places} )\n",
+			sectioned = node.program_count != 0,
+			channels = node.output.channels,
+			length = node.output.length,
+			head_width = node.argument[2],
+			dims = node.argument[0],
+			rotated = node.argument[3],
+			base = literal(node.argument[1]),
+			mscale = literal(node.argument[4]),
+			factor = literal(node.argument[5]),
+			chain = node.argument[6] > 0.0,
+			fast = literal(node.argument[7]),
+			slow = literal(node.argument[8].abs()),
+			has_factors = node.parameters != 0,
+			places = places.map_or_else(String::new, |(origin, stride, table)| format!(", i32 {origin}, i32 {stride}, i32 {table}")),
+		)
+	}
+
+	/// Carries an indexed attention over the queries of `window`, whose begin
+	/// counts from the start of the sequence. The raw keys of the window join
+	/// those of earlier windows. Each block the window completes gets one pooled
+	/// key, the mean of its raw keys, turned by the nodes that turned the queries
+	/// and at the position of its first key. Then every query scores the completed
+	/// blocks, admits the best and lists them.
+	fn emit_index(&self, backend: Backend, index: usize, side: &str, context: &str, window: &NodeWindow, compact: bool, ir: &mut String) -> Result<()> {
+		let nodes = &self.graph.nodes;
+		let node = &nodes[index];
+		let layout = attention_index_layout(nodes, node, self.rows, self.layout.window_positions)?;
+		let (pointer, v, ty, fence) = (pointer_type(backend), self.variant(node), self.node_precision(node).model_type, barrier(backend));
+		let align = alignment(ty);
+		let (block, keep) = (integer_argument(node.argument[3], "indexer block")?, integer_argument(node.argument[4], "indexer blocks kept")?);
+		let (heads, width) = (node.argument[5] as usize, node.argument[6] as usize);
+		let query_channels = checked_mul(heads, width, "indexer query width")?;
+		let side_channels = checked_add(query_channels, width, "indexer key width")?;
+		let (length, blocks) = (node.output.length, attention_blocks(node));
+		let (pitch, origin, column) = if compact { (self.layout.window_positions, "%begin", "offset") } else { (length, "0", "position") };
+		let (begin, span) = (&window.begin, &window.span);
+		let p = format!("n{index}.index");
+		for (name, offset) in [("scores", layout.scores), ("raw", layout.raw), ("keys", layout.keys), ("means", layout.means), ("moments", layout.moments), ("normal", layout.normal), ("turned", layout.turned)] {
+			ir.push_str(&format!("%{p}.{name} = getelementptr i8, {pointer} {context}, i64 {offset}\n"));
+		}
+		emit_runtime_window_loop(ir, index, "index.copy", Shape { channels: width, length }, window, |ir, _p, wide| {
+			let at = format!("%{p}.copy.at");
+			ir.push_str(&format!(
+				"%{p}.side.row = mul i64 {at}.row, {side_channels}\n%{p}.side.key = add i64 {at}.channel, {query_channels}\n%{p}.side.plane = add i64 %{p}.side.row, %{p}.side.key\n%{p}.side.base = mul i64 %{p}.side.plane, {pitch}\n%{p}.side.index = add i64 %{p}.side.base, {at}.{column}\n%{p}.side.ptr = getelementptr inbounds {ty}, {pointer} {side}, i64 %{p}.side.index\n%{p}.side.value = load {ty}, {pointer} %{p}.side.ptr, align {align}\n%{p}.raw.ptr = getelementptr inbounds {ty}, {pointer} %{p}.raw, i64 {wide}\nstore {ty} %{p}.side.value, {pointer} %{p}.raw.ptr, align {align}\n"
+			));
+		})?;
+		ir.push_str(fence);
+		ir.push_str(&format!(
+			"%{p}.first = udiv i32 {begin}, {block}\n%{p}.end = add i32 {begin}, {span}\n%{p}.stop = udiv i32 %{p}.end, {block}\n%{p}.completed = sub i32 %{p}.stop, %{p}.first\n%{p}.some = icmp ne i32 %{p}.completed, 0\nbr i1 %{p}.some, label %{p}.pool, label %{p}.pooled\n{p}.pool:\n"
+		));
+		let completed = NodeWindow { begin: format!("%{p}.first"), span: format!("%{p}.completed") };
+		let shape = Shape { channels: width, length: blocks };
+		// The nodes that turned the query heads, as they turn one head of pooled keys.
+		let turning = |side: usize| {
+			let mut turn = nodes[side].clone();
+			(turn.input, turn.output, turn.argument[2], turn.argument[3]) = (shape, shape, width as f64, width as f64);
+			turn
+		};
+		let (normalization, rotary) = attention_index_side(nodes, node)?;
+		// Each stage stores its result in the arithmetic of the next one.
+		let after_mean = normalization.or(rotary).map_or(node, |side| &nodes[side]);
+		let mean_ty = self.node_precision(after_mean).model_type;
+		emit_runtime_window_loop(ir, index, "index.mean", shape, &completed, |ir, _p, wide| {
+			ir.push_str(&format!("%{p}.mean.value = call {ty} @attention_index_mean{v}( {pointer} %{p}.raw, i64 {wide}, i32 {blocks}, i32 {length}, i32 {block} )\n"));
+			let mean = self.emit_converted(ir, &format!("{p}.mean.next"), node, after_mean, &format!("%{p}.mean.value"));
+			ir.push_str(&format!("%{p}.mean.ptr = getelementptr inbounds {mean_ty}, {pointer} %{p}.means, i64 {wide}\nstore {mean_ty} {mean}, {pointer} %{p}.mean.ptr, align {}\n", alignment(mean_ty)));
+		})?;
+		ir.push_str(fence);
+		let (mut keys, mut stored) = (format!("%{p}.means"), after_mean);
+		if let Some(side) = normalization {
+			// The key scale follows the query scales in the same span of weights.
+			let mut turn = turning(side);
+			turn.parameters = turn.parameters.saturating_sub(query_channels);
+			let scale = checked_add(self.plans[side].weight_offset, checked_mul(query_channels, turn.precision.bytes(), "indexer query scales")?, "indexer key scale")?;
+			ir.push_str(&ptr_gep(backend, "weights", scale, &format!("{p}.scale")));
+			let next = rotary.map_or(node, |rotary| &nodes[rotary]);
+			let pointers = ModelPointers::between(keys, format!("%{p}.normal"), format!("%{p}.moments"), format!("%{p}.scale"));
+			self.emit_normalized(backend, index, &turn, next, &pointers, &completed, false, ir)?;
+			(keys, stored) = (pointers.value, next);
+		}
+		if let Some(side) = rotary {
+			let turn = turning(side);
+			ir.push_str(&ptr_gep(backend, "weights", self.plans[side].weight_offset, &format!("{p}.factors")));
+			ir.push_str(&ptr_gep(backend, if self.layout.contexts_in_values[side] { "values" } else { "contexts" }, self.plans[side].context, &format!("{p}.places")));
+			emit_runtime_window_loop(ir, index, "index.turn", shape, &completed, |ir, _p, wide| {
+				ir.push_str(&self.rope_call(backend, &turn, &keys, &format!("%{p}.turned"), &format!("%{p}.factors"), &format!("%{p}.places"), wide, Some(("0", block, nodes[side].output.length))));
+			})?;
+			ir.push_str(fence);
+			(keys, stored) = (format!("%{p}.turned"), &nodes[side]);
+		}
+		// The queries read a pooled key as a whole, so its channels end up side by side.
+		let stored_ty = self.node_precision(stored).model_type;
+		emit_runtime_window_loop(ir, index, "index.keep", shape, &completed, |ir, _p, wide| {
+			let at = format!("%{p}.keep.at");
+			ir.push_str(&format!("%{p}.kept.source = getelementptr inbounds {stored_ty}, {pointer} {keys}, i64 {wide}\n"));
+			self.emit_converted_load(ir, pointer, &format!("%{p}.kept.source"), stored, node, &format!("%{p}.kept.value"));
+			ir.push_str(&format!(
+				"%{p}.kept.row = mul i64 {at}.row, {blocks}\n%{p}.kept.block = add i64 %{p}.kept.row, {at}.position\n%{p}.kept.base = mul i64 %{p}.kept.block, {width}\n%{p}.kept.index = add i64 %{p}.kept.base, {at}.channel\n%{p}.kept.ptr = getelementptr inbounds {ty}, {pointer} %{p}.keys, i64 %{p}.kept.index\nstore {ty} %{p}.kept.value, {pointer} %{p}.kept.ptr, align {align}\n"
+			));
+		})?;
+		ir.push_str(fence);
+		ir.push_str(&format!("br label %{p}.pooled\n{p}.pooled:\n"));
+		let queries = format!("i32 {begin}, i32 {span}, i32 %rows, i32 {length}, i32 {blocks}");
+		ir.push_str(&format!(
+			"call void @attention_index_score{v}( {pointer} {side}, {pointer} %{p}.keys, {pointer} %{p}.scores, {queries}, i32 {heads}, i32 {width}, i32 {block}, i32 {keep}, i32 %tid, i32 %threads, i32 {pitch}, i32 {origin} )\n{fence}call void @attention_index_admit{v}( {pointer} %{p}.scores, {pointer} %{p}.flags, {queries}, i32 {block}, i32 {keep}, i32 %tid, i32 %threads )\n{fence}call void @attention_index_order{v}( {pointer} %{p}.flags, {pointer} %{p}.order, {queries}, i32 {block}, i32 {slots}, i32 %tid, i32 %threads )\n{fence}",
+			slots = layout.slots,
+		));
+		Ok(())
+	}
+
+	/// Names the admission flags and the ordered blocks of an attention and
+	/// returns the arguments every attention kernel takes after its tiling. An
+	/// attention without an indexer passes its context, which no kernel then reads
+	/// as a selection.
+	fn emit_attention_selectors(&self, backend: Backend, index: usize, context: &str, ir: &mut String) -> Result<String> {
+		let node = &self.graph.nodes[index];
+		let (pointer, precision) = (pointer_type(backend), self.node_precision(node));
+		let (mut block, mut keep, mut slots, mut flags, mut order) = (0, 0, 0, context.to_owned(), context.to_owned());
+		if attention_blocks(node) != 0 {
+			let layout = attention_index_layout(&self.graph.nodes, node, self.rows, self.layout.window_positions)?;
+			(block, keep, slots) = (integer_argument(node.argument[3], "indexer block")?, integer_argument(node.argument[4], "indexer blocks kept")?, layout.slots);
+			for (name, offset, place) in [("flags", layout.flags, &mut flags), ("order", layout.order, &mut order)] {
+				*place = format!("%n{index}.index.{name}");
+				ir.push_str(&format!("{place} = getelementptr i8, {pointer} {context}, i64 {offset}\n"));
+			}
+		}
+		Ok(format!(
+			"i32 {kv}, i32 {values}, i32 {block}, i32 {keep}, i32 {slots}, {model_ty} {epsilon}, {pointer} {flags}, {pointer} {order}",
+			kv = integer_argument(node.argument[1], "attention key-value heads")?,
+			values = attention_value_heads(node),
+			model_ty = precision.model_type,
+			epsilon = native_literal(precision.model, precision.model_type, node.argument[7]),
+		))
+	}
+
 	fn emit_casts(&self, backend: Backend, index: usize, reverse: bool, window: &NodeWindow, pointers: &mut ModelPointers, ir: &mut String) -> Result<()> {
 		let node = &self.plans[index].node;
 		let pointer = pointer_type(backend);
@@ -8575,6 +8664,14 @@ struct ModelPointers {
 	source_adjoint: String,
 	second_adjoint: String,
 }
+impl ModelPointers {
+	/// The operands of a stage that runs inside another node's emission: what it
+	/// reads, what it writes, its workspace and its weights.
+	fn between(source: String, value: String, context: String, weights: String) -> Self {
+		let none = String::new();
+		Self { second: none.clone(), backward_context: none.clone(), attention_kv: None, delta: none.clone(), source_adjoint: none.clone(), second_adjoint: none, source, value, context, weights }
+	}
+}
 
 fn type_literal(ty: &str, value: f64) -> String {
 	match ty {
@@ -8585,98 +8682,7 @@ fn type_literal(ty: &str, value: f64) -> String {
 	}
 }
 
-#[derive(Clone, Debug)]
-struct IndexerGeometry {
-	mode: i32,
-	dims: i32,
-	/// Whether key representatives need the trained post-pooling transform.
-	pooled: bool,
-	base: f64,
-	key_weights: String,
-}
-
-impl IndexerGeometry {
-	fn none(index: usize) -> Self {
-		Self { mode: 4, dims: 0, pooled: false, base: 1.0, key_weights: format!("%n{index}.weights") }
-	}
-}
-
-impl NativeModelIr {
-	/// Finds the side normalization and rotary nodes that feed an indexed
-	/// attention. The query transform is represented by those nodes; the key
-	/// scale, when present, is the trailing part of the same normalization node
-	/// and is consumed only after the kernel pools raw keys.
-	fn indexer_geometry(&self, index: usize) -> Result<IndexerGeometry> {
-		let node = &self.plans[index].node;
-		let mut geometry = IndexerGeometry::none(index);
-		if attention_blocks(node) == 0 {
-			return Ok(geometry);
-		}
-		let query_channels = checked_mul(node.argument[5] as usize, node.argument[6] as usize, "indexer query width")?;
-		let mut cursor = node.second;
-		let (mut mode_seen, mut dims_seen) = (false, false);
-		while cursor >= 0 {
-			let candidate = &self.plans[usize::try_from(cursor).map_err(|_| RecipeError::new("indexer side node is invalid"))?].node;
-			match candidate.op {
-				Primitive::Normalize if !mode_seen => {
-					geometry.mode = integer_argument(candidate.argument[0], "indexer scoring normalization")?;
-					geometry.pooled = candidate.argument[3] as usize == query_channels;
-					if geometry.pooled {
-						let (normalization, attention) = (self.node_precision(candidate), self.node_precision(node));
-						require(
-							normalization.model == attention.model && normalization.state == attention.state,
-							"cached indexer pooling does not support differing normalization and attention arithmetic",
-						)?;
-					}
-					mode_seen = true;
-					if geometry.pooled && candidate.parameters > query_channels {
-						geometry.key_weights = format!("%n{cursor}.weights");
-					}
-				}
-				Primitive::Rope if !dims_seen => {
-					let (rotary, attention) = (self.node_precision(candidate), self.node_precision(node));
-					require(
-						rotary.model == attention.model && rotary.state == attention.state,
-						"cached indexer rotary does not support differing rotary and attention arithmetic",
-					)?;
-					require(
-						candidate.argument[6] == 0.0 && candidate.argument[4] == 1.0 && candidate.argument[5] == 1.0 && candidate.parameters == 0,
-						"cached indexer rotary does not support chained, scaled, or weighted angles",
-					)?;
-					geometry.dims = integer_argument(candidate.argument[0], "indexer rotary dimensions")?;
-					geometry.base = candidate.argument[1];
-					dims_seen = true;
-				}
-				_ => {}
-			}
-			cursor = candidate.source;
-		}
-		Ok(geometry)
-	}
-}
-
-/// The selector arguments every attention kernel takes after its tiling. The
-/// model epsilon stays in model storage; the rotary base stays in arithmetic
-/// state so narrow or integer model encodings cannot clip it.
 fn attention_value_heads(node: &Node) -> usize { if node.argument[8] == 0.0 { node.argument[1] as usize } else { node.argument[8] as usize } }
-fn attention_selectors(node: &Node, precision: &NativePrecision, index_mode: i32, index_dims: i32, index_pooled: bool, index_base: f64) -> Result<String> {
-	let block = if node.argument[3] > 0.0 { integer_argument(node.argument[3], "indexer block")? } else { 0 };
-	Ok(format!(
-		"i32 {kv}, i32 {values}, i32 {index_heads}, i32 {index_width}, i32 {block}, {model_ty} {epsilon}, i32 {index_mode}, i32 {index_dims}, i1 {pooled}, {state_ty} {index_base}",
-		values = attention_value_heads(node),
-		kv = integer_argument(node.argument[1], "attention key-value heads")?,
-		index_heads = integer_argument(node.argument[5], "indexer heads")?,
-		index_width = integer_argument(node.argument[6], "indexer width")?,
-		block = block,
-		model_ty = precision.model_type,
-		state_ty = precision.state_type,
-		epsilon = native_literal(precision.model, precision.model_type, node.argument[7]),
-		index_mode = index_mode,
-		index_dims = index_dims,
-		pooled = index_pooled,
-		index_base = native_literal(precision.state, precision.state_type, index_base),
-	))
-}
 /// Whether a traced run dumps (and so keeps the arena of) node `index` of
 /// `total`: the first forty and the last four, or the RECIPE_TRACE_NODES=a..b
 /// range when one is named.
@@ -14408,15 +14414,17 @@ impl Block {
 		block.suffix = Suffix::Rope;
 		block
 	}
-	/// Sparse key selection on this `attn` block.
+	/// Sparse key selection on this `attn` block: each query attends to the `keep`
+	/// completed blocks of `block` keys its indexer scores best, and to the keys
+	/// after the last completed block.
 	pub fn index(self, heads: usize, width: usize, block: usize, keep: usize) -> Self {
 		self.attention("index", |attention| attention.index = Some(Indexer { heads, width, block, keep, ..Indexer::NONE }))
 	}
-	/// Sparse key selection with a token budget. Admission rounds up to whole
-	/// blocks; `index` continues to accept a block count.
+	/// Sparse key selection with a token budget: the whole blocks it holds are
+	/// the blocks `index` keeps.
 	pub fn index_tokens(self, heads: usize, width: usize, block: usize, tokens: usize) -> Self {
-		assert!(block != 0 && tokens != 0, "indexer block size and token budget must be positive");
-		self.index(heads, width, block, tokens.div_ceil(block))
+		assert!(block != 0 && tokens >= block, "an indexer's token budget must hold at least one of its blocks");
+		self.index(heads, width, block, tokens / block)
 	}
 	/// Normalize trained indexer queries and pooled keys, then rotate `dims`
 	/// leading channels at the attention block's rotary base.
@@ -14990,12 +14998,13 @@ impl Model {
 		self.attention("yarn", |block| block.yarn(factor, context, fast, slow))
 	}
 	/// Sparse key selection on the preceding `attn` block. `heads` query
-	/// projections and one key projection, each `width` wide, score every group
-	/// of `block` keys, and each query attends to its best `keep` blocks.
+	/// projections and one key projection, each `width` wide, score every completed
+	/// group of `block` keys. Each query attends to its best `keep` groups and to
+	/// the keys after the last completed one.
 	pub fn index(&self, heads: usize, width: usize, block: usize, keep: usize) -> Self {
 		self.attention("index", |value| value.index(heads, width, block, keep))
 	}
-	/// Sparse key selection with `tokens` admitted in whole blocks.
+	/// Sparse key selection that keeps the whole blocks `tokens` holds.
 	pub fn index_tokens(&self, heads: usize, width: usize, block: usize, tokens: usize) -> Self {
 		self.attention("index_tokens", |value| value.index_tokens(heads, width, block, tokens))
 	}
@@ -18327,9 +18336,11 @@ impl<'a> Builder<'a> {
 			attention.factors = factors;
 			attention.attn_factor = attn_factor;
 		});
-		if let Some((index_heads, index_width, top_k)) = dimensions.indexer {
-			let block_size = dimensions.compression.get(layer).copied().filter(|ratio| *ratio != 0).unwrap_or(1);
-			block = block.index_tokens(index_heads, index_width, block_size, top_k);
+		// A layer without a compression ratio attends to every key.
+		let ratio = dimensions.compression.get(layer).copied().unwrap_or(0);
+		if let Some((index_heads, index_width, top_k)) = dimensions.indexer.filter(|_| ratio != 0) {
+			require(top_k >= ratio, format!("attention.indexer.top_k {top_k} holds no block of {ratio} keys"))?;
+			block = block.index_tokens(index_heads, index_width, ratio, top_k);
 			if self.convention("indexer-score-norm")? == "rms" {
 				self.require_tensors(&[name("indexer.q_norm.weight"), name("indexer.k_norm.weight")], "indexer-score-norm", "rms")?;
 				block = block.score(rms, rope_dims);
@@ -19595,6 +19606,27 @@ impl Builder<'_> {
 		}
 		Ok(())
 	}
+	/// The factors a rotary of `dims` channels divides its frequencies by: one tensor, or
+	/// the short and the long one, between which the context length chooses.
+	fn rope_factor_planes(&mut self, named: &AttentionTensors, spelled: bool, rotates: bool, dims: usize, role: &str) -> Result<()> {
+		let factors_name = named.factors.as_deref().unwrap_or("rope_freqs.weight");
+		if named.factors_long.is_some() || (!spelled && self.file.tensor(factors_name).is_none() && self.file.tensor("rope_factors_short.weight").is_some()) {
+			let original = self.integer_or("rope.scaling.original_context_length", self.integer_or("context_length", 0)?)?;
+			require(original != 0, format!("{role} selects short or long rotary factors by context, but the file names no context length"))?;
+			let (short_name, long_name) = (named.factors.clone().unwrap_or_else(|| "rope_factors_short.weight".to_owned()), named.factors_long.clone().unwrap_or_else(|| "rope_factors_long.weight".to_owned()));
+			let (short, long) = (self.tensor(&short_name, role)?, self.tensor(&long_name, role)?);
+			let fits = |tensor: &GgufTensor| rotates && tensor.elements() == dims / 2;
+			require(fits(&short) && fits(&long), format!("{} holds {} values; {role} rotates {} channel pairs", short.name, short.elements(), dims / 2))?;
+			let group = self.plan.nodes.len();
+			self.slot(vec![Plane::Mapped(short)]);
+			self.plan.rope_long.push((group, long, original));
+		} else {
+			let factors = self.tensor(factors_name, role)?;
+			require(factors.elements() == dims / 2, format!("tensor {factors_name} holds {} values; {role} requires {} rotary factors", factors.elements(), dims / 2))?;
+			self.mapped(vec![factors]);
+		}
+		Ok(())
+	}
 	/// One normalization scale of `width` values.
 	/// One normalization's parameters: an rms scale, or a layer normalization's scale
 	/// followed by its shift, which the file stores beside the scale as `<stem>.bias`.
@@ -19695,27 +19727,12 @@ impl Builder<'_> {
 			scales.extend(self.scale(k_norm, &role, head, kv, &order)?);
 			self.slot(scales);
 		}
-		if attention.factors {
-			let factors_name = named.factors.as_deref().unwrap_or("rope_freqs.weight");
-			if named.factors_long.is_some() || (spelled.is_none() && self.file.tensor(factors_name).is_none() && self.file.tensor("rope_factors_short.weight").is_some()) {
-				let original = self.integer_or("rope.scaling.original_context_length", self.integer_or("context_length", 0)?)?;
-				require(original != 0, format!("{role} selects short or long rotary factors by context, but the file names no context length"))?;
-				let (short_name, long_name) = (named.factors.clone().unwrap_or_else(|| "rope_factors_short.weight".to_owned()), named.factors_long.clone().unwrap_or_else(|| "rope_factors_long.weight".to_owned()));
-				let (short, long) = (self.tensor(&short_name, &role)?, self.tensor(&long_name, &role)?);
-				let fits = |tensor: &GgufTensor| attention.rope.is_some() && tensor.elements() == rope_dims / 2;
-				require(fits(&short) && fits(&long), format!("{} holds {} values; {role} rotates {} channel pairs", short.name, short.elements(), rope_dims / 2))?;
-				let group = self.plan.nodes.len();
-				self.slot(vec![Plane::Mapped(short)]);
-				self.plan.rope_long.push((group, long, original));
-			} else {
-				let factors = self.tensor(factors_name, &role)?;
-				require(factors.elements() == rope_dims / 2, format!("tensor {factors_name} holds {} values; {role} requires {} rotary factors", factors.elements(), rope_dims / 2))?;
-				self.mapped(vec![factors]);
-			}
-		}
+		if attention.factors { self.rope_factor_planes(&named, spelled.is_some(), attention.rope.is_some(), rope_dims, &role)?; }
 		if let Some(index) = attention.index {
 			let indexer = named.indexer.clone().ok_or_else(|| RecipeError::new(format!("{role} indexes tokens, and names no indexer tensors")))?;
 			self.indexer_planes(layer, width, index, &indexer)?;
+			let dims = index.score.map_or(0, |(_, dims)| dims);
+			if attention.factors && dims != 0 { self.rope_factor_planes(&named, spelled.is_some(), true, dims, &format!("block {layer} indexer"))?; }
 		}
 		if attention.project {
 			let output = self.projection(&named.out, &role, heads * head, width)?;
@@ -21929,10 +21946,9 @@ impl Placed {
 		for (slot, id) in samples.iter_mut().zip(prompt) {
 			*slot = f64::from(*id);
 		}
-		// A delta rule keeps a live state rather than a state at every position.
-		// Indexed attention also updates representatives shared by a whole block.
-		// These states can extend their prefix, but cannot rewind into a changed one.
-		if !prompt.starts_with(&state.ids) && self.tapes.iter().flatten().any(|tape| tape.nodes.iter().any(|node| node.op == Primitive::Delta || node.op == Primitive::Attention && attention_blocks(node) > 0)) {
+		// A delta rule keeps a live state rather than a state at every position, so
+		// it can extend its prefix, but cannot rewind into a changed one.
+		if !prompt.starts_with(&state.ids) && self.tapes.iter().flatten().any(|tape| tape.nodes.iter().any(|node| node.op == Primitive::Delta)) {
 			*state = DecodeState::default();
 		}
 		let result = decode_sequence(&mut samples, prompt, sampler, stop, budget, first.profile, exact, progress, &mut state, emit, |samples, settled, reached| {
@@ -23525,45 +23541,15 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 		lower_normalize(graph, normalization, width, checked_mul(width, checked_add(heads, keys, "attention query and key heads")?, "attention query and key span")?)?;
 		graph.block_precision = ordinary_precision;
 	}
-	if let Some((layout, dims, base)) = rope {
+	let turn = |graph: &mut Graph, width: usize, dims: usize, rotated: usize| -> Result<()> {
+		let (layout, _, base) = rope.ok_or_else(|| RecipeError::new("rotary dimensions require the block's rope base"))?;
 		graph.block_precision = graph.block_rope_precision.or(ordinary_precision);
-		require(dims != 0 && dims % 2 == 0 && dims <= width, "rotary dimensions must be even and at most the head width")?;
-		require(f64::from_bits(base) > 1.0, "rotary base must exceed one")?;
-		if let RopeLayout::Sections { sizes, axes, .. } = layout {
-			let covered = sizes[..usize::from(axes)].iter().map(|size| usize::from(*size)).sum::<usize>();
-			require(covered <= dims / 2, format!("rotary sections cover {covered} pairs, more than the {} rotated pairs", dims / 2))?;
-		}
-		let rotated = checked_mul(width, checked_add(heads, keys, "rotary head partition")?, "rotary width")?;
-		let (mscale, factor, context, low, high) = match yarn {
-			None => (1.0, 1.0, 0.0, 0.0, 1.0),
-			Some((factor, context, fast, slow)) => {
-				let factor = f64::from_bits(factor);
-				let (mscale, low, high) = yarn_parameters(factor, context, dims, f64::from_bits(base), f64::from_bits(fast), f64::from_bits(slow), graph.profile.chain_angle)?;
-				(mscale, factor, context as f64 / std::f64::consts::TAU, low, high)
-			}
-		};
-		let mscale = mscale * f64::from_bits(attn_factor);
-		// The seventh argument names the angle: 0 direct, 1 chained. Under the
-		// chain the second argument carries base^(-2/dims) from the host's powf
-		// (llama.cpp's theta_scale) instead of the base, so every backend chains
-		// the same bits.
-		let _ = context;
-		let chain = f64::from(u8::from(graph.profile.chain_angle));
-		let base_argument = if graph.profile.chain_angle { f64::from((f64::from_bits(base) as f32).powf(-2.0 / dims as f32)) } else { f64::from_bits(base) };
-		let parameters = if factors { dims / 2 } else { 0 };
-		push_node(graph, Primitive::Rope, graph.output, parameters, [dims as f64, base_argument, width as f64, rotated as f64, mscale, factor, chain, low, high], -2)?;
-		if let RopeLayout::Sections { sizes, axes, interleaved } = layout {
-			let (program_offset, words) = (graph.programs.len(), rope_words(sizes, axes, interleaved));
-			let program_count = words.len().div_ceil(3);
-			graph.programs.extend(words);
-			graph.programs.resize(program_offset + program_count * 3, 0.0);
-			if let Some(node) = graph.nodes.last_mut() { (node.program_offset, node.program_count) = (program_offset, program_count); }
-		}
-		if factors {
-			let precision = graph.nodes.last().unwrap().precision;
-			require(matches!(precision, Compute::FP32 | Compute::FP64), format!("proportional rope factors require fp32 or fp64, not {}", precision.label()))?;
-		}
+		lower_rope(graph, layout, dims, base, yarn, factors, attn_factor, width, rotated)?;
 		graph.block_precision = ordinary_precision;
+		Ok(())
+	};
+	if let Some((_, dims, _)) = rope {
+		turn(graph, width, dims, checked_mul(width, checked_add(heads, keys, "rotary head partition")?, "rotary width")?)?;
 	}
 	let (main, main_shape) = (graph.source, graph.output);
 	// The indexer is its own projection of the block input, so a checkpoint binds
@@ -23580,10 +23566,9 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 		let (normalization, dims) = index.score.unwrap_or((BlockNormalization::L2, 0));
 		let scored = index.score.is_some();
 		// The query heads are normalized and rotated before scoring. A trained
-		// score leaves the key plane raw: the reference pools raw keys first, then
-		// applies its RMS/L2 norm and rotary at the block position in the indexer
-		// kernel. The unscored index path keeps its historical per-key L2
-		// normalization before pooling.
+		// score leaves the key plane raw: the attention pools the raw keys of each
+		// completed block and then turns the pooled key as these nodes turn the
+		// queries. The unscored path normalizes every key before pooling.
 		let query_channels = checked_mul(index.heads, index.width, "indexer query width")?;
 		let span = if scored { query_channels } else { graph.output.channels };
 		let parameters = if normalization == BlockNormalization::Rms { if scored { checked_add(query_channels, index.width, "indexer query and key scales")? } else { span } } else { 0 };
@@ -23591,22 +23576,7 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 		lower_normalize_parameters(graph, normalization, index.width, span, parameters)?;
 		graph.block_precision = ordinary_precision;
 		if dims != 0 {
-			graph.block_precision = graph.block_rope_precision.or(ordinary_precision);
-			let (_, _, base) = rope.ok_or_else(|| RecipeError::new("indexer rotary dimensions require the block's rope base"))?;
-			require(dims % 2 == 0 && dims <= index.width, "indexer rotary dimensions must be even and at most the indexer width")?;
-			let (mscale, factor, context, low, high) = match yarn {
-				None => (1.0, 1.0, 0.0, 0.0, 1.0),
-				Some((factor, context, fast, slow)) => {
-					let factor = f64::from_bits(factor);
-					let (mscale, low, high) = yarn_parameters(factor, context, dims, f64::from_bits(base), f64::from_bits(fast), f64::from_bits(slow), graph.profile.chain_angle)?;
-					(mscale, factor, context as f64 / std::f64::consts::TAU, low, high)
-				}
-			};
-			let _ = context;
-			let chain = f64::from(u8::from(graph.profile.chain_angle));
-			let base_argument = if graph.profile.chain_angle { f64::from((f64::from_bits(base) as f32).powf(-2.0 / dims as f32)) } else { f64::from_bits(base) };
-			push_node(graph, Primitive::Rope, graph.output, 0, [dims as f64, base_argument, index.width as f64, query_channels as f64, mscale, factor, chain, low, high], -2)?;
-			graph.block_precision = ordinary_precision;
+			turn(graph, index.width, dims, query_channels)?;
 		}
 		side = graph.source;
 		reset(graph, main, main_shape);
@@ -23617,6 +23587,45 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 	let argument = [heads as f64, keys as f64, 0.0, block_or_window, indexer.keep as f64, indexer.heads as f64, indexer.width as f64, epsilon, values as f64];
 	push_node(graph, Primitive::Attention, Shape { channels: inner, length: input.length }, 0, argument, side)?;
 	if project { lower_project(graph, input.channels) } else { Ok(()) }
+}
+/// Pushes the rotary node that turns the leading `dims` channels of every head of
+/// `width` below `rotated`.
+fn lower_rope(graph: &mut Graph, layout: RopeLayout, dims: usize, base: u64, yarn: Option<(u64, usize, u64, u64)>, factors: bool, attn_factor: u64, width: usize, rotated: usize) -> Result<()> {
+	require(dims != 0 && dims % 2 == 0 && dims <= width, "rotary dimensions must be even and at most the head width")?;
+	require(f64::from_bits(base) > 1.0, "rotary base must exceed one")?;
+	if let RopeLayout::Sections { sizes, axes, .. } = layout {
+		let covered = sizes[..usize::from(axes)].iter().map(|size| usize::from(*size)).sum::<usize>();
+		require(covered <= dims / 2, format!("rotary sections cover {covered} pairs, more than the {} rotated pairs", dims / 2))?;
+	}
+	let (mscale, factor, low, high) = match yarn {
+		None => (1.0, 1.0, 0.0, 1.0),
+		Some((factor, context, fast, slow)) => {
+			let factor = f64::from_bits(factor);
+			let (mscale, low, high) = yarn_parameters(factor, context, dims, f64::from_bits(base), f64::from_bits(fast), f64::from_bits(slow), graph.profile.chain_angle)?;
+			(mscale, factor, low, high)
+		}
+	};
+	let mscale = mscale * f64::from_bits(attn_factor);
+	// The seventh argument names the angle: 0 direct, 1 chained. Under the
+	// chain the second argument carries base^(-2/dims) from the host's powf
+	// (llama.cpp's theta_scale) instead of the base, so every backend chains
+	// the same bits.
+	let chain = f64::from(u8::from(graph.profile.chain_angle));
+	let base_argument = if graph.profile.chain_angle { f64::from((f64::from_bits(base) as f32).powf(-2.0 / dims as f32)) } else { f64::from_bits(base) };
+	let parameters = if factors { dims / 2 } else { 0 };
+	push_node(graph, Primitive::Rope, graph.output, parameters, [dims as f64, base_argument, width as f64, rotated as f64, mscale, factor, chain, low, high], -2)?;
+	if let RopeLayout::Sections { sizes, axes, interleaved } = layout {
+		let (program_offset, words) = (graph.programs.len(), rope_words(sizes, axes, interleaved));
+		let program_count = words.len().div_ceil(3);
+		graph.programs.extend(words);
+		graph.programs.resize(program_offset + program_count * 3, 0.0);
+		if let Some(node) = graph.nodes.last_mut() { (node.program_offset, node.program_count) = (program_offset, program_count); }
+	}
+	if factors {
+		let precision = graph.nodes.last().unwrap().precision;
+		require(matches!(precision, Compute::FP32 | Compute::FP64), format!("proportional rope factors require fp32 or fp64, not {}", precision.label()))?;
+	}
+	Ok(())
 }
 /// Pushes a normalization over the graph output. A per-row mode splits the leading
 /// `span` channels into groups of `width`; the rest pass through untouched.
@@ -23649,7 +23658,7 @@ fn lower_normalize_parameters(graph: &mut Graph, normalization: BlockNormalizati
 	}
 	Ok(())
 }
-/// Key blocks the indexer scores for a sequence of `length` positions.
+/// Key blocks of an indexed attention, the unfinished last one among them.
 fn attention_blocks(node: &Node) -> usize {
 	let block = if node.argument[3] > 0.0 { node.argument[3] as usize } else { 0 };
 	if block == 0 { 0 } else { node.output.length.div_ceil(block) }
@@ -23660,40 +23669,74 @@ fn attention_window(node: &Node) -> usize {
 	let window = if node.argument[3] < 0.0 { -node.argument[3] as usize } else { 0 };
 	if window < node.output.length { window } else { 0 }
 }
-/// The indexer carries raw keys, one causal representative for each position,
-/// and one filled count for each block. Scores precede these retained regions.
-fn attention_index_state(node: &Node, rows: usize) -> Result<(usize, usize)> {
-	if attention_blocks(node) == 0 {
-		return Ok((0, 0));
+/// The nodes between an indexed attention and the projection its indexer reads: the
+/// normalization and the rotary that turned the queries. A normalization that covers
+/// the keys as well has turned them already, and pooling is the last thing they need.
+fn attention_index_side(nodes: &[Node], node: &Node) -> Result<(Option<usize>, Option<usize>)> {
+	let queries = checked_mul(node.argument[5] as usize, node.argument[6] as usize, "indexer query width")?;
+	let (mut rotary, mut cursor) = (None, node.second);
+	while let Ok(index) = usize::try_from(cursor) {
+		let side = nodes.get(index).ok_or_else(|| RecipeError::new("indexer side node exceeds its graph"))?;
+		match side.op {
+			Primitive::Rope => rotary = Some(index),
+			Primitive::Normalize => return Ok(((normalize_span(side) == queries).then_some(index), rotary)),
+			_ => {}
+		}
+		cursor = side.source;
 	}
-	let keys = checked_mul(checked_mul(rows, node.output.length, "indexer key rows")?, node.argument[6] as usize, "indexer key cache")?;
-	let counts = checked_mul(rows, attention_blocks(node), "indexer filled counts")?;
-	Ok((keys, counts))
+	Err(RecipeError::new("an indexed attention has no normalized queries"))
 }
-/// Byte offsets in an attention context, including the exact sum needed to
-/// commit a partially accepted block without repeating numerical operations.
+/// The byte offsets of an indexer in the attention's context, behind the softmax
+/// statistics. Each query of a window owns a row of block scores, of admission flags
+/// and of `slots` admitted blocks. Later windows read the raw key of every position
+/// and the pooled key of every completed block. The rest holds one window's stages.
 struct AttentionIndexLayout {
-	sums: usize,
-	prefix_sums: usize,
-	counts: usize,
-	bytes: usize,
+	scores: usize,
+	flags: usize,
+	order: usize,
+	raw: usize,
+	keys: usize,
+	means: usize,
+	moments: usize,
+	normal: usize,
+	turned: usize,
+	slots: usize,
+	/// The bytes of every region from the statistics on, and whether a later window reads it.
+	regions: Vec<(usize, bool)>,
 }
-fn attention_index_layout(node: &Node, rows: usize) -> Result<AttentionIndexLayout> {
-	let (keys, counts) = attention_index_state(node, rows)?;
-	let queries = checked_mul(rows, node.output.length, "indexer context queries")?;
-	let statistics = checked_mul(checked_mul(queries, node.argument[0] as usize, "indexer context heads")?, 2, "indexer context statistics")?;
-	let sums = checked_mul(counts, node.argument[6] as usize, "indexer context sums")?;
-	let scores = checked_mul(queries, checked_mul(attention_blocks(node), 2, "indexer context score width")?, "indexer context scores")?;
-	let prefix = checked_add(checked_add(statistics, sums, "indexer context prefix")?, scores, "indexer context scores end")?;
-	let prefix_sums = checked_add(prefix, checked_mul(keys, 2, "indexer raw and representative caches")?, "indexer prefix sums start")?;
-	let count_start = checked_add(prefix_sums, keys, "indexer counts start")?;
-	let bytes = node.precision.bytes();
-	Ok(AttentionIndexLayout {
-		sums: checked_mul(statistics, bytes, "indexer sums byte offset")?,
-		prefix_sums: checked_mul(prefix_sums, bytes, "indexer prefix sum byte offset")?,
-		counts: checked_mul(count_start, bytes, "indexer count byte offset")?,
-		bytes: checked_add(checked_mul(count_start, bytes, "indexer cache bytes")?, checked_mul(counts, size_of::<u64>(), "indexer count bytes")?, "indexer carried bytes")?,
-	})
+fn attention_index_layout(nodes: &[Node], node: &Node, rows: usize, window: usize) -> Result<AttentionIndexLayout> {
+	let sized = |elements: usize, bytes: usize| align(checked_mul(elements, bytes, "indexer context bytes")?, 8);
+	let (width, blocks) = (node.argument[6] as usize, attention_blocks(node));
+	let slots = blocks.min(node.argument[4] as usize) + 1;
+	let (normalization, rotary) = attention_index_side(nodes, node)?;
+	let positions = checked_mul(rows, node.output.length, "indexer positions")?;
+	let queries = checked_mul(rows, window, "indexer window queries")?;
+	let scored = checked_mul(queries, blocks, "indexer block scores")?;
+	let pooled = checked_mul(checked_mul(rows, blocks, "indexer blocks")?, width, "indexer pooled keys")?;
+	let (own, state) = (node.precision.bytes(), NativePrecision::new(node.precision, node.acc)?.state.bytes());
+	let bytes = |side: Option<usize>| side.map_or(own, |side| nodes[side].precision.bytes());
+	let regions = vec![
+		(sized(attention_statistics(node, rows)?, own)?, false),
+		(sized(scored, state)?, false),
+		(sized(scored, 1)?, false),
+		(sized(checked_mul(queries, slots, "indexer admitted blocks")?, size_of::<i32>())?, false),
+		(sized(checked_mul(positions, width, "indexer raw keys")?, own)?, true),
+		(sized(pooled, own)?, true),
+		(sized(pooled, bytes(normalization.or(rotary)))?, false),
+		(if normalization.is_some() { sized(checked_mul(2, checked_mul(rows, blocks, "indexer blocks")?, "indexer key moments")?, bytes(normalization))? } else { 0 }, false),
+		(if normalization.is_some() { sized(pooled, bytes(rotary))? } else { 0 }, false),
+		(if rotary.is_some() { sized(pooled, bytes(rotary))? } else { 0 }, false),
+	];
+	let mut offsets = [0; 10];
+	for region in 1..regions.len() {
+		offsets[region] = checked_add(offsets[region - 1], regions[region - 1].0, "indexer context offset")?;
+	}
+	let [_, scores, flags, order, raw, keys, means, moments, normal, turned] = offsets;
+	Ok(AttentionIndexLayout { scores, flags, order, raw, keys, means, moments, normal, turned, slots, regions })
+}
+/// The softmax maximum and denominator of every query and head.
+fn attention_statistics(node: &Node, rows: usize) -> Result<usize> {
+	checked_mul(checked_mul(checked_mul(rows, node.output.length, "attention statistics rows")?, node.argument[0] as usize, "attention statistics heads")?, 2, "attention statistics")
 }
 fn reset(graph: &mut Graph, source: i32, shape: Shape) {
 	graph.source = source;
@@ -25383,65 +25426,6 @@ impl NativeTape {
 	fn write_schedule(&self) -> Result<()> {
 		write_contraction_schedule(&self.contexts, &self.program.artifact.layout, &self.program.schedule.contractions)
 	}
-	/// Commit cached indexer sums at an accepted prefix without another model
-	/// invocation. Preflight every span before changing the saved image. The
-	/// caller restores the image with its other accepted state and poisons the
-	/// transaction if restoration fails.
-	fn commit_index_prefix(&self, contexts: &mut [u8], values: &mut [u8], end: u32) -> Result<()> {
-		require(contexts.len() == self.contexts.bytes && values.len() == self.values.bytes, "indexer prefix image has the wrong capacity")?;
-		let end = end as usize;
-		require(end <= self.reached.load(Ordering::Acquire) as usize, "indexer prefix exceeds evaluated positions")?;
-		let mut patches = Vec::new();
-		for (index, node) in self.nodes.iter().enumerate().filter(|(_, node)| node.op == Primitive::Attention && attention_blocks(node) != 0) {
-			require(end <= node.output.length, "indexer prefix exceeds its sequence")?;
-			let layout = attention_index_layout(node, self.rows as usize)?;
-			let in_values = self.program.artifact.layout.contexts_in_values[index];
-			let base = self.program.artifact.layout.contexts[index];
-			let image = if in_values { &*values } else { &*contexts };
-			require(checked_add(base, layout.bytes, "indexer prefix context")? <= image.len(), "indexer prefix context exceeds its buffer")?;
-			let (blocks, width, block) = (attention_blocks(node), node.argument[6] as usize, node.argument[3] as usize);
-			let bytes = checked_mul(width, node.precision.bytes(), "indexer sum row bytes")?;
-			let count_at = checked_add(base, layout.counts, "indexer count address")?;
-			let count_bytes = checked_mul(checked_mul(self.rows as usize, blocks, "indexer count rows")?, size_of::<u64>(), "indexer count bytes")?;
-			let mut counts = image[count_at..count_at + count_bytes].to_vec();
-			for row in 0..self.rows as usize {
-				for b in 0..blocks {
-					let start = checked_mul(b, block, "indexer prefix block start")?;
-					let count = end.saturating_sub(start).min(block);
-					let slot = checked_add(checked_mul(row, blocks, "indexer count row")?, b, "indexer count slot")?;
-					let at = checked_mul(slot, size_of::<u64>(), "indexer count offset")?;
-					let saved = u64::from_le_bytes(counts[at..at + size_of::<u64>()].try_into().unwrap());
-					require(saved <= block.min(node.output.length - start) as u64 && saved >= count as u64, "indexer prefix count is invalid or was not evaluated")?;
-					if saved != count as u64 {
-						let destination = checked_add(base, checked_add(layout.sums, checked_mul(slot, bytes, "indexer sum slot")?, "indexer sum local")?, "indexer sum address")?;
-						let sum = if count == 0 {
-							encode_floats(&vec![0.0; width], node.precision)
-						} else {
-							let position = checked_add(
-								checked_mul(row, node.output.length, "indexer prefix row")?,
-								checked_add(start, count - 1, "indexer prefix last")?,
-								"indexer prefix position",
-							)?;
-							let source = checked_add(
-								base,
-								checked_add(layout.prefix_sums, checked_mul(position, bytes, "indexer prefix row offset")?, "indexer prefix local")?,
-								"indexer prefix address",
-							)?;
-							image[source..source + bytes].to_vec()
-						};
-						patches.push((in_values, destination, sum));
-					}
-					counts[at..at + size_of::<u64>()].copy_from_slice(&(count as u64).to_le_bytes());
-				}
-			}
-			patches.push((in_values, count_at, counts));
-		}
-		for (in_values, destination, bytes) in patches {
-			let image = if in_values { &mut *values } else { &mut *contexts };
-			image[destination..destination + bytes.len()].copy_from_slice(&bytes);
-		}
-		Ok(())
-	}
 	/// Applies a runtime contraction schedule to both the host description and
 	/// the words read by the native kernels.
 	fn apply_contraction_schedule(&mut self, contractions: Vec<Option<NativeContractionTiles>>) -> Result<()> {
@@ -27110,18 +27094,11 @@ impl Carried {
 /// normalization the statistics its training saved.
 fn carried(node: &Node, rows: usize) -> Result<Carried> {
 	let carried = match node.op {
-		// Softmax statistics per query and head, then the indexer's block
-		// representatives, both written as the positions settle.
+		// Softmax statistics per query and head, then the indexer's raw keys and
+		// pooled keys, all written as the positions settle.
 		Primitive::Attention => {
-			let queries = checked_mul(rows, node.output.length, "attention statistics rows")?;
-			let statistics = checked_mul(checked_mul(queries, node.argument[0] as usize, "attention statistics heads")?, 2, "attention statistics")?;
-			let representatives = checked_mul(checked_mul(rows, attention_blocks(node), "indexer block rows")?, node.argument[6] as usize, "indexer representatives")?;
-			let (keys, counts) = attention_index_state(node, rows)?;
-			let scores = checked_mul(queries, checked_mul(attention_blocks(node), 2, "indexer score row")?, "indexer scores")?;
-			let prefix = checked_add(checked_add(statistics, representatives, "attention state")?, scores, "indexer score state")?;
-			let count_values = checked_mul(counts, size_of::<u64>() / node.precision.bytes(), "indexer count storage")?;
-			let cache = checked_add(checked_mul(keys, 3, "indexer raw, representative, and sum caches")?, count_values, "indexer cached state")?;
-			Carried { history: History::Sequence, values: checked_add(prefix, cache, "attention carried state")? }
+			let keys = checked_mul(checked_mul(rows, checked_add(node.output.length, attention_blocks(node), "indexer key rows")?, "indexer keys")?, if attention_blocks(node) == 0 { 0 } else { node.argument[6] as usize }, "indexer key state")?;
+			Carried { history: History::Sequence, values: checked_add(attention_statistics(node, rows)?, keys, "attention carried state")? }
 		}
 		Primitive::Scan => {
 			let (state_count, gates) = (checked_mul(rows, node.output.elements(), "scan batch")?, node.argument[0] as usize);
@@ -27284,27 +27261,14 @@ fn node_context(graph: &Graph, node: &Node, rows: usize, precision: Compute, inf
 			let elements = checked_mul(checked_add(node.argument[0] as usize, node.argument[1] as usize, "predictor workspace")?, rows, "predictor batch")?;
 			vec![(checked_mul(elements.max(1), precision.bytes(), "predictor workspace bytes")?, local)]
 		}
-		// Softmax statistics, then the indexer block representatives, then one
-		// row of block scores and one admission flag per block per query, then
-		// raw keys, causal representatives, and filled counts.
-		Primitive::Attention => {
-			let (queries, blocks) = (checked_mul(rows, node.output.length, "attention statistics rows")?, attention_blocks(node));
-			let statistics = checked_mul(checked_mul(queries, node.argument[0] as usize, "attention statistics heads")?, 2, "attention statistics")?;
-			let representatives = checked_mul(checked_mul(rows, blocks, "indexer block rows")?, node.argument[6] as usize, "indexer representatives")?;
-			let scores = checked_mul(queries, checked_mul(blocks, 2, "indexer score row")?, "indexer scores")?;
-			let (keys, counts) = attention_index_state(node, rows)?;
-			let derivatives = if inference { 0 } else { checked_mul(checked_mul(queries, node.argument[0] as usize, "indexer derivative heads")?, blocks, "indexer derivatives")? };
-			vec![
-				(checked_mul(statistics, precision.bytes(), "attention statistics bytes")?, local),
-				(checked_mul(representatives, precision.bytes(), "indexer representatives bytes")?, Retained),
-				(checked_mul(scores, precision.bytes(), "indexer scores bytes")?, local),
-				(checked_mul(keys, precision.bytes(), "indexer raw key bytes")?, Retained),
-				(checked_mul(keys, precision.bytes(), "indexer causal representative bytes")?, Retained),
-				(checked_mul(keys, precision.bytes(), "indexer causal sum bytes")?, Retained),
-				(checked_mul(counts, size_of::<u64>(), "indexer filled count bytes")?, Retained),
-				(checked_mul(derivatives, precision.bytes(), "indexer derivatives bytes")?, Retained),
-			]
-		}
+		// Softmax statistics, then what the indexer keeps for later windows and
+		// what one window needs to pool its keys and choose its blocks.
+		Primitive::Attention if attention_blocks(node) != 0 => attention_index_layout(&graph.nodes, node, rows, inference_window(graph, rows, inference))?
+			.regions
+			.into_iter()
+			.map(|(bytes, kept)| (bytes, if kept { Retained } else { local }))
+			.collect(),
+		Primitive::Attention => vec![(checked_mul(attention_statistics(node, rows)?, precision.bytes(), "attention statistics bytes")?, local)],
 		// The gate states, then the weight gradient rows only the reverse pass
 		// accumulates, then the reduction scratch.
 		Primitive::Scan => {

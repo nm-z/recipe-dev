@@ -158,7 +158,7 @@ let model = recipe.model()
 			.qk(rms|l2)
 			.rope(neox|sections([...])|interleaved([...]), dims, base)
 			.yarn(factor, og_ctx, b_fast, b_slow)
-			.index(heads, width, block, keep)
+			.index(heads, width, block, keep)|index_tokens(heads, width, block, tokens)
 				.score(rms|l2, dims)
 atvn:
 	relu()
