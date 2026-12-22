@@ -1987,11 +1987,11 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, t
 	let ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
 	let ir = parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", NVIDIA_GRID_BARRIER)
 		.replace("amdgcn-amd-amdhsa", "nvptx64-nvidia-cuda")
+		.replace("syncscope(\"agent\")", "syncscope(\"device\")")
 		.replace("llvm.amdgcn.workitem.id.x", "llvm.nvvm.read.ptx.sreg.tid.x")
 		.replace("llvm.amdgcn.workgroup.id.x", "llvm.nvvm.read.ptx.sreg.ctaid.x")
 		.replace("recipe.workgroup.size.x", "llvm.nvvm.read.ptx.sreg.ntid.x")
 		.replace("llvm.amdgcn.s.barrier", "llvm.nvvm.barrier0")
-		.replace("syncscope(\"agent\")", "syncscope(\"device\")")
 		.replace("attributes #0 = { nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { nounwind }")
 		.replace(", addrspace(5)", "")
 		.replace(" addrspace(5)", "");

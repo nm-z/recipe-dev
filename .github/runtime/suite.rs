@@ -247,6 +247,11 @@ fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 	];
 	if scale { tensors.push(("output_norm.weight", vec![3], vec![2.0, -3.0, 0.5])); }
 	if shift { tensors.push(("output_norm.bias", vec![3], vec![0.25, -0.5, 1.0])); }
+	write_dense_checkpoint(path, tensors);
+}
+
+/// Writes fp32 tensors, each with its GGUF dimensions, as a llama checkpoint.
+fn write_dense_checkpoint(path: &Path, tensors: Vec<(&str, Vec<u64>, Vec<f32>)>) {
 	let mut out = b"GGUF".to_vec();
 	out.extend_from_slice(&3u32.to_le_bytes());
 	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
@@ -269,7 +274,36 @@ fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 	}
 	while out.len() % 32 != 0 { out.push(0); }
 	out.extend(data);
-	std::fs::write(path, out).expect("cannot write the layer normalization checkpoint");
+	std::fs::write(path, out).expect("cannot write the dense checkpoint");
+}
+
+/// The share of attention the last of 711 positions gives to the first one,
+/// times 1000, under a rotary base of 10,000,000. Every query and key is
+/// (3, 3, 3, 3) before the rotation, so the score at distance d is
+/// 9 (cos d + cos (d / sqrt base)). At d = 710 the first cosine is 1, and the
+/// second is 0.975; a base rounded to fp16, 65,504, turns it into -0.933.
+fn rotary_base(work: &Path, report: &mut Report) {
+	let path = work.join("rotary.gguf");
+	let rows = |row: [f32; 4]| row.repeat(4);
+	write_dense_checkpoint(&path, vec![
+		("token_embd.weight", vec![4, 2], vec![1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]),
+		("blk.0.attn_q.weight", vec![4, 4], rows([3.0, 0.0, 0.0, 0.0])),
+		("blk.0.attn_k.weight", vec![4, 4], rows([3.0, 0.0, 0.0, 0.0])),
+		("blk.0.attn_v.weight", vec![4, 4], rows([0.0, 1.0, 0.0, 0.0])),
+		("blk.0.attn_output.weight", vec![4, 4], (0..16).map(|cell| if cell % 5 == 0 { 1.0 } else { 0.0 }).collect()),
+		("output.weight", vec![4, 2], vec![0.0, 0.0, 1000.0, 0.0, 0.0, 0.0, -1000.0, 0.0]),
+	]);
+	const BASE: f64 = 10_000_000.0;
+	const POSITIONS: usize = 711;
+	let model = recipe.model().no(bias).embed(2, 4).fp(32).res([attn(1).fp(32).kv(1).fp(32).rope(neox, 4, BASE).fp(16)]).fp(32).layer(2).fp(32);
+	let file = recipe.gguf(path.to_str().expect("rotary path is not UTF-8"));
+	let ids = (0..POSITIONS).map(|position| u32::from(position == 0)).collect::<Vec<_>>();
+	let got = file.place(&model, POSITIONS, &[]).prefill(&ids);
+	let score = |distance: usize| (9.0 * ((distance as f64).cos() + (distance as f64 / BASE.sqrt()).cos())).exp();
+	let want = 1000.0 * score(POSITIONS - 1) / (0..POSITIONS).map(score).sum::<f64>();
+	let worst = worst_absolute(&got, &[want, -want]) / want;
+	report.record("rotary_fp16_base", worst < 0.03, format!("produced={:?} expected={want:.6} relative_err={worst:.6} tolerance=0.03", got));
+	assert!(worst < 0.03, "fp16 storage changed the rotary base: relative error {worst}");
 }
 
 fn check_layer_norm(report: &mut Report, work: &Path) {
@@ -421,6 +455,7 @@ fn main() {
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
+	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
 		let rescaling = attention_mode == "--attention-rescale";
 		let positions = if rescaling { 2 } else { 4096 };
@@ -458,6 +493,8 @@ fn main() {
 		("--attention-rescale", None, "attention_fp16_kv_wide_rescale"),
 		("--attention", Some("llamacpp"), "attention_online_fp16_kv_wide_sum"),
 		("--attention-rescale", Some("llamacpp"), "attention_online_fp16_kv_wide_rescale"),
+		("--rotary-base", None, "rotary_chain_fp16_base"),
+		("--rotary-base", Some("check64"), "rotary_direct_fp16_base"),
 	] {
 		let mut attention_command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
 		attention_command.arg(mode);
