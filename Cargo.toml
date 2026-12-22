@@ -207,7 +207,7 @@ norm-acc = "fp64"
 rope-angle = "chain"
 attn-softmax = "online"
 math = "libm"
-step = 256
+step = "file"
 
 # Match the cache-width accumulation of llama.cpp's short CPU attention path.
 [precision.llamacpp-kv]

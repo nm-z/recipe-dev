@@ -493,7 +493,7 @@ math = "portable"|"libm"
 gelu-table = "none"|"fp16"
 exact-cpu = true|false
 tolerance = 0.05
-step = 32
+step = 32|"file"
 
 [storage.<name>]
 kv = "fp8"|"fp16"|"bf16"|"fp32"
