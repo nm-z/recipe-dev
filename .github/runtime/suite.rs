@@ -870,6 +870,9 @@ fn main() {
 		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
 		return;
 	}
+	if std::env::args().len() == 1 {
+		std::process::Command::new("bash").arg(".github/run/measure.sh").status().expect("cannot start the measurement");
+	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
