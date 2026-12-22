@@ -4,9 +4,12 @@ on:
   push:
     branches:
       - '**'
+      # A run branch has no pull request.
+      - '!run/**'
   workflow_run:
     workflows: ['os/device check']
     types: [completed]
+    branches-ignore: ['run/**']
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review]
   check_run:
