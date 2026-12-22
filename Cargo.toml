@@ -34,7 +34,7 @@ delta-chunk = 8
 # window positions whose carried state a decode keeps, so it takes back rejected drafts without running again
 draft-positions = 4
 topology-probe-bytes = 4194304
-# weight bytes a position must read of a split region to pay for its exchange
+# weight bytes a position must read of a split region to pay for the sums its dies send each other
 tensor-split-region-bytes = 8388608
 # scattered lookup-table rows a window reads at once
 lookup-readers = 16
