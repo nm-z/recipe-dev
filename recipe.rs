@@ -2243,7 +2243,8 @@ fn retained_outputs(graph: &Graph) -> Vec<bool> {
 fn last_uses(graph: &Graph) -> Vec<usize> {
 	let mut last = (0..graph.nodes.len()).collect::<Vec<_>>();
 	for (index, node) in graph.nodes.iter().enumerate() {
-		for operand in [node.source, node.second] {
+		// A cache outlives its node's output, so a layer that reads it does not hold the output.
+		for operand in [node.source, if shared_attention(node).is_some() { -2 } else { node.second }] {
 			if let Ok(operand) = usize::try_from(operand) {
 				last[operand] = index;
 			}
@@ -2483,7 +2484,10 @@ impl NativeLayout {
 			}
 			contexts.push(offset);
 			contexts_in_values.push(temporary);
-			let kv = if inference && node.op == Primitive::Attention {
+			let kv = if let Some(owner) = shared_attention(node) {
+				require(graph.nodes[owner].kv_precision == node.kv_precision, format!("{} reads a cache of another precision", node.identity(index)))?;
+				attention_kv.get(owner).copied().flatten()
+			} else if inference && node.op == Primitive::Attention {
 				let offset = context_plan.allocate(&[(attention_kv_bytes(node, rows, node.kv_precision)?, BufferLifetime::Retained)], unit, step, false)?;
 				Some(offset)
 			} else {
@@ -5109,7 +5113,9 @@ impl NativeModelIr {
 					require(!online_order || node.output.channels <= 256 * heads.max(1) as usize, "online attention head width exceeds 256")?;
 					let sliding = attention_window(node);
 					let blocks = attention_blocks(node);
-					let attention = if blocks == 0 && !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
+					let shared = shared_attention(node).is_some();
+					require(!shared || pointers.attention_kv.is_some(), format!("{} shares a cache, and only inference keeps one", node.identity(index)))?;
+					let attention = if blocks == 0 && !shared && !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
 					let selectors = self.emit_attention_selectors(backend, index, &pointers.context, &mut ir)?;
 					let (from, channels) = (node.output.elements(), node.output.channels);
 					if blocks != 0 {
@@ -5148,11 +5154,11 @@ impl NativeModelIr {
 					} else {
 						(extent.m.to_string(), extent.n.to_string())
 					};
-					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding}") } else { format!(", i32 {sliding}") }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
+					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding}, i1 {shared}") } else { format!(", i32 {sliding}") }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
 					if fast_attention {
 						let prefix = format!("n{index}.attention.step");
 						let kv_heads = integer_argument(node.argument[1], "attention key-value heads")?;
-						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
+						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding}, i1 {unscaled}, i1 {shared} )\n", unscaled = node.argument[7] < 0.0, pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
 						ir.push_str(&format!("br i1 %{prefix}.one, label %{prefix}.fast, label %{prefix}.generic\n{prefix}.fast:\n{fast_call}br label %{prefix}.done\n{prefix}.generic:\n{normal_call}br label %{prefix}.done\n{prefix}.done:\n"));
 					} else {
 						ir.push_str(&normal_call);
@@ -5642,6 +5648,7 @@ impl NativeModelIr {
 				(true, Primitive::Attention) => {
 					let extent = self.schedule.attention[index].ok_or_else(|| RecipeError::new("native attention schedule is absent"))?;
 					let attention = "attention_reverse_body";
+					require(shared_attention(node).is_none(), format!("{} shares a cache, and the reverse pass has none", node.identity(index)))?;
 					let sliding = attention_window(node);
 					require(sliding == 0, format!("attention sliding window is {sliding}, but this graph has {} positions; the reverse pass has no sliding mask", node.output.length))?;
 					let selectors = self.emit_attention_selectors(backend, index, &pointers.context, &mut ir)?;
@@ -12427,10 +12434,11 @@ mod bundle {
 				let factors = if attention.factors { ",f=1" } else { "" };
 				let unscaled = if attention.unscaled { ",s=1" } else { "" };
 				let normalized = if attention.values_normalized { ",n=1" } else { "" };
+				let shared = if attention.shared == 0 { String::new() } else { format!(",k={}", attention.shared) };
 				let attn_factor = if attention.attn_factor == 1.0f64.to_bits() { String::new() } else { format!(",a={}", attention.attn_factor) };
 				let yarn = attention.yarn.map_or_else(String::new, |(factor, context, fast, slow)| format!(",{},{},{},{}", f64::from_bits(factor), context, f64::from_bits(fast), f64::from_bits(slow)));
 				format!(
-					"attn,v3,{},{},{dims},{base},{},{},{},{},{},{},{},{score_dims},{layout}{yarn}{values}{window}{factors}{unscaled}{normalized}{attn_factor}",
+					"attn,v3,{},{},{dims},{base},{},{},{},{},{},{},{},{score_dims},{layout}{yarn}{values}{window}{factors}{unscaled}{normalized}{shared}{attn_factor}",
 					attention.heads,
 					attention.keys,
 					index.heads,
@@ -12552,7 +12560,7 @@ mod bundle {
 					),
 				};
 				let mut values = keys;
-				let (mut window, mut factors, mut unscaled, mut values_normalized) = (0, false, false, false);
+				let (mut window, mut factors, mut unscaled, mut values_normalized, mut shared) = (0, false, false, false, 0);
 				let mut attn_factor = 1.0f64.to_bits();
 				for marker in first_marker.into_iter().chain(fields) {
 					if let Some(value) = marker.strip_prefix("v=") {
@@ -12565,6 +12573,8 @@ mod bundle {
 						values_normalized = true;
 					} else if marker == "s=1" {
 						unscaled = true;
+					} else if let Some(value) = marker.strip_prefix("k=") {
+						shared = value.parse().map_err(|error| RecipeError::new(format!("invalid shared attention cache: {error}")))?;
 					} else if let Some(value) = marker.strip_prefix("a=") {
 						attn_factor = value.parse().map_err(|error| RecipeError::new(format!("invalid attention scale: {error}")))?;
 					} else {
@@ -12584,6 +12594,7 @@ mod bundle {
 					factors,
 					unscaled,
 					values_normalized,
+					shared,
 					attn_factor,
 				}))
 			}
@@ -13939,12 +13950,14 @@ struct AttentionBlock {
 	unscaled: bool,
 	/// Whether the query and key normalization covers the values too, whose scale is one.
 	values_normalized: bool,
+	/// How many attention blocks back the block lies whose keys and values this one reads; zero where it has its own.
+	shared: usize,
 	/// The scale the file names for rotary embedding, as float bits; 1.0 when it names none.
 	attn_factor: u64,
 }
 impl AttentionBlock {
 	fn new(heads: usize) -> Self {
-		Self { heads, keys: heads, values: heads, width: 0, rope: None, yarn: None, index: None, project: true, window: 0, factors: false, unscaled: false, values_normalized: false, attn_factor: 1.0f64.to_bits() }
+		Self { heads, keys: heads, values: heads, width: 0, rope: None, yarn: None, index: None, project: true, window: 0, factors: false, unscaled: false, values_normalized: false, shared: 0, attn_factor: 1.0f64.to_bits() }
 	}
 
 
@@ -18067,6 +18080,8 @@ struct Dimensions {
 	feed_forward: Option<Vec<usize>>,
 	/// The values each token gives every block beside the stream; zero where the file has none.
 	token_input: usize,
+	/// For each layer, how many attention blocks back the layer lies whose cache it reads; zero where it has its own.
+	shared: Vec<usize>,
 	experts: Option<ExpertDims>,
 	hyper: Option<(usize, usize)>,
 	indexer: Option<(usize, usize, usize)>,
@@ -18305,6 +18320,15 @@ impl<'a> Builder<'a> {
 		};
 		let feed_forward = self.layer_integers("feed_forward_length", layers)?;
 		let token_input = self.integer_or("embedding_length_per_layer_input", 0)?;
+		// The last layers of a file that shares caches read the last layer of their own kind that has one.
+		let own = layers.checked_sub(self.integer_or("attention.shared_kv_layers", 0)?).ok_or_else(|| RecipeError::new(format!("{} exceeds the {layers} layers", self.key("attention.shared_kv_layers"))))?;
+		let shared = (0..layers)
+			.map(|layer| match (0..own).rev().find(|owner| kv[*owner] != 0 && swa[*owner] == swa[layer]) {
+				_ if layer < own => Ok(0),
+				Some(owner) => Ok((owner..layer).filter(|between| kv[*between] != 0).count()),
+				None => Err(RecipeError::new(format!("block {layer} shares a cache, and no block of its kind before it has one"))),
+			})
+			.collect::<Result<Vec<_>>>()?;
 		require(experts.is_some() || feed_forward.is_some(), "the architecture names neither a feed-forward width nor experts")?;
 		let hyper = if self.present("hyper_connection.count") { Some((self.integer("hyper_connection.count")?, self.integer("hyper_connection.low_rank")?)) } else { None };
 		let indexer = if self.present("attention.indexer.head_count") {
@@ -18313,7 +18337,7 @@ impl<'a> Builder<'a> {
 			None
 		};
 		let compression = if indexer.is_some() { self.file.indices_at(&self.key("attention.compress_ratios"))? } else { Vec::new() };
-		Ok(Dimensions { width, heads, kv, head, rope_dims, rope_base, swa, window, shortconv, interval, delta, feed_forward, token_input, experts, hyper, indexer, compression })
+		Ok(Dimensions { width, heads, kv, head, rope_dims, rope_base, swa, window, shortconv, interval, delta, feed_forward, token_input, shared, experts, hyper, indexer, compression })
 	}
 	/// The named tensor, which `role` reads, marked as read.
 	fn tensor(&mut self, name: &str, role: &str) -> Result<GgufTensor> {
@@ -18406,7 +18430,7 @@ impl<'a> Builder<'a> {
 	/// scales, and its output projection.
 	fn attention(&mut self, branch: Model, layer: usize, dimensions: &Dimensions) -> Result<Model> {
 		let (width, heads) = (dimensions.width, dimensions.heads[layer]);
-		let (kv, head, rope_dims, rope_base) = (dimensions.kv[layer], dimensions.head[layer], dimensions.rope_dims[layer], dimensions.rope_base[layer]);
+		let (shared, kv, head, rope_dims, rope_base) = (dimensions.shared[layer], dimensions.kv[layer], dimensions.head[layer], dimensions.rope_dims[layer], dimensions.rope_base[layer]);
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
 		let projection = self.convention("attention-projection")?.to_owned();
 		let fused = projection == "fused";
@@ -18420,7 +18444,8 @@ impl<'a> Builder<'a> {
 		let mut block = if gated { branch.attn_heads(heads) } else { branch.attn(heads) }.kv(kv).head(head);
 		let normalized = self.convention("qk-norm")? == "rms";
 		if normalized {
-			self.require_tensors(&[name("attn_q_norm.weight"), name("attn_k_norm.weight")], "qk-norm", "rms")?;
+			let names = [name("attn_q_norm.weight"), name("attn_k_norm.weight")];
+			self.require_tensors(&names[..if shared == 0 { 2 } else { 1 }], "qk-norm", "rms")?;
 			block = block.qk(rms);
 		}
 		let factors_declared = self.convention("rope-factors")?.to_owned();
@@ -18448,7 +18473,7 @@ impl<'a> Builder<'a> {
 			attention.window = if dimensions.swa[layer] { dimensions.window } else { 0 };
 			attention.factors = factors;
 			attention.attn_factor = attn_factor;
-			(attention.unscaled, attention.values_normalized) = (formula.attention_unscaled, formula.values_normalized);
+			(attention.unscaled, attention.values_normalized, attention.shared) = (formula.attention_unscaled, formula.values_normalized, shared);
 		});
 		// A layer without a compression ratio attends to every key.
 		let ratio = dimensions.compression.get(layer).copied().unwrap_or(0);
@@ -18468,7 +18493,7 @@ impl<'a> Builder<'a> {
 		} else {
 			(tensors.q_bias, tensors.k_bias, tensors.v_bias) = (None, None, None);
 		}
-		if fused || values_from_keys { tensors.v = None; } else { self.require_tensors(&[name("attn_v.weight")], "values-from-keys", "false")?; }
+		if fused || values_from_keys { tensors.v = None; } else if shared == 0 { self.require_tensors(&[name("attn_v.weight")], "values-from-keys", "false")?; }
 		if !normalized { (tensors.q_norm, tensors.k_norm) = (None, None); }
 		if !factors {
 			tensors.factors = None;
@@ -19853,14 +19878,20 @@ impl Builder<'_> {
 			};
 			(gated, 0)
 		};
-		let key = if fused { Plane::Mapped(query.clone()) } else { self.projection(&named.k, &role, width, kv * head)? };
-		let value = if fused {
-			Plane::Mapped(query.rows(key_base + kv * head, kv * head)?.view()?)
+		// A block that reads another one's keys and values binds its queries alone.
+		require(attention.shared == 0 || !fused, format!("{role} shares a cache, and its file fuses the keys into the query tensor"))?;
+		let kv = if attention.shared == 0 { kv } else { 0 };
+		let (key, value) = if kv == 0 {
+			(None, None)
+		} else if fused {
+			(Some(Plane::Mapped(query.clone())), Some(Plane::Mapped(query.rows(key_base + kv * head, kv * head)?.view()?)))
 		} else {
-			match named.v.as_deref() {
+			let key = self.projection(&named.k, &role, width, kv * head)?;
+			let value = match named.v.as_deref() {
 				Some(value_name) if self.file.tensor(value_name).is_some() => self.projection(value_name, &role, width, kv * head)?,
 				_ => key.clone(),
-			}
+			};
+			(Some(key), Some(value))
 		};
 		let order = self.head_order(head, rope_dims);
 		let stride = if gated { 2 * head } else { head };
@@ -19868,10 +19899,12 @@ impl Builder<'_> {
 		for index in 0..heads {
 			planes.extend(Self::head_rows(&Plane::Mapped(query.clone()), index * stride, &order, width)?);
 		}
-		for index in 0..kv {
-			planes.extend(Self::head_rows(&key, key_base + index * head, &order, width)?);
+		if let Some(key) = &key {
+			for index in 0..kv {
+				planes.extend(Self::head_rows(key, key_base + index * head, &order, width)?);
+			}
 		}
-		planes.push(value);
+		planes.extend(value);
 		let mut slot = planes;
 		let (query_bias, key_bias, value_bias) = (named.q_bias.as_deref().and_then(|bias_name| self.optional(bias_name)), named.k_bias.as_deref().and_then(|bias_name| self.optional(bias_name)), named.v_bias.as_deref().and_then(|bias_name| self.optional(bias_name)));
 		if query_bias.is_some() || key_bias.is_some() || value_bias.is_some() {
@@ -19893,7 +19926,7 @@ impl Builder<'_> {
 		if normalized {
 			let (q_norm, k_norm) = named.q_norm.as_deref().zip(named.k_norm.as_deref()).ok_or_else(|| RecipeError::new(format!("{role} normalizes its queries and keys, and names no scale tensors for them")))?;
 			let mut scales = self.scale(q_norm, &role, head, heads, &order)?;
-			scales.extend(self.scale(k_norm, &role, head, kv, &order)?);
+			if kv != 0 { scales.extend(self.scale(k_norm, &role, head, kv, &order)?); }
 			if attention.values_normalized { scales.extend(vec![Plane::Owned { name: format!("value scale of {role}"), values: vec![1.0; head] }; kv]); }
 			self.slot(scales);
 		}
@@ -23766,11 +23799,26 @@ fn lower_delta(graph: &mut Graph, delta: DeltaBlock, config: Config) -> Result<(
 /// normalization and rotary nodes, the attention node and the output
 /// projection when selected. The input projection carries the query, key,
 /// and value planes, then any indexer planes.
+/// The attention node `back` attention blocks before the next one, whose cache that one reads.
+/// The two have to agree on the heads, their width and the positions.
+fn attention_owner(graph: &Graph, back: usize, [heads, keys, values, channels]: [usize; 4], length: usize) -> Result<i32> {
+	let (index, node) = graph.nodes.iter().enumerate().rev().filter(|(_, node)| node.op == Primitive::Attention).nth(back - 1).ok_or_else(|| RecipeError::new(format!("no attention block lies {back} back to share its cache")))?;
+	require(shared_attention(node).is_none(), "an attention block shares the cache of a block that has none")?;
+	require(node.argument[5] == 0.0, "an attention block with an indexer cannot share its cache")?;
+	let found = [node.argument[0] as usize, node.argument[1] as usize, attention_value_heads(node), node.output.channels];
+	require(found == [heads, keys, values, channels] && node.output.length == length, format!("{} has heads and channels {found:?}; the block that shares its cache has {:?}", node.identity(index), [heads, keys, values, channels]))?;
+	narrow(index, "attention cache owner").map(|index| index as i32)
+}
+/// The node whose cache an attention node reads in place of its own.
+fn shared_attention(node: &Node) -> Option<usize> {
+	if node.op == Primitive::Attention && node.argument[5] == 0.0 { usize::try_from(node.second).ok() } else { None }
+}
 fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<BlockNormalization>) -> Result<()> {
-	let AttentionBlock { mut heads, width, mut keys, mut values, rope, yarn, index, project, window, factors, unscaled, values_normalized, attn_factor } = attention;
+	let AttentionBlock { mut heads, width, mut keys, mut values, rope, yarn, index, project, window, factors, unscaled, values_normalized, shared, attn_factor } = attention;
 	let ordinary_precision = graph.block_precision;
 	require(window == 0 || index.is_none(), "sliding attention and sparse indexing cannot share one block")?;
 	require(!unscaled || index.is_none(), "unscaled attention and sparse indexing cannot share one block")?;
+	require(shared == 0 || index.is_none(), "an attention block with an indexer has its own cache")?;
 	require(heads != 0, "attention head partition is invalid")?;
 	if width == 0 && keys == heads && values == heads && graph.output.channels % heads != 0 {
 		let requested = heads;
@@ -23795,13 +23843,16 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 	// creates a wider internal plane and the closing projection restores the input
 	// width.
 	let inner = checked_mul(heads, width, "attention query plane")?;
-	let pairs = checked_mul(width, checked_add(heads, checked_add(keys, values, "attention key and value planes")?, "attention projection heads")?, "attention QKV projection width")?;
+	// A block that reads another one's keys and values projects its queries alone.
+	let owner = if shared == 0 { None } else { Some(attention_owner(graph, shared, [heads, keys, values, inner], input.length)?) };
+	let (key_heads, value_heads) = if owner.is_some() { (0, 0) } else { (keys, values) };
+	let pairs = checked_mul(width, checked_add(heads, checked_add(key_heads, value_heads, "attention key and value planes")?, "attention projection heads")?, "attention QKV projection width")?;
 	lower_project(graph, pairs)?;
 	if let Some(normalization) = qk {
 		graph.block_precision = graph.block_qk_precision.or(ordinary_precision);
 		// The projection lays the queries and keys out ahead of the values, so the
 		// normalized span stops at the value plane, or covers it, and each head owns one group.
-		let normalized = checked_add(heads, checked_add(keys, if values_normalized { values } else { 0 }, "normalized key and value heads")?, "normalized attention heads")?;
+		let normalized = checked_add(heads, checked_add(key_heads, if values_normalized { value_heads } else { 0 }, "normalized key and value heads")?, "normalized attention heads")?;
 		lower_normalize(graph, normalization, width, checked_mul(width, normalized, "normalized attention span")?)?;
 		graph.block_precision = ordinary_precision;
 	}
@@ -23813,7 +23864,7 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 		Ok(())
 	};
 	if let Some((_, dims, _)) = rope {
-		turn(graph, width, dims, checked_mul(width, checked_add(heads, keys, "rotary head partition")?, "rotary width")?)?;
+		turn(graph, width, dims, checked_mul(width, checked_add(heads, key_heads, "rotary head partition")?, "rotary width")?)?;
 	}
 	let (main, main_shape) = (graph.source, graph.output);
 	// The indexer is its own projection of the block input, so a checkpoint binds
@@ -23821,7 +23872,7 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 	// normalization and rotary stay graph nodes. A trained score keeps keys raw
 	// until the selector pools each block, then applies the matching key geometry.
 	let indexer = index.unwrap_or(Indexer::NONE);
-	let mut side = -2;
+	let mut side = owner.unwrap_or(-2);
 	if let Some(index) = index {
 		require(index.heads != 0 && index.width != 0, "indexer projection must be positive")?;
 		require(index.block != 0 && index.keep != 0, "indexer selection must be positive")?;

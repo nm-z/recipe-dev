@@ -5560,7 +5560,7 @@ entry:
 define internal void @attention_forward_step_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture writeonly %output,
 ptr addrspace(1) %context, ptr addrspace(1) %kv.context,
-i32 %from, i32 %heads, i32 %channels, i32 %position, i32 %kv.heads, i32 %threads, i32 %buffer.length, i32 %buffer.origin, i32 %window) #3 {
+i32 %from, i32 %heads, i32 %channels, i32 %position, i32 %kv.heads, i32 %threads, i32 %buffer.length, i32 %buffer.origin, i32 %window, i1 %unscaled, i1 %shared) #3 {
 entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
@@ -5580,7 +5580,11 @@ entry:
 %global.wave = udiv i32 %global.id, %wave.width
 %global.waves = udiv i32 %threads, %wave.width
 %width.RECIPE_STATE = call RECIPE_STATE @recipe.state.from.u32(i32 %width)
-%scale = call RECIPE_STATE @recipe.state.sqrt(RECIPE_STATE %width.RECIPE_STATE)
+%scale.default = call RECIPE_STATE @recipe.state.sqrt(RECIPE_STATE %width.RECIPE_STATE)
+%scale.one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
+%scale = select i1 %unscaled, RECIPE_STATE %scale.one, RECIPE_STATE %scale.default
+; A layer that shares the cache of another stores no key: the owner has.
+%cache.count = select i1 %shared, i32 0, i32 %kv.channels
 ; The running maximum starts below every score: minus infinity from the
 ; state's own division, so no literal names a type.
 %floor.one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
@@ -5597,7 +5601,7 @@ entry:
 br label %cache.loop
 cache.loop:
 %cache.channel = phi i32 [ %global.id, %entry ], [ %cache.channel.next, %cache.step ]
-%cache.more = icmp ult i32 %cache.channel, %kv.channels
+%cache.more = icmp ult i32 %cache.channel, %cache.count
 br i1 %cache.more, label %cache.step, label %cache.done
 cache.step:
 %cache.channel.base = mul i32 %cache.channel, %length
@@ -6655,7 +6659,7 @@ ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly 
 ptr addrspace(1) nocapture writeonly %output, ptr addrspace(1) %context, ptr addrspace(1) %kv.context, i1 %carry,
 i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %query.begin, i32 %query.span, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
 i32 %kv.heads, i32 %value.heads, i32 %select.block, i32 %select.keep, i32 %select.slots, double %epsilon,
-ptr addrspace(1) nocapture readonly %select.flags, ptr addrspace(1) nocapture readonly %select.order, i1 %online, i1 %round.values, i32 %buffer.length, i32 %buffer.origin, i32 %window ) #3 { entry:
+ptr addrspace(1) nocapture readonly %select.flags, ptr addrspace(1) nocapture readonly %select.order, i1 %online, i1 %round.values, i32 %buffer.length, i32 %buffer.origin, i32 %window, i1 %shared ) #3 { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
@@ -6676,7 +6680,8 @@ ptr addrspace(1) nocapture readonly %select.flags, ptr addrspace(1) nocapture re
 %value.plane = mul i32 %value.channels, %length
 %kv.planes = add i32 %kv.plane, %value.plane
 %value.plane.base = add i32 %from, %kv.plane
-%row.stride = add i32 %from, %kv.planes
+%row.planes = select i1 %shared, i32 0, i32 %kv.planes
+%row.stride = add i32 %from, %row.planes
 %select = icmp ne i32 %select.block, 0
 %block.divisor = select i1 %select, i32 %select.block, i32 1
 %blocks.numerator = add i32 %length, %block.divisor
@@ -6689,7 +6694,8 @@ ptr addrspace(1) nocapture readonly %select.flags, ptr addrspace(1) nocapture re
 %head.jobs = mul i32 %rows, %heads
 %rows.global = zext i32 %rows to i64 %from.global = zext i32 %from to i64 %channels.global = zext i32 %channels to i64 %heads.global = zext i32 %heads to i64 %length.global = zext i32 %length to i64 %head.width.global = zext i32 %head.width to i64 %blocks.global = zext i32 %blocks to i64 %block.divisor.global = zext i32 %block.divisor to i64 %kv.heads.global = zext i32 %kv.heads to i64
 %kv.channels.global = mul i64 %kv.heads.global, %head.width.global %kv.plane.global = mul i64 %kv.channels.global, %length.global %value.heads.global = zext i32 %value.heads to i64 %value.channels.global = mul i64 %value.heads.global, %head.width.global %value.plane.global = mul i64 %value.channels.global, %length.global %kv.planes.global = add i64 %kv.plane.global, %value.plane.global %value.plane.base.global = add i64 %from.global, %kv.plane.global
-%row.stride.global = add i64 %from.global, %kv.planes.global
+%row.planes.global = select i1 %shared, i64 0, i64 %kv.planes.global
+%row.stride.global = add i64 %from.global, %row.planes.global
 %blocks.numerator.global = add i64 %length.global, %block.divisor.global %blocks.less.global = sub i64 %blocks.numerator.global, 1 %blocks.full.global = udiv i64 %blocks.less.global, %block.divisor.global %blocks.selected.global = select i1 %select, i64 %blocks.full.global, i64 0
 %head.jobs.global = mul i64 %rows.global, %heads.global %statistics.plane.global = mul i64 %head.jobs.global, %length.global
 %select.slots.global = zext i32 %select.slots to i64
@@ -6710,7 +6716,8 @@ ptr addrspace(1) nocapture readonly %select.flags, ptr addrspace(1) nocapture re
 %online.id = add i32 %online.global, %lid
 %online.cache.channels = add i32 %kv.channels, %value.channels
 %online.cache.per.row = mul i32 %online.cache.channels, %query.span
-%online.cache.total = mul i32 %online.cache.per.row, %rows
+%online.cache.all = mul i32 %online.cache.per.row, %rows
+%online.cache.total = select i1 %shared, i32 0, i32 %online.cache.all
 ; The online order reads the keys and values from the cache alone, and so does
 ; a selection: a step must keep a key that no query of its window admits.
 %select.cached = and i1 %carry, %select
@@ -6924,7 +6931,9 @@ key.stage.step:
 %key.input.index = add i64 %key.plane, %key.input.local
 %key.past = icmp ult i32 %key.position, %query.begin
 %key.settled = or i1 %select, %key.past
-%key.use.cache = and i1 %carry, %key.settled
+; A layer that shares the cache of another finds this window there too.
+%key.present = or i1 %key.settled, %shared
+%key.use.cache = and i1 %carry, %key.present
 br i1 %key.use.cache, label %key.cache.load, label %key.source.load
 key.cache.load:
 %key.cache.row = mul i64 %row.wide, %kv.planes.global
