@@ -315,6 +315,33 @@ score.logprob|score.tokens.len()|score.perplexity
 recipe.infer().score_ids(&ids).run(&model, &data)
 ```
 
+Score the same text twice to compare two runs: another device, precision profile, placement, weight format, or build. The first run records every position's logits, and the second reports its distance from them.
+
+```sh
+RECIPE_REFERENCE_WRITE=/path/reference.bin RNJ_PROMPT_FILE=text.txt RECIPE_SCORE=1 recipe run rnj-1.rs --device cpu
+RECIPE_REFERENCE=/path/reference.bin RNJ_PROMPT_FILE=text.txt RECIPE_SCORE=1 recipe run rnj-1.rs --device cpu --cfg llamacpp
+```
+
+```rust
+let comparison = score.comparison.as_ref().unwrap();
+println!("{comparison}");
+comparison.(kl|pearson|spearman|max_abs|max_relative).(mean|median|p99|min|max)
+comparison.(top1|top5|relative_max|relative_p99|growth)
+comparison.(logprob|reference_logprob|perplexity|reference_perplexity)
+comparison.positions[].(kl|pearson|spearman|max_abs|max_relative|top1|top5|logprob|reference_logprob)
+comparison.buckets(rows)[].(first|last|kl|pearson|relative|max_relative|top1)
+comparison.ok()|comparison.failures[]
+```
+
+`max_relative` divides the largest logit error at a position by the reference's logit range there. `growth` is the rise of a line fitted through it from the first position to the last. `ok()` is false when an error exceeds `logit-error-bound`, or when the growth exceeds `logit-error-growth` over at least `logit-error-growth-positions` positions.
+
+Another program can write the reference. All numbers are little-endian:
+
+```text
+"RCPREF01" | u32 version = 1 | u32 vocabulary | u64 positions
+per position: u64 index | u32 id of the largest logit | f64 logits[vocabulary]
+```
+
 For a short rnj-1 text, compare with llama.cpp's CPU attention using FP16 KV. The `llamacpp-kv` profile rounds the running value sum after each rescale and addition. The regular `llamacpp` profile keeps the accumulator wide.
 
 ```sh
