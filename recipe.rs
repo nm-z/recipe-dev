@@ -20768,6 +20768,8 @@ impl Gpu {
 				},
 				_ => false,
 			}),
+			// Dies the processor plays share its memory.
+			Driver::Cpu => peers.iter().all(|peer| matches!(peer.driver, Driver::Cpu)),
 			_ => false,
 		}
 	}
@@ -26307,7 +26309,7 @@ impl TapeTiming {
 	fn new(graph: &Graph, gpu: &Gpu) -> Result<Self> {
 		let positions = graph_positions(graph);
 		// The peak is per worker times the workers execution uses, so the prediction and the run share one thread count.
-		let peak = if gpu.backend == Backend::Cpu { Some(cpu_peak_rates(cpu_worker_threads()?)?) } else { None };
+		let peak = if gpu.backend == Backend::Cpu { Some(cpu_peak_rates(gpu.worker_threads()?)?) } else { None };
 		let work = graph.nodes.iter().enumerate().map(|(index, node)| {
 			let width = node.precision.bytes() as f64;
 			let weight_bytes = packed_weight(graph, index, true).map_or(node.parameters as f64 * width, |weight| weight.bytes.len() as f64);
@@ -26436,7 +26438,7 @@ fn optimizer_work(graph: &Graph) -> f64 {
 /// without allocating, forwarding, training, or dispatching the placed model.
 fn calibrate(gpu: &'static Gpu, config: Config) -> Result<(f64, f64)> {
 	let workers = match &gpu.driver {
-		Driver::Cpu if gpu.backend == Backend::Cpu => cpu_worker_threads()?,
+		Driver::Cpu if gpu.backend == Backend::Cpu => gpu.worker_threads()?,
 		Driver::Remote(remote) if gpu.backend == Backend::Cpu => remote.worker_threads,
 		_ => 1,
 	};
@@ -28391,6 +28393,9 @@ struct Gpu {
 	driver: Driver,
 	memory: u64,
 	shared_limit: u32,
+	/// How many dies of the selection divide this processor's threads and
+	/// memory: one, unless `--device` names the processor more than once.
+	dies: u32,
 	dispatch: Mutex<()>,
 }
 unsafe impl Send for Gpu {}
@@ -28496,6 +28501,10 @@ fn driver_status(backend: Backend, status: i32, action: &str) -> Result<()> {
 	(status == 0).then_some(()).ok_or_else(|| RecipeError::new(format!("{backend:?} {action} failed: {status}")))
 }
 impl Gpu {
+	/// The processor threads that run this die's programs.
+	fn worker_threads(&self) -> Result<u32> {
+		Ok((cpu_worker_threads()? / self.dies).max(1))
+	}
 	/// The lanes of one wave on this device: a CPU runs one lane at a time.
 	fn lanes(&self) -> u32 {
 		match &self.driver {
@@ -28932,7 +28941,7 @@ impl Gpu {
 		self.activate()?;
 		unsafe {
 			match &self.driver {
-				Driver::Cpu => Ok(host_available_bytes().unwrap_or(self.memory)),
+				Driver::Cpu => Ok(host_available_bytes().unwrap_or(self.memory) / u64::from(self.dies)),
 				#[cfg(nvidia)]
 				Driver::Cuda(driver) => {
 					let (mut free, mut total) = (0, 0);
@@ -28995,8 +29004,9 @@ fn cpu_worker_threads() -> Result<u32> {
 	let available = std::thread::available_parallelism().map_err(|error| RecipeError::new(format!("cannot read available CPU parallelism: {error}")))?.get();
 	u32::try_from(if limit == 0 { available } else { available.min(limit) }).map_err(|_| RecipeError::new("CPU worker threads exceed u32"))
 }
-fn cpu_device() -> Result<Gpu> {
-	Ok(Gpu { name: "cpu".to_owned(), backend: Backend::Cpu, native_target: native_cpu_target()?, driver: Driver::Cpu, memory: u64::MAX, shared_limit: u32::MAX, dispatch: Mutex::new(()) })
+/// The processor, or one of the `dies` it plays, each with its own threads.
+fn cpu_device(dies: u32) -> Result<Gpu> {
+	Ok(Gpu { name: "cpu".to_owned(), backend: Backend::Cpu, native_target: native_cpu_target()?, driver: Driver::Cpu, memory: u64::MAX, shared_limit: u32::MAX, dies, dispatch: Mutex::new(()) })
 }
 /// The host's available memory in bytes, from /proc/meminfo where there is one.
 /// The DRM counters of the AMD device at `domain`:`bdf` (bus << 8 |
@@ -29031,7 +29041,7 @@ fn host_available_bytes() -> Option<u64> {
 }
 fn shared_cpu_device() -> Result<&'static Gpu> {
 	static CPU: OnceLock<Result<Gpu>> = OnceLock::new();
-	CPU.get_or_init(cpu_device).as_ref().map_err(Clone::clone)
+	CPU.get_or_init(|| cpu_device(1)).as_ref().map_err(Clone::clone)
 }
 /// Parses device selectors into canonical names without opening devices.
 pub fn device_names(selection: &str) -> Result<Vec<String>> {
@@ -29153,11 +29163,14 @@ fn selected_gpus() -> Result<&'static [&'static Gpu]> {
 			let mut selected = Vec::new();
 			// `multi-device = false` trains on the local device, so a wider
 			// selection never connects to, allocates on, or executes on another.
-			let names = device_names(&selection)?;
-			for name in names.iter().map(String::as_str).take(if local_only { 1 } else { usize::MAX }) {
-				let local_name = name.strip_prefix(&format!("{host}:")).unwrap_or(name);
-				let gpu = if local_name == "cpu" {
-					device(Some("cpu"))?
+			let mut names = device_names(&selection)?;
+			names.truncate(if local_only { 1 } else { usize::MAX });
+			let processor = |name: &str| name.strip_prefix(&format!("{host}:")).unwrap_or(name) == "cpu";
+			let dies = names.iter().filter(|name| processor(name)).count() as u32;
+			for name in names.iter().map(String::as_str) {
+				let gpu = if processor(name) {
+					// Named more than once, the processor plays that many dies.
+					if dies > 1 { &*Box::leak(Box::new(cpu_device(dies)?)) } else { device(Some("cpu"))? }
 				} else {
 					match devices()?.iter().copied().find(|gpu| gpu.name == name || format!("{host}:{}", gpu.name) == name) {
 						Some(gpu) => gpu,
@@ -29344,6 +29357,7 @@ fn connect_remote(host: &str, device_name: &str, canonical: &str) -> Result<&'st
 		driver: Driver::Remote(Remote { channel: Mutex::new(channel), wave, worker_threads }),
 		memory,
 		shared_limit,
+		dies: 1,
 		dispatch: Mutex::new(()),
 	}));
 	remotes.push(gpu);
@@ -29697,7 +29711,7 @@ impl NativeProgram {
 		let (backend, forward, epoch, model_load) = match &gpu.driver {
 			Driver::Cpu => {
 				let cpu = load_native_cpu(&artifact)?;
-				let geometry = Geometry { groups: cpu_worker_threads()?, block: 1 };
+				let geometry = Geometry { groups: gpu.worker_threads()?, block: 1 };
 				let forward = Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, NATIVE_FORWARD_LAYOUT), geometry };
 				let epoch = artifact.training.then_some(Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, artifact.precision.epoch_layout), geometry });
 				let model_load = (!artifact.storage.is_empty()).then_some(Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, NATIVE_MODEL_LOAD_LAYOUT), geometry });
@@ -30055,7 +30069,7 @@ fn load_amd_gpu(runtime: &std::sync::Arc<Library>, info: HsaInfo, cpu_agent: u64
 			vgprs_per_simd,
 			vgpr_granule,
 		};
-		Ok(Gpu { name: format!("amd{index}"), backend: Backend::Amd, native_target, driver: Driver::Hsa(hsa), memory: memory as u64, shared_limit: lds, dispatch: Mutex::new(()) })
+		Ok(Gpu { name: format!("amd{index}"), backend: Backend::Amd, native_target, driver: Driver::Hsa(hsa), memory: memory as u64, shared_limit: lds, dies: 1, dispatch: Mutex::new(()) })
 	}
 }
 fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
@@ -30167,6 +30181,7 @@ fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
 				driver: Driver::Cuda(cuda),
 				memory: memory as u64,
 				shared_limit,
+				dies: 1,
 				dispatch: Mutex::new(()),
 			})
 		};
