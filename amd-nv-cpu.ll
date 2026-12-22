@@ -5506,7 +5506,7 @@ entry:
 define internal void @attention_forward_step_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture writeonly %output,
 ptr addrspace(1) %context, ptr addrspace(1) %kv.context,
-i32 %from, i32 %heads, i32 %channels, i32 %position, i32 %kv.heads, i32 %threads, i32 %buffer.length, i32 %buffer.origin, i32 %select.block, i32 %index.width) #3 {
+i32 %from, i32 %heads, i32 %channels, i32 %position, i32 %kv.heads, i32 %threads, i32 %buffer.length, i32 %buffer.origin, i32 %select.block, i32 %index.width, i32 %window) #3 {
 entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
@@ -5639,7 +5639,9 @@ score.select:
 br label %score.selected
 score.selected:
 %score.kept = phi i1 [ true, %score.key.compute ], [ %score.kept.flag, %score.select ]
-%score.masked = select i1 %score.kept, RECIPE_STATE %score.scaled, RECIPE_STATE %score.floor
+%score.near = call i1 @attention_visible(i32 %position, i32 %score.key, i32 %window)
+%score.visible = and i1 %score.kept, %score.near
+%score.masked = select i1 %score.visible, RECIPE_STATE %score.scaled, RECIPE_STATE %score.floor
 %score.row = mul i32 %head, %length
 %score.slot = add i32 %score.row, %score.key
 %score.slot.wide = zext i32 %score.slot to i64
@@ -5909,6 +5911,17 @@ output.stats.owner:
 br label %exit
 exit:
 ret void
+}
+; True when the query may read this key: the key is not later than the query and,
+; in a sliding layer, among the last %window positions. Zero sees every earlier key.
+define internal i1 @attention_visible(i32 %query, i32 %key, i32 %window) #1 { entry:
+%causal = icmp ule i32 %key, %query
+%age = sub i32 %query, %key
+%near = icmp ult i32 %age, %window
+%unlimited = icmp eq i32 %window, 0
+%reach = or i1 %near, %unlimited
+%result = and i1 %causal, %reach
+ret i1 %result
 }
 ; True when the query keeps the block that holds this key. Each query owns one
 ; row of block scores followed by one admission flag per block.
@@ -7040,13 +7053,7 @@ score.prepare:
 %score.key.local = urem i32 %score.p, %key.count
 %score.query = add i32 %query.base, %score.query.local
 %score.key = add i32 %key.tile.base, %score.key.local
-%score.causal = icmp ule i32 %score.key, %score.query
-; A sliding layer sees only the last %window positions, the query among them; zero sees all.
-%score.age = sub i32 %score.query, %score.key
-%score.near = icmp ult i32 %score.age, %window
-%score.unlimited = icmp eq i32 %window, 0
-%score.reach = or i1 %score.near, %score.unlimited
-%score.visible = and i1 %score.causal, %score.reach
+%score.visible = call i1 @attention_visible(i32 %score.query, i32 %score.key, i32 %window)
 br i1 %score.visible, label %score.selection, label %score.invalid
 score.selection:
 br i1 %select, label %score.selection.chosen, label %score.complete
@@ -7260,7 +7267,7 @@ ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly 
 ptr addrspace(1) nocapture writeonly %output, ptr addrspace(1) %context, ptr addrspace(1) %kv.context, i1 %carry,
 i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
 i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width, i32 %select.block, double %epsilon,
-i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base ) #3 { entry:
+i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i32 %window ) #3 { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
@@ -7420,8 +7427,8 @@ attention.forward.matrix.score.store:
 %matrix.score.wide = extractelement <8 x RECIPE_STATE> %matrix.accumulator, i32 %matrix.output
 %matrix.score.raw = call double @recipe.encode(RECIPE_STATE %matrix.score.wide)
 %matrix.score.scaled = call double @recipe.div(double %matrix.score.raw, double %scale)
-%matrix.causal = icmp ule i32 %matrix.k, %matrix.query
-%matrix.score = select i1 %matrix.causal, double %matrix.score.scaled, double 0xFFF0000000000000
+%matrix.visible = call i1 @attention_visible(i32 %matrix.query, i32 %matrix.k, i32 %window)
+%matrix.score = select i1 %matrix.visible, double %matrix.score.scaled, double 0xFFF0000000000000
 %matrix.pair.row = mul i32 %matrix.query, %length
 %matrix.pair.local = add i32 %matrix.pair.row, %matrix.k
 %matrix.p.index = add i32 %p.base, %matrix.pair.local

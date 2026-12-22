@@ -5133,8 +5133,8 @@ impl NativeModelIr {
 					let online_order = self.inference && self.graph.profile.online_softmax != AttentionOrder::Full;
 					let round_values = self.graph.profile.online_softmax == AttentionOrder::OnlineKv;
 					require(!online_order || node.output.channels <= 256 * heads.max(1) as usize, "online attention head width exceeds 256")?;
-					let sliding = if node.argument[3] < 0.0 { integer_argument(-node.argument[3], "attention window")? } else { 0 };
-					let attention = if sliding == 0 && !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
+					let sliding = attention_window(node);
+					let attention = if !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
 					let geometry = self.indexer_geometry(index)?;
 					let selectors = attention_selectors(node, &self.node_precision(node), geometry.mode, geometry.dims, geometry.pooled, geometry.base)?;
 					let (from, channels) = (node.output.elements(), node.output.channels);
@@ -5184,7 +5184,6 @@ impl NativeModelIr {
 						&& self.schedule.shared_values >= extent.k.saturating_mul(2)
 						&& attention == "attention_forward_body"
 						&& blocks == 0
-						&& sliding == 0
 						&& node.argument[2] == 0.0
 						&& pointers.attention_kv.is_some() && attention_value_heads(node) == node.argument[1] as usize;
 					let (tile_m, tile_n) = if self.inference && attention == "attention_forward_body" {
@@ -5201,11 +5200,11 @@ impl NativeModelIr {
 					} else {
 						(extent.m.to_string(), extent.n.to_string())
 					};
-					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding}") } else { String::new() }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
+					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding}") } else { format!(", i32 {sliding}") }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
 					if fast_attention {
 						let prefix = format!("n{index}.attention.step");
 						let kv_heads = integer_argument(node.argument[1], "attention key-value heads")?;
-						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0 )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
+						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0, i32 {sliding} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
 						ir.push_str(&format!("br i1 %{prefix}.one, label %{prefix}.fast, label %{prefix}.generic\n{prefix}.fast:\n{fast_call}br label %{prefix}.done\n{prefix}.generic:\n{normal_call}br label %{prefix}.done\n{prefix}.done:\n"));
 					} else {
 						ir.push_str(&normal_call);
@@ -5682,8 +5681,8 @@ impl NativeModelIr {
 				(true, Primitive::Attention) => {
 					let extent = self.schedule.attention[index].ok_or_else(|| RecipeError::new("native attention schedule is absent"))?;
 					let attention = "attention_reverse_body";
-					let reach = if node.argument[3] < 0.0 { integer_argument(-node.argument[3], "attention window")? as usize } else { 0 };
-					require(reach == 0 || node.output.length <= reach, format!("attention sliding window is {reach}, but this graph has {} positions; the reverse pass has no sliding mask", node.output.length))?;
+					let sliding = attention_window(node);
+					require(sliding == 0, format!("attention sliding window is {sliding}, but this graph has {} positions; the reverse pass has no sliding mask", node.output.length))?;
 					let geometry = self.indexer_geometry(index)?;
 					let selectors = attention_selectors(node, &self.node_precision(node), geometry.mode, geometry.dims, geometry.pooled, geometry.base)?;
 					let (heads, from, channels) = (integer_argument(node.argument[0], "attention heads")?, node.output.elements(), node.output.channels);
@@ -13858,8 +13857,7 @@ struct AttentionBlock {
 	index: Option<Indexer>,
 	/// `attn` projects back to the input width; `attn_heads` leaves the head plane for composition.
 	project: bool,
-	/// A sliding layer attends fully only up to this many positions. Longer
-	/// contexts are rejected until the attention kernel carries the mask.
+	/// Positions a query of a sliding layer reads, itself among them. Zero reads the whole prefix.
 	window: usize,
 	/// Whether the Rope node binds one proportional-frequency factor per pair.
 	factors: bool,
@@ -14305,6 +14303,12 @@ impl Block {
 		self.attention_tensors = Some(tensors);
 		self
 	}
+	/// Limits this attention block to the preceding `positions`, including the current position. Zero selects the whole prefix.
+	pub fn window(mut self, positions: usize) -> Self {
+		let Operation::Attention(attention) = &mut self.operation else { panic!("window requires an attention block") };
+		attention.window = positions;
+		self
+	}
 	/// Names the GGUF tensors of this hyper-connection block's gates.
 	pub fn hyper_from(mut self, tensors: HyperTensors) -> Self {
 		assert!(matches!(self.operation, Operation::Hyper(..)), "hyper_from requires a hyper-connection block");
@@ -14360,10 +14364,6 @@ impl Block {
 	/// residual stream and the heads partition the input.
 	pub fn width(self, width: usize) -> Self {
 		self.attention("width", |attention| attention.width = width)
-	}
-	/// A sliding window on this `attn` block: each query sees only the last `positions` keys, itself included.
-	pub fn window(self, positions: usize) -> Self {
-		self.attention("window", |attention| attention.window = positions)
 	}
 	/// Equal key and value heads of this `attn` block. Each head serves
 	/// `heads / kv` query heads.
@@ -14939,10 +14939,6 @@ impl Model {
 	pub fn width(&self, width: usize) -> Self {
 		self.head(width)
 	}
-	/// A sliding window on the preceding `attn` block: each query sees only the last `positions` keys, itself included.
-	pub fn window(&self, positions: usize) -> Self {
-		self.attention("window", |block| block.window(positions))
-	}
 	/// Key and query heads of the preceding `delta` block, at `width` each. Every
 	/// key head serves `heads / count` value heads.
 	pub fn keys(&self, count: usize, width: usize) -> Self {
@@ -14969,6 +14965,10 @@ impl Model {
 	/// frequencies `base^(-2i/dims)`.
 	pub fn rope(&self, layout: impl RopeSelector, dims: usize, base: f64) -> Self {
 		self.attention("rope", |block| block.rope(layout, dims, base))
+	}
+	/// Limits the preceding attention block to `positions`, including the current position. Zero selects the whole prefix.
+	pub fn window(&self, positions: usize) -> Self {
+		self.attention("window", |block| block.window(positions))
 	}
 	/// YaRN frequency scaling for the preceding rotary attention block.
 	pub fn yarn(&self, factor: f64, context: usize, fast: f64, slow: f64) -> Self {
@@ -18691,22 +18691,28 @@ pub struct PleKeys {
 	pub eos_token_id: usize,
 	pub image_token_id: usize,
 }
+/// What an architecture fixes for sliding layers where the file is silent: the period of its full layers and the rotary base of the others.
 #[derive(Clone, Copy, Default)]
 struct SlidingDefaults {
 	period: Option<std::num::NonZeroUsize>,
 	rope_base: Option<f64>,
 }
 impl SlidingDefaults {
+	/// The sliding layers. A number in the file is a period, as in llama.cpp; the architecture's period needs a window in the file.
 	fn pattern(self, file: &Gguf, prefix: &str, layers: usize) -> Result<Vec<bool>> {
 		let key = format!("{prefix}.attention.sliding_window_pattern");
+		let every = |period: usize| (1..=layers).map(|layer| period == 0 || layer % period != 0).collect::<Vec<_>>();
 		match file.value(&key) {
-			None => Ok((1..=layers).map(|layer| self.period.is_some_and(|period| layer % period.get() != 0)).collect()),
+			None => {
+				let windowed = file.value(&format!("{prefix}.attention.sliding_window")).and_then(|value| value.integer()).is_some_and(|window| window > 0);
+				Ok(self.period.filter(|_| windowed).map_or_else(|| vec![false; layers], |period| every(period.get())))
+			}
 			Some(GgufValue::Array(values)) => {
 				require(values.len() == layers, format!("{key} holds {} values for {layers} layers", values.len()))?;
 				values.iter().map(|value| match value { GgufValue::Bool(value) => Ok(*value), _ => Err(RecipeError::new(format!("{key} contains a non-boolean layer value"))) }).collect()
 			}
 			Some(GgufValue::Bool(value)) => Ok(vec![*value; layers]),
-			Some(_) => Err(RecipeError::new(format!("{key} is not a boolean or boolean array"))),
+			Some(value) => value.integer().and_then(|period| usize::try_from(period).ok()).map(every).ok_or_else(|| RecipeError::new(format!("{key} is not a period, a boolean or a boolean array"))),
 		}
 	}
 	fn base(self, file: &Gguf, prefix: &str, global_base: f64) -> Result<f64> {
@@ -23579,6 +23585,12 @@ fn lower_normalize_parameters(graph: &mut Graph, normalization: BlockNormalizati
 fn attention_blocks(node: &Node) -> usize {
 	let block = if node.argument[3] > 0.0 { node.argument[3] as usize } else { 0 };
 	if block == 0 { 0 } else { node.output.length.div_ceil(block) }
+}
+/// Positions a query of this node reads, itself among them. Zero where the block
+/// names no window or no query of this graph reaches past it.
+fn attention_window(node: &Node) -> usize {
+	let window = if node.argument[3] < 0.0 { -node.argument[3] as usize } else { 0 };
+	if window < node.output.length { window } else { 0 }
 }
 /// The indexer carries raw keys, one causal representative for each position,
 /// and one filled count for each block. Scores precede these retained regions.
