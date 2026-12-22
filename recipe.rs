@@ -22117,18 +22117,32 @@ impl<'a> Derivation<'a> {
 		Ok(DiePlace { shares, divided: true, home })
 	}
 	fn chosen(&self, item: usize, chosen: &[usize]) -> &DiePlace { &self.places[self.items[item].kind][chosen[item]] }
-	/// What each die does when item `i` goes to place `chosen[i]` of its kind. The
-	/// items keep one common order on all dies: a value is sent right behind the item
-	/// that makes it and received right before the first item of the die that reads
-	/// it, so no die waits for a value that is sent after it.
-	fn works(&self, chosen: &[usize]) -> Vec<Vec<DieWork>> {
+	/// The dies that hold the whole value of a node once its item has run, one bit
+	/// for each die.
+	fn holders(&self, value: usize, chosen: &[usize]) -> u64 {
+		let (maker, made) = (self.maker[value], self.chosen(self.maker[value], chosen));
+		match self.items[maker].cut {
+			DieCut::Rows { .. } if made.divided => 0,
+			DieCut::Region { .. } if made.divided => 1 << made.home,
+			_ => made.shares.iter().fold(0, |held, share| held | 1 << share.die),
+		}
+	}
+	/// What each die does for the items `range` when item `i` goes to place
+	/// `chosen[i]` of its kind; the values of earlier items are there from the start.
+	/// The items keep one common order on all dies: a value is sent right behind the
+	/// item that makes it and received right before the first item of the die that
+	/// reads it, so no die waits for a value that is sent after it.
+	fn works(&self, chosen: &[usize], range: std::ops::Range<usize>) -> Vec<Vec<DieWork>> {
 		let dies = self.costs.dies.len();
 		// Which dies hold each value, and the bytes each die has sent.
 		let (mut holds, mut sent) = (vec![0_u64; self.graph.nodes.len()], vec![0.0_f64; dies]);
 		let (mut before, mut after) = (Vec::<(usize, usize, DieWork)>::new(), Vec::<(usize, usize, DieWork)>::new());
 		let mut slot = 0;
-		for (at, item) in self.items.iter().enumerate() {
-			let place = self.chosen(at, chosen);
+		for value in self.items[range.clone()].iter().flat_map(|item| &item.reads).filter(|value| self.maker[**value] < range.start) {
+			holds[*value] = self.holders(*value, chosen);
+		}
+		for at in range.clone() {
+			let (item, place) = (&self.items[at], self.chosen(at, chosen));
 			for share in &place.shares {
 				for value in &item.reads {
 					if holds[*value] >> share.die & 1 == 1 {
@@ -22155,11 +22169,10 @@ impl<'a> Derivation<'a> {
 					holds[*value] |= 1 << share.die;
 				}
 			}
-			if !place.divided {
-				for node in &item.nodes {
-					holds[*node] = place.shares.iter().fold(0, |held, share| held | 1 << share.die);
-				}
-			} else if matches!(item.cut, DieCut::Region { .. }) {
+			for node in &item.nodes {
+				holds[*node] = self.holders(*node, chosen);
+			}
+			if place.divided && matches!(item.cut, DieCut::Region { .. }) {
 				let value = item.last();
 				for share in place.shares.iter().filter(|share| share.die != place.home) {
 					after.push((at, share.die, DieWork::Send { value, to: place.home, slot, rows: Run::default() }));
@@ -22167,13 +22180,15 @@ impl<'a> Derivation<'a> {
 					sent[share.die] += value_bytes(&self.graph.nodes[value], Run::default());
 					slot += 1;
 				}
-				holds[value] = 1 << place.home;
 			}
 		}
 		after.sort_by_key(|(item, _, _)| *item);
 		let mut works = vec![Vec::new(); dies];
 		let (mut before, mut after) = (before.into_iter().peekable(), after.into_iter().peekable());
-		for at in 0..self.items.len() {
+		while let Some((_, die, work)) = after.next_if(|(item, _, _)| *item < range.start) {
+			works[die].push(work);
+		}
+		for at in range {
 			while let Some((_, die, work)) = before.next_if(|(item, _, _)| *item == at) {
 				works[die].push(work);
 			}
@@ -22186,16 +22201,9 @@ impl<'a> Derivation<'a> {
 		}
 		works
 	}
-	/// The seconds of a window over `chosen`, or `None` when a die lacks the room.
-	fn window(&self, chosen: &[usize], rooms: &[f64]) -> Result<Option<f64>> {
-		let mut left = rooms.to_vec();
-		for at in 0..self.items.len() {
-			self.chosen(at, chosen).shares.iter().for_each(|share| left[share.die] -= share.bytes);
-		}
-		if left.iter().any(|room| *room < 0.0) {
-			return Ok(None);
-		}
-		let steps = self.works(chosen).iter().enumerate().map(|(die, works)| {
+	/// The seconds the items `range` take over `chosen`.
+	fn seconds(&self, chosen: &[usize], range: std::ops::Range<usize>) -> Result<f64> {
+		let steps = self.works(chosen, range).iter().enumerate().map(|(die, works)| {
 			let mut steps = Vec::with_capacity(works.len());
 			for work in works {
 				match *work {
@@ -22213,28 +22221,60 @@ impl<'a> Derivation<'a> {
 			}
 			Ok(steps)
 		}).collect::<Result<Vec<_>>>()?;
-		replay_dies(&steps, &self.costs.links).map(Some)
+		replay_dies(&steps, &self.costs.links)
+	}
+	/// The seconds of a window over `chosen`, or `None` when a die lacks the room.
+	fn window(&self, chosen: &[usize], rooms: &[f64]) -> Result<Option<f64>> {
+		let mut left = rooms.to_vec();
+		(0..self.items.len()).flat_map(|at| &self.chosen(at, chosen).shares).for_each(|share| left[share.die] -= share.bytes);
+		if left.iter().any(|room| *room < 0.0) { Ok(None) } else { self.seconds(chosen, 0..self.items.len()).map(Some) }
+	}
+	/// Tries `items` together on each of `places` and orders those the dies have
+	/// room for by the seconds the items `range` then take.
+	fn rank(&self, current: &[usize], items: &[usize], places: &[usize], range: std::ops::Range<usize>, rooms: &[f64]) -> Result<Vec<(f64, usize)>> {
+		// What the other items leave of each die.
+		let mut left = rooms.to_vec();
+		(0..self.items.len()).flat_map(|at| &self.chosen(at, current).shares).for_each(|share| left[share.die] -= share.bytes);
+		items.iter().flat_map(|at| &self.chosen(*at, current).shares).for_each(|share| left[share.die] += share.bytes);
+		let workers = (cpu_worker_threads()? as usize).clamp(1, places.len().max(1));
+		let left = &left[..];
+		let ranked = std::thread::scope(|scope| {
+			let ranks = (0..workers).map(|worker| {
+				let range = range.clone();
+				scope.spawn(move || -> Result<Vec<(f64, usize)>> {
+					let (mut trial, mut ranked) = (current.to_vec(), Vec::new());
+					for place in places.iter().skip(worker).step_by(workers) {
+						items.iter().for_each(|item| trial[*item] = *place);
+						let mut room = left.to_vec();
+						items.iter().flat_map(|at| &self.chosen(*at, &trial).shares).for_each(|share| room[share.die] -= share.bytes);
+						if room.iter().all(|room| *room >= 0.0) {
+							ranked.push((self.seconds(&trial, range.clone())?, *place));
+						}
+					}
+					Ok(ranked)
+				})
+			}).collect::<Vec<_>>();
+			ranks.into_iter().map(|rank| rank.join().map_err(|_| RecipeError::new("a derivation thread panicked"))?).collect::<Result<Vec<_>>>()
+		})?;
+		let mut ranked = ranked.into_iter().flatten().collect::<Vec<_>>();
+		ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+		Ok(ranked)
 	}
 	/// Moves `items` together to the one of `count` places with the least window,
-	/// and says whether it became shorter.
+	/// and says whether it became shorter. Of a long model the block of one of the
+	/// items and its neighbours rank the places, and the whole window decides
+	/// between the first of them.
 	fn improve(&self, chosen: &mut [usize], window: &mut f64, items: &[usize], count: usize, rooms: &[f64]) -> Result<bool> {
-		let workers = (cpu_worker_threads()? as usize).clamp(1, count);
-		let current = &*chosen;
-		let tried = std::thread::scope(|scope| {
-			let searches = (0..workers).map(|worker| scope.spawn(move || -> Result<Option<(f64, usize)>> {
-				let (mut trial, mut best) = (current.to_vec(), None::<(f64, usize)>);
-				for place in (worker..count).step_by(workers) {
-					items.iter().for_each(|item| trial[*item] = place);
-					if let Some(seconds) = self.window(&trial, rooms)? && best.is_none_or(|(least, _)| seconds < least) {
-						best = Some((seconds, place));
-					}
-				}
-				Ok(best)
-			})).collect::<Vec<_>>();
-			searches.into_iter().map(|search| search.join().map_err(|_| RecipeError::new("a derivation thread panicked"))?).collect::<Result<Vec<_>>>()
-		})?;
-		let best = tried.into_iter().flatten().min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-		let Some((seconds, place)) = best.filter(|(seconds, _)| *seconds < *window * (1.0 - 1e-9)) else { return Ok(false) };
+		const DECIDED: usize = 8;
+		let block = |at: usize| self.graph.nodes[self.items[at].last()].block_index;
+		let (middle, every) = (block(items[items.len() / 2]), 0..self.items.len());
+		let near = every.clone().filter(|at| block(*at).abs_diff(middle) <= 1).fold(every.end..0, |near, at| near.start.min(at)..near.end.max(at + 1));
+		let mut ranked = self.rank(chosen, items, &(0..count).collect::<Vec<_>>(), near.clone(), rooms)?;
+		if near != every {
+			let first = ranked.iter().take(DECIDED).map(|(_, place)| *place).collect::<Vec<_>>();
+			ranked = self.rank(chosen, items, &first, every, rooms)?;
+		}
+		let Some((seconds, place)) = ranked.first().copied().filter(|(seconds, _)| *seconds < *window * (1.0 - 1e-9)) else { return Ok(false) };
 		items.iter().for_each(|item| chosen[*item] = place);
 		*window = seconds;
 		Ok(true)
@@ -22434,7 +22474,7 @@ fn derive_plan(graph: &Graph, costs: &DieCosts, precision: Compute) -> Result<Di
 	let mut rooms = costs.dies.iter().map(|die| die.room).collect::<Vec<_>>();
 	for _ in 0..8 {
 		let Some((chosen, derived)) = derivation.search(&rooms)? else { break };
-		let mut works = derivation.works(&chosen);
+		let mut works = derivation.works(&chosen, 0..derivation.items.len());
 		let members = (0..works.len()).filter(|die| !works[*die].is_empty()).collect::<Vec<_>>();
 		let place = |die: usize| members.iter().position(|member| *member == die).unwrap_or(usize::MAX);
 		for work in works.iter_mut().flatten() {

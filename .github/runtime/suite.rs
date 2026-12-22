@@ -622,6 +622,62 @@ fn check_derivation(report: &mut Report, root: &Path, work: &Path) {
 	let small = format!("{}", (stored * 0.75) as u64);
 	let narrow = rows(&|row| only(&["nv0", "nv1"], row).then(|| if row[0] == "die" { ["die", row[1], &small].join("\t") } else { slow(row) }));
 	check("derived_small_dies", &narrow, &|plan, held, sent| plan.dies.len() == 2 && plan.derived > 1.0 && held >= stored && sent != 0);
+
+	// A long model, of layers that repeat with every fourth unlike the others.
+	write_long_checkpoint(&work.join("long.gguf"));
+	let long = Gguf::open(&work.join("long.gguf")).expect("cannot open the long checkpoint");
+	let model = (0..LONG_LAYERS).fold(recipe.model().no(bias).embed(DIE_VOCABULARY, LONG_WIDTH).fp(32), |model, index| {
+		let gate = layer(LONG_HIDDEN).fp(32).silu().fp(32);
+		model.res([norm(rms).fp(32), attn(if index % 4 == 3 { 8 } else { 4 }).fp(32)]).fp(32)
+			.res([norm(rms).fp(32), (gate * layer(LONG_HIDDEN).fp(32)).fp(32), layer(LONG_WIDTH).fp(32)]).fp(32)
+	}).norm(rms).fp(32).layer(DIE_VOCABULARY).fp(32);
+	// Weights a hundred times as slow give its small sums the weight of large ones.
+	let heavy = measured.replace("7.874e-12", "7.874e-10");
+	let started = std::time::Instant::now();
+	let plan = long.derive(&model, 64, &heavy.parse().expect("the die costs are invalid"));
+	let seconds = started.elapsed().as_secs_f64();
+	let nodes = (0..plan.dies.len()).map(|die| plan.nodes(die).lines().count() - 1).collect::<Vec<_>>();
+	report.record("derived_long_model", (plan.replayed - plan.derived).abs() <= 1e-9 * plan.derived && plan.dies.len() > 1 && seconds < 120.0,
+		format!("layers={LONG_LAYERS} dies={} derived_us={:.3} replayed_us={:.3} nodes={nodes:?} derivation_seconds={seconds:.3}", plan.dies.join("."), plan.derived * 1e6, plan.replayed * 1e6));
+	std::fs::remove_file(work.join("long.gguf")).expect("cannot remove the long checkpoint");
+}
+
+const LONG_LAYERS: usize = 48;
+const LONG_WIDTH: usize = 256;
+const LONG_HIDDEN: usize = 512;
+
+/// The tensors of the long model, all zero: a derivation reads their sizes alone.
+fn write_long_checkpoint(path: &Path) {
+	let (width, hidden, vocabulary) = (LONG_WIDTH as u64, LONG_HIDDEN as u64, DIE_VOCABULARY as u64);
+	let mut tensors = vec![("token_embd.weight".to_owned(), vec![width, vocabulary]), ("output_norm.weight".to_owned(), vec![width]), ("output.weight".to_owned(), vec![width, vocabulary])];
+	for block in 0..LONG_LAYERS {
+		tensors.extend([
+			("attn_norm", vec![width]), ("attn_q", vec![width, width]), ("attn_k", vec![width, width]), ("attn_v", vec![width, width]), ("attn_output", vec![width, width]),
+			("ffn_norm", vec![width]), ("ffn_gate", vec![width, hidden]), ("ffn_up", vec![width, hidden]), ("ffn_down", vec![hidden, width]),
+		].map(|(name, shape)| (format!("blk.{block}.{name}.weight"), shape)));
+	}
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+	out.extend_from_slice(&1u64.to_le_bytes());
+	gguf_text(&mut out, "general.architecture");
+	out.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut out, "llama");
+	let mut data = 0;
+	for (name, shape) in &tensors {
+		let count = shape.iter().product::<u64>();
+		// Q8_0 takes 34 bytes for 32 values; a normalization's scale is fp32.
+		let (kind, bytes) = if shape.len() == 1 { (0u32, count * 4) } else { (8, count / 32 * 34) };
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+		for dimension in shape { out.extend_from_slice(&dimension.to_le_bytes()); }
+		out.extend_from_slice(&kind.to_le_bytes());
+		out.extend_from_slice(&u64::to_le_bytes(data));
+		data += bytes.next_multiple_of(32);
+	}
+	while out.len() % 32 != 0 { out.push(0); }
+	out.resize(out.len() + data as usize, 0);
+	std::fs::write(path, out).expect("cannot write the long checkpoint");
 }
 
 /// A three-channel identity projection makes the affine normalization's output directly observable.
