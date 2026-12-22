@@ -264,38 +264,36 @@ define internal i32 @global_id() #1 { entry:
 const AMD_GRID_BARRIER: &str = r#"declare void @__ockl_grid_sync()
 define internal void @grid_barrier(i32 %threads) #1 { entry: call void @__ockl_grid_sync() ret void }"#;
 // PTX only accepts ordered atomics on sm_70 and newer, so the counting barrier uses
-// relaxed atomics with explicit fences. A release fence before each arrival publishes the
-// block's writes; the last arriver acquires them, republishes with a release fence, and
-// flips the phase; each waiter acquires after it observes the flip. The fences lower to
-// membar, which every NVIDIA architecture supports, so one barrier serves them all.
-// Every thread reads the phase before the block barrier; then one lane per warp spins
-// on it and the warp reconverges behind that lane (bar.warp.sync), so no bar.sync
-// follows a divergent spin (bar.sync is per warp before sm_70 and would count the
-// leader's warp as arrived on the lanes that skipped the spin) and only one lane in
-// thirty-two loads the phase while the grid drains. The acquire fence is the spinner's
-// alone: before sm_70 a system fence is membar.sys, and one per thread cost a millisecond a
-// node; the fences are device scope (membar.gl), as every block of the grid shares the device;
-// the warp's other lanes issue their loads after the spinner's fence by program order.
+// monotonic atomics with fences. They lower to membar.gl, which every NVIDIA
+// architecture has; every block of the grid shares the device, so no fence is wider.
+// A fence covers the accesses of its own thread and bar.sync shows them to its own block
+// only (PTX ISA, membar and barrier). So every thread releases its writes to the device
+// before its block arrives and acquires after the closing bar.sync. The leader releases
+// once more before it counts its block: from sm_70 on, that fence carries the block's
+// writes to whoever reads the count. The last arriver acquires every block's arrival,
+// republishes them and flips the phase, and each leader acquires after it sees the flip.
+// Every thread reads the phase before its block arrives, and the leader alone spins on
+// it. Its branch reconverges before the closing bar.sync, which counts warps before sm_70.
 const NVIDIA_GRID_BARRIER: &str = r#"@grid.count = internal addrspace(1) global i32 0, align 4
 @grid.phase = internal addrspace(1) global i32 0, align 4
-declare void @llvm.nvvm.bar.warp.sync(i32)
 define internal void @grid_barrier(i32 %threads) #1 { entry:
-%phase = load atomic i32, ptr addrspace(1) @grid.phase monotonic, align 4
+fence syncscope("device") release
+%phase = load atomic i32, ptr addrspace(1) @grid.phase syncscope("device") monotonic, align 4
 call void @llvm.amdgcn.s.barrier() %tid = call i32 @llvm.amdgcn.workitem.id.x()
-%leader = icmp eq i32 %tid, 0 br i1 %leader, label %arrive, label %check arrive:
+%leader = icmp eq i32 %tid, 0 br i1 %leader, label %arrive, label %waited arrive:
 %width = call i32 @recipe.workgroup.size.x() %groups = udiv i32 %threads, %width
 fence syncscope("device") release
-%prior = atomicrmw add ptr addrspace(1) @grid.count, i32 1 monotonic %limit = sub i32 %groups, 1
+%prior = atomicrmw add ptr addrspace(1) @grid.count, i32 1 syncscope("device") monotonic %limit = sub i32 %groups, 1
 %last = icmp eq i32 %prior, %limit br i1 %last, label %release, label %wait release:
 fence syncscope("device") acquire
-store atomic i32 0, ptr addrspace(1) @grid.count monotonic, align 4 %next = xor i32 %phase, 1
+store atomic i32 0, ptr addrspace(1) @grid.count syncscope("device") monotonic, align 4 %next = xor i32 %phase, 1
 fence syncscope("device") release
-store atomic i32 %next, ptr addrspace(1) @grid.phase monotonic, align 4 br label %wait check:
-br label %waited wait:
-%seen = load atomic i32, ptr addrspace(1) @grid.phase monotonic, align 4 %ready = icmp ne i32 %seen, %phase
+store atomic i32 %next, ptr addrspace(1) @grid.phase syncscope("device") monotonic, align 4 br label %wait wait:
+%seen = load atomic i32, ptr addrspace(1) @grid.phase syncscope("device") monotonic, align 4 %ready = icmp ne i32 %seen, %phase
 br i1 %ready, label %acquired, label %wait acquired:
 fence syncscope("device") acquire br label %waited waited:
 call void @llvm.amdgcn.s.barrier()
+fence syncscope("device") acquire
 ret void }"#;
 // A workgroup barrier on AMD is s_barrier between two workgroup-scope
 // fences: s_barrier alone neither waits for in-flight LDS stores nor keeps
