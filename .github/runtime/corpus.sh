@@ -1,13 +1,15 @@
 #!/bin/bash
-# Runs corpus models on the processor and holds every logit of a greedy decode against llama.cpp (issue #1044).
+# Runs a check of issue #1044 on corpus models on the processor.
 # Usage: corpus.sh MODEL...	each a name of the table below; without a name the table is printed.
 # Environment:
+#	CORPUS_CHECK	decode (default) holds every logit of a greedy decode against llama.cpp, edit runs
+#			edit-property.sh and train runs train-check.sh on each model
 #	RECIPE_BIN	recipe binary (default: target/release/recipe)
 #	CORPUS_STEPS	tokens to decode (default: 1024)
 #	CORPUS_WORK	folder for downloads and records (default: a new one, removed at the end)
 #	CORPUS_OUT	folder that receives one log and one node table for each model (default: evidence)
 #	CORPUS_CONFIG	precision table of the run (default: the one Cargo.toml names)
-# Ends with 1 when a model does not run or a position is over the bound.
+# Ends with 1 when a check of one model fails.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -16,6 +18,8 @@ prompt="The capital of France is"
 tag=b10705
 tag_sha256=12fa9a50893f7082c8f6f6d5f76506bbe602b67578a917fd80542a168ac3b0a8
 table() { cat <<'TABLE'
+smollm2-135m-q8	bartowski/SmolLM2-135M-Instruct-GGUF	SmolLM2-135M-Instruct-Q8_0.gguf	5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83
+gemma-3-270m-q8	ggml-org/gemma-3-270m-it-GGUF	gemma-3-270m-it-Q8_0.gguf	0ef57d2c838458a1952664260dcba38e5bdda37494f3af732f06e4add24068e3
 llama-3.2-1b-q4	bartowski/Llama-3.2-1B-Instruct-GGUF	Llama-3.2-1B-Instruct-Q4_K_M.gguf	6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83
 llama-3.2-1b-q8	bartowski/Llama-3.2-1B-Instruct-GGUF	Llama-3.2-1B-Instruct-Q8_0.gguf	432f310a77f4650a88d0fd59ecdd7cebed8d684bafea53cbff0473542964f0c3
 qwen2.5-0.5b-q4	Qwen/Qwen2.5-0.5B-Instruct-GGUF	qwen2.5-0.5b-instruct-q4_k_m.gguf	74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
@@ -34,6 +38,8 @@ TABLE
 }
 [ $# -gt 0 ] || { table; exit 0; }
 
+check=${CORPUS_CHECK:-decode}
+case $check in decode|edit|train) ;; *) echo "CORPUS_CHECK is decode, edit or train" >&2; exit 2 ;; esac
 bin=$(realpath "${RECIPE_BIN:-target/release/recipe}") || exit 2
 out=${CORPUS_OUT:-evidence}
 mkdir -p "$out"
@@ -49,7 +55,7 @@ cd "$work" || exit 2
 fetch() { curl -fsSL --retry 5 --retry-all-errors -o "$1" "$2" && { [ -z "${3:-}" ] || echo "$3  $1" | sha256sum -c --quiet -; }; }
 
 reference=$work/llama-$tag
-if [ ! -x "$work/llama-bound" ]; then
+if [ "$check" = decode ] && [ ! -x "$work/llama-bound" ]; then
 	source=https://raw.githubusercontent.com/ggml-org/llama.cpp/$tag
 	mkdir -p "$work/include"
 	fetch llama.tar.gz "https://github.com/ggml-org/llama.cpp/releases/download/$tag/llama-$tag-bin-ubuntu-x64.tar.gz" "$tag_sha256" && tar -xzf llama.tar.gz || exit 2
@@ -62,6 +68,10 @@ printf '%s' "$prompt" > prompt.txt
 one() {
 	local name=$1 repository=$2 file=$3 sum=$4 ours theirs code
 	[ -f "$file" ] || fetch "$file" "https://huggingface.co/$repository/resolve/main/$file" "$sum" || { echo "$file cannot be fetched"; return 1; }
+	case $check in
+		edit) RECIPE_BIN=$bin RECIPE_EDIT_GGUF=$work/$file EDIT_PROPERTY_DIR=$work/edit-$name bash "$here/edit-property.sh"; return ;;
+		train) RECIPE_BIN=$bin RECIPE_TRAIN_GGUF=$work/$file RECIPE_TRAIN_WORK=$work/train-$name bash "$here/train-check.sh"; return ;;
+	esac
 	SECONDS=0
 	RECIPE_CORPUS_GGUF=$work/$file RECIPE_CORPUS_STEPS=$steps RECIPE_CORPUS_NODES=$out/$name.nodes.tsv RECIPE_REFERENCE_WRITE=$work/record \
 		RNJ_PROMPT_FILE=$work/prompt.txt RNJ_RAW_PROMPT=1 RECIPE_FORCE_CPU=1 \
@@ -92,5 +102,8 @@ for name; do
 	[ -n "${CORPUS_WORK:-}" ] || rm -f "$file"
 done
 echo "== summary"
-for name; do printf '%s\t%s\n' "$name" "$(sed -n 's/^bound\t//p' "$out/$name.log" 2>/dev/null | grep . || echo 'no result')"; done
+for name; do
+	line=$(sed -n 's/^bound\t//p' "$out/$name.log" 2>/dev/null)
+	printf '%s\t%s\n' "$name" "${line:-$(tail -n 1 "$out/$name.log" 2>/dev/null)}"
+done
 exit $failed

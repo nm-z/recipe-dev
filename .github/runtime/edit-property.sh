@@ -1,11 +1,12 @@
 #!/bin/bash
 # Property check for edited model definitions. Each seed applies one to three
-# random drop, swap, reorder, or re-parameterize edits to a Qwen3 chat definition
-# with sed and awk, then runs the result on CPU. Any non-zero exit fails the check.
+# random drop, swap, reorder, or re-parameterize edits to a chat definition of the file's
+# architecture (llama or qwen3) with sed and awk, then runs the result on CPU. Any
+# non-zero exit fails the check.
 #
 # Environment:
 #   RECIPE_BIN            recipe binary (default: target/release/recipe)
-#   RECIPE_EDIT_GGUF      GGUF the definitions read (default: the Qwen3-0.6B Q8_0 file)
+#   RECIPE_EDIT_GGUF      GGUF the definitions read
 #   EDIT_PROPERTY_SEEDS   seeds to run (default: 1 through 12)
 #   EDIT_PROPERTY_DIR     scratch directory for definitions and logs
 #   EDIT_PROPERTY_TIMEOUT seconds allowed for each run (default: 900)
@@ -13,9 +14,15 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 bin=${RECIPE_BIN:-$root/target/release/recipe}
-gguf=${RECIPE_EDIT_GGUF:-/home/nate/models/unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf}
+gguf=${RECIPE_EDIT_GGUF:?RECIPE_EDIT_GGUF must name a GGUF file}
+arch=$("$bin" keys "$gguf" | sed -n 's/^general\.architecture\."\(.*\)"$/\1/p')
+case $arch in
+	qwen3) head=qwen3.attention.key_length qk=.qk\(rms\) ;;
+	llama) head=llama.rope.dimension_count qk= ;;
+	*) echo "no definition for the architecture \"$arch\" of $gguf" >&2; exit 2 ;;
+esac
 seeds=${EDIT_PROPERTY_SEEDS:-$(seq 1 12)}
-dir=${EDIT_PROPERTY_DIR:-$(mktemp -d "${HOME}/.cache/edit-property.XXXXXX")}
+dir=${EDIT_PROPERTY_DIR:-$(mktemp -d)}
 limit=${EDIT_PROPERTY_TIMEOUT:-900}
 T=$'\t'
 mkdir -p "$dir"
@@ -34,22 +41,21 @@ fn main() {
 
 	let mut model = recipe.model()
 		.no(bias)
-		.embed(tokenizer.ggml.tokens, qwen3.embedding_length);
+		.embed(tokenizer.ggml.tokens, @ARCH@.embedding_length);
 
-	for _ in 0..qwen3.block_count {
+	for _ in 0..@ARCH@.block_count {
 		model = model
 			.res([
 				norm(rms),
-				attn(qwen3.attention.head_count).kv(qwen3.attention.head_count_kv)
-					.width(qwen3.attention.key_length)
-					.qk(rms)
-					.rope(neox, qwen3.attention.key_length, qwen3.rope.freq_base),
+				attn(@ARCH@.attention.head_count).kv(@ARCH@.attention.head_count_kv)
+					.width(@HEAD@)@QK@
+					.rope(neox, @HEAD@, @ARCH@.rope.freq_base),
 			])
 			.res([
 				norm(rms),
-				layer(qwen3.feed_forward_length).silu()
-					* layer(qwen3.feed_forward_length),
-				layer(qwen3.embedding_length),
+				layer(@ARCH@.feed_forward_length).silu()
+					* layer(@ARCH@.feed_forward_length),
+				layer(@ARCH@.embedding_length),
 			]);
 	}
 
@@ -109,15 +115,15 @@ edit_activation() {
 }
 
 edit_heads() {
-	sed 's/attn(qwen3.attention.head_count)/attn(8)/' "$1"
+	sed "s/attn($arch.attention.head_count)/attn(8)/" "$1"
 }
 
 edit_layers() {
-	sed "s/0\.\.qwen3\.block_count/0..$2/" "$1"
+	sed "s/0\.\.$arch\.block_count/0..$2/" "$1"
 }
 
 edit_width() {
-	sed 's/layer(qwen3.feed_forward_length)/layer(1024)/g' "$1"
+	sed "s/layer($arch.feed_forward_length)/layer(1024)/g" "$1"
 }
 
 kinds=(drop_residual swap_residuals layer_norm drop_norm activation heads layers width)
@@ -128,7 +134,7 @@ checked=0
 for seed in $seeds; do
 	RANDOM=$seed
 	cur="$dir/seed-$seed.rs"
-	base | sed "s|@GGUF@|$gguf|" > "$cur"
+	base | sed "s|@GGUF@|$gguf|;s|@HEAD@|$head|g;s|@QK@|$qk|;s|@ARCH@|$arch|g" > "$cur"
 	edits=""
 	count=$((1 + RANDOM % 3))
 	for _ in $(seq 1 "$count"); do
@@ -153,6 +159,7 @@ for seed in $seeds; do
 	if [ "$rc" -ne 0 ]; then
 		failed=$((failed + 1))
 		echo "seed $seed: exit $rc, edits:$edits"
+		tail -n 3 "$log.err"
 	else
 		echo "seed $seed: exit 0, edits:$edits"
 	fi
