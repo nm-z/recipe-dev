@@ -722,6 +722,17 @@ fn main() {
 	let measured = !stamps.is_empty() && stamps.iter().all(|field| field.split_once(':').is_some_and(|(_, ticks)| ticks.parse::<u64>().is_ok()))
 		&& seconds.is_some_and(|seconds| seconds.is_finite() && seconds > 0.0) && window.is_some_and(|line| line.contains("device=")) && clocks.is_some_and(|line| line.contains("device="));
 	report.record("traced_window_and_step", unchanged && measured, format!("output_bits_equal={unchanged} node_clocks={} window_seconds={seconds:?}", stamps.len()));
+	// The same step names, for every node, the grid barriers it passed and the time from each one's first arrival to its last.
+	let barriers = trace.lines().rev().find(|line| line.starts_with("barriers window 159..160 ")).unwrap_or_default();
+	let pairs = barriers.split_whitespace().filter_map(|field| {
+		let (name, pair) = field.split_once(':')?;
+		let (count, spread) = pair.split_once('/')?;
+		Some((name, count.parse::<i64>().ok()?, spread.parse::<i64>().ok()?))
+	}).collect::<Vec<_>>();
+	let (nodes, total) = pairs.split_at(pairs.len().saturating_sub(1));
+	let summed = nodes.iter().fold((0, 0), |sum, (_, count, spread)| (sum.0 + count, sum.1 + spread));
+	let counted = summed.0 > 0 && summed.1 >= 0 && nodes.iter().all(|(_, count, spread)| *count >= 0 && *spread >= 0) && total.first().is_some_and(|(name, count, spread)| *name == "total" && (*count, *spread) == summed);
+	report.record("traced_barrier_spread", counted, format!("nodes={} barriers={} spread={}", nodes.len(), summed.0, summed.1));
 	report.record("single_device_has_no_exchange", !trace.lines().any(|line| line.starts_with("exchange phase ")), "ordinary placement has no exchange phase records".to_owned());
 
 	let failed: Vec<&str> = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect();

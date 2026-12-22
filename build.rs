@@ -260,6 +260,8 @@ declare i32 @recipe.workgroup.size.x()
 define internal i32 @global_id() #1 { entry:
 %lane = call i32 @llvm.amdgcn.workitem.id.x() %group = call i32 @llvm.amdgcn.workgroup.id.x()
 %width = call i32 @recipe.workgroup.size.x() %base = mul i32 %group, %width %id = add i32 %base, %lane ret i32 %id }
+@grid_arrivals = internal addrspace(1) global [5 x i64] [i64 0, i64 -1, i64 0, i64 0, i64 0], align 8
+define internal ptr addrspace(1) @grid_words() #1 { entry: ret ptr addrspace(1) @grid_arrivals }
 @RECIPE_GRID_BARRIER@"#;
 const AMD_GRID_BARRIER: &str = r#"declare void @__ockl_grid_sync()
 define internal void @grid_barrier(i32 %threads) #1 { entry: call void @__ockl_grid_sync() ret void }"#;
@@ -1728,7 +1730,6 @@ const CPU_REPLACEMENTS: &[(&str, &str)] = &[
 	("call i32 @recipe.workgroup.size.x()", "add i32 1, 0"),
 	("call void @llvm.amdgcn.s.barrier()", ""),
 	("call void @recipe.local.barrier()", ""),
-	("call void @grid_barrier(i32 %threads)", "call void @recipe.cpu.barrier()"),
 	("declare i32 @llvm.amdgcn.workitem.id.x()", ""),
 	("declare void @llvm.amdgcn.s.barrier()", ""),
 	("declare i64 @__ockl_steadyctr_u64()", ""),
@@ -1740,7 +1741,8 @@ const CPU_PARALLEL: &str = r#"@recipe.cpu.thread = internal thread_local global 
 @recipe.cpu.clock.read = internal thread_local global ptr null, align 8
 define RECIPE_CPU_ENTRY_LINKAGE void @recipe_model_thread(i32 %thread, ptr %context, ptr %wait, ptr %clock) #0 { entry: store i32 %thread, ptr @recipe.cpu.thread, align 4 store ptr %context, ptr @recipe.cpu.barrier.context, align 8 store ptr %wait, ptr @recipe.cpu.barrier.wait, align 8 store ptr %clock, ptr @recipe.cpu.clock.read, align 8 ret void }
 define internal i32 @recipe.cpu.thread.id() #1 { entry: %thread = load i32, ptr @recipe.cpu.thread, align 4 ret i32 %thread }
-define internal void @recipe.cpu.barrier() #1 { entry: %context = load ptr, ptr @recipe.cpu.barrier.context, align 8 %wait = load ptr, ptr @recipe.cpu.barrier.wait, align 8 call void %wait(ptr %context) ret void }
+define internal ptr @grid_words() #1 { entry: %words = load ptr, ptr @recipe.cpu.barrier.context, align 8 ret ptr %words }
+define internal void @grid_barrier(i32 %threads) #1 { entry: %context = load ptr, ptr @recipe.cpu.barrier.context, align 8 %wait = load ptr, ptr @recipe.cpu.barrier.wait, align 8 call void %wait(ptr %context) ret void }
 define internal i64 @recipe.cpu.clock() #1 { entry: %read = load ptr, ptr @recipe.cpu.clock.read, align 8 %now = call i64 %read() ret i64 %now }"#;
 /// Contraction shape. Reverse K partitions use `split_span`, capped at
 /// `partitions`, for a fixed summation order across devices.
@@ -1985,6 +1987,7 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, t
 	let ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
 	let ir = parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", NVIDIA_GRID_BARRIER)
 		.replace("amdgcn-amd-amdhsa", "nvptx64-nvidia-cuda")
+		.replace("syncscope(\"agent\")", "syncscope(\"device\")")
 		.replace("llvm.amdgcn.workitem.id.x", "llvm.nvvm.read.ptx.sreg.tid.x")
 		.replace("llvm.amdgcn.workgroup.id.x", "llvm.nvvm.read.ptx.sreg.ctaid.x")
 		.replace("recipe.workgroup.size.x", "llvm.nvvm.read.ptx.sreg.ntid.x")
