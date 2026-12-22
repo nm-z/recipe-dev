@@ -1035,6 +1035,104 @@ fn train_integer(bits: u8, data: &Data, bundle: &Path) -> TrainingReport {
 	recipe.train().seed(SEED).lr(0.01).stop(0.0).epochs(100).save(bundle).run(&recipe.model().no(bias).layer(1).int(bits).loss(mse), data)
 }
 
+/// The packed sums of the path check: whole 256-value blocks, one matrix for each
+/// of a gated feed-forward's three sums.
+const PACKED_WIDTH: usize = 512;
+const PACKED_HIDDEN: usize = 1024;
+const PACKED_TOKENS: usize = 16;
+
+/// Random blocks of a GGML type (Q8_0 8, Q4_K 12, Q5_K 13, Q6_K 14), their fp16
+/// scales set so the decoded weights stay near one.
+fn packed_blocks(kind: u32, values: usize, random: &mut impl FnMut() -> u32) -> Vec<u8> {
+	let (block, stride, scales): (usize, usize, &[(usize, u16)]) = match kind {
+		8 => (32, 34, &[(0, 0x1c00)]),
+		12 => (256, 144, &[(0, 0x1400), (2, 0x2000)]),
+		13 => (256, 176, &[(0, 0x1400), (2, 0x2400)]),
+		14 => (256, 210, &[(208, 0x0c00)]),
+		_ => panic!("the path check writes no blocks of type {kind}"),
+	};
+	let mut bytes = (0..values / block * stride).map(|_| random() as u8).collect::<Vec<_>>();
+	for block in bytes.chunks_exact_mut(stride) {
+		for (at, scale) in scales { block[*at..at + 2].copy_from_slice(&scale.to_le_bytes()); }
+	}
+	bytes
+}
+
+/// Writes a checkpoint of one gated feed-forward block whose three sums hold blocks of `kinds`.
+fn write_packed_checkpoint(path: &Path, kinds: [u32; 3]) {
+	let mut state = SEED as u64;
+	let mut random = || {
+		state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+		(state >> 33) as u32
+	};
+	let tensors = [
+		("token_embd.weight", 0, PACKED_WIDTH, PACKED_TOKENS),
+		("blk.0.ffn_gate.weight", kinds[0], PACKED_WIDTH, PACKED_HIDDEN),
+		("blk.0.ffn_up.weight", kinds[1], PACKED_WIDTH, PACKED_HIDDEN),
+		("blk.0.ffn_down.weight", kinds[2], PACKED_HIDDEN, PACKED_WIDTH),
+		("output.weight", 0, PACKED_WIDTH, PACKED_TOKENS),
+	].map(|(name, kind, columns, rows)| {
+		let bytes = if kind == 0 {
+			fp32_bytes(&(0..columns * rows).map(|_| random() as f32 / (1u32 << 30) as f32 - 1.0).collect::<Vec<_>>())
+		} else {
+			packed_blocks(kind, columns * rows, &mut random)
+		};
+		(name, vec![columns as u64, rows as u64], kind, bytes)
+	});
+	write_gguf(path, 1, &llama_metadata(), &tensors);
+}
+
+/// Every line of the path times this machine keeps.
+fn kept_path_times() -> Vec<String> {
+	let home = PathBuf::from(environment(if cfg!(windows) { "USERPROFILE" } else { "HOME" }));
+	let mut lines = Vec::new();
+	for entry in std::fs::read_dir(home.join(".cache").join("recipe").join("paths")).into_iter().flatten().flatten() {
+		lines.extend(std::fs::read_to_string(entry.path()).expect("cannot read the path times").lines().skip(2).map(str::to_owned));
+	}
+	lines
+}
+
+/// Each packed sum times every path of the device before the model compiles. The
+/// paths must give equal sums, the fastest must be the one kept, a second
+/// placement must time nothing, and the int8 logits must stay within a tenth of
+/// the range of the logits the same weights give at fp32.
+fn packed_paths(work: &Path, kinds: &str) {
+	let path = work.join(format!("packed-{kinds}.gguf"));
+	let kinds: [u32; 3] = kinds.split('.').map(|kind| kind.parse().expect("a GGML type is a number")).collect::<Vec<u32>>().try_into().expect("the block has three sums");
+	write_packed_checkpoint(&path, kinds);
+	let file = Gguf::open(&path).expect("cannot open the packed checkpoint");
+	let ids = [3u32, 0, 7, 12, 5];
+	let float = recipe.model().no(bias).embed(PACKED_TOKENS, PACKED_WIDTH).fp(32)
+		.res([(layer(PACKED_HIDDEN).fp(32).silu().fp(32) * layer(PACKED_HIDDEN).fp(32)).fp(32), layer(PACKED_WIDTH).fp(32)]).fp(32).layer(PACKED_TOKENS).fp(32);
+	let integer = recipe.model().no(bias).embed(PACKED_TOKENS, PACKED_WIDTH).fp(32)
+		.res([(layer(PACKED_HIDDEN).int(8).silu().fp(32) * layer(PACKED_HIDDEN).int(8)).fp(32), layer(PACKED_WIDTH).int(8)]).fp(32).layer(PACKED_TOKENS).fp(32);
+	let before = kept_path_times();
+	let reference = file.place(&float, 8, &[]).prefill(&ids);
+	let logits = file.place(&integer, 8, &[]).prefill(&ids);
+	let timed = kept_path_times();
+	let again = file.place(&integer, 8, &[]).prefill(&ids);
+	let rows = timed.iter().map(|line| line.split('\t').collect::<Vec<_>>()).collect::<Vec<_>>();
+	// The int8 and the fp32 form of each of the three sums.
+	let shapes = [(kinds[0], PACKED_WIDTH, PACKED_HIDDEN), (kinds[1], PACKED_WIDTH, PACKED_HIDDEN), (kinds[2], PACKED_HIDDEN, PACKED_WIDTH)];
+	let step = if std::env::var("RECIPE_CONFIG").is_ok_and(|table| table == "llamacpp") { 256 } else { 32 };
+	let chosen = shapes.iter().all(|(kind, terms, width)| ["fp32".to_owned(), format!("int8 of {step}")].iter().all(|activations| {
+		let format = match kind { 8 => "q8_0", 12 => "q4k", 13 => "q5k", _ => "q6k" };
+		let sum = format!("{format}:{} terms={terms} rows={width} activations={activations} ", terms * width);
+		let paths = rows.iter().filter(|line| line[0].starts_with(&sum)).collect::<Vec<_>>();
+		let time = |line: &[&str]| line[2].parse::<f64>().expect("a path time is a number");
+		let fastest = paths.iter().map(|line| time(line)).fold(f64::INFINITY, f64::min);
+		let kept = paths.iter().filter(|line| line[5] == "yes").collect::<Vec<_>>();
+		paths.len() > 1 && paths.iter().all(|line| line[4] == "yes") && kept.len() == 1 && time(kept[0]) == fastest
+	}));
+	let range = reference.iter().copied().fold(f64::NEG_INFINITY, f64::max) - reference.iter().copied().fold(f64::INFINITY, f64::min);
+	let error = worst_absolute(&logits, &reference) / range;
+	let kept = kept_path_times() == timed && prediction_bits(&again) == prediction_bits(&logits);
+	let times = timed.iter().filter(|line| !before.contains(line)).map(|line| line.split('\t').collect::<Vec<_>>())
+		.map(|line| format!("{} {} {} us {} GB/s{}", line[0], line[1], line[2], line[3], if line[5] == "yes" { " chosen" } else { "" })).collect::<Vec<_>>().join("; ");
+	println!("fastest_kept={chosen} error_of_range={error:.6} second_placement_kept={kept} {times}");
+	assert!(chosen && kept && error <= 0.1, "a packed sum lost a value, its fastest path or its kept times");
+}
+
 /// The body of one `run_contract` process.
 fn contract(name: &str, root: &Path, work: &Path) {
 	let linear = || dataset(&root.join("data/linear.csv"));
@@ -1060,6 +1158,7 @@ fn contract(name: &str, root: &Path, work: &Path) {
 			let trained = save_first_epoch(&model, &features(), &shard_bundle(work, name, selected_devices().len()));
 			println!("trained on {}", trained.memory.iter().filter(|line| !line.contains("memory: input 0 bytes")).count());
 		}
+		_ if name.starts_with("packed-") => packed_paths(work, &name["packed-".len()..]),
 		_ => {
 			let changed = name.strip_prefix("suffix-").unwrap_or_else(|| panic!("unknown contract {name}"));
 			recipe.train().seed(SEED).epochs(1).resume(work.join("attention-suffix.ogdl")).run(&suffix_model(changed), &features());
@@ -1428,6 +1527,14 @@ fn main() {
 		let attention_check = attention_command.output().expect("cannot execute attention check");
 		report.record(name, attention_check.status.success(), String::from_utf8_lossy(&attention_check.stdout).trim().to_owned());
 		assert!(attention_check.status.success(), "{name} failed: {}", String::from_utf8_lossy(&attention_check.stderr));
+	}
+	for (contract, table, name) in [
+		("packed-12.14.8", "recipe", "packed_paths_q4k_q6k_q8"),
+		("packed-12.14.8", "llamacpp", "packed_paths_q4k_q6k_q8_step256"),
+		("packed-13.8.12", "recipe", "packed_paths_q5k_q8_q4k"),
+	] {
+		let output = run_contract(contract, &[("RECIPE_CONFIG", table)]);
+		report.record(name, output.status.success(), format!("{}{}", String::from_utf8_lossy(&output.stdout).trim(), String::from_utf8_lossy(&output.stderr).trim()));
 	}
 
 	// 1. A linear model recovers an exact linear relationship, checked against

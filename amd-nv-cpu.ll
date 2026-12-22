@@ -1456,11 +1456,15 @@ i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m,
 %stage.tile = getelementptr [0 x double], ptr addrspace(3) @contraction_tile, i32 0, i32 0
 %q8.shared = getelementptr i8, ptr addrspace(3) @contraction_tile, i64 0
 %q8.blocks = udiv i32 %terms, 32
-; One int8 activation record per 32 inputs: the step's scale in the state,
-; then the 32 codes.
-%int.code.bytes = select i1 %int16, i64 2, i64 1
+; One int activation record per 32 inputs: the step's scale in the state, the
+; 32 codes, then the i32 sum of the first and of the last sixteen of them.
+; A path may stage int8 codes as int16 halves, in the order its dots read them.
+%path.halves = call i1 @recipe.path.halves()
+%int.halves = or i1 %int16, %path.halves
+%int.code.bytes = select i1 %int.halves, i64 2, i64 1
 %int.block.bytes = mul i64 32, %int.code.bytes
-%q8.record = add i64 %int.block.bytes, RECIPE_STATE_ALIGN
+%q8.record.codes = add i64 %int.block.bytes, RECIPE_STATE_ALIGN
+%q8.record = add i64 %q8.record.codes, 8
 %q8.block.record = mul i64 %q8.record, 8
 ; The inputs that share one step, in 32-value records: the block's int(n)
 ; step, 32 as the weight blocks or what it declared (256 is llama.cpp's Q8_K).
@@ -1611,7 +1615,7 @@ q8.max.done:
 %q8.d = select i1 %q8.nonzero, RECIPE_STATE %q8.d.raw, RECIPE_STATE %q8.zero
 br label %q8.code.loop
 q8.code.loop:
-%q8.code.block = phi i32 [ %q8.group.first, %q8.max.done ], [ %q8.code.block.next, %q8.code.lane.done ]
+%q8.code.block = phi i32 [ %q8.group.first, %q8.max.done ], [ %q8.code.block.next, %q8.sum.stored ]
 %q8.code.more = icmp ult i32 %q8.code.block, %q8.group.stop
 br i1 %q8.code.more, label %q8.code.step, label %q8.group.done
 q8.code.step:
@@ -1626,6 +1630,8 @@ store RECIPE_STATE %q8.d, ptr addrspace(3) %q8.code.block.ptr, align RECIPE_STAT
 br label %q8.code.lane.loop
 q8.code.lane.loop:
 %q8.code.v = phi i32 [ %lane, %q8.code.step ], [ %lane, %q8.code.meta ], [ %q8.code.v.next, %q8.code.stored ]
+%q8.code.low.sum = phi i32 [ 0, %q8.code.step ], [ 0, %q8.code.meta ], [ %q8.code.low.sum.next, %q8.code.stored ]
+%q8.code.high.sum = phi i32 [ 0, %q8.code.step ], [ 0, %q8.code.meta ], [ %q8.code.high.sum.next, %q8.code.stored ]
 %q8.code.lane.more = icmp ult i32 %q8.code.v, 32
 br i1 %q8.code.lane.more, label %q8.code.lane.step, label %q8.code.lane.done
 q8.code.lane.step:
@@ -1647,9 +1653,11 @@ br label %q8.code.store
 q8.code.store:
 %q8.code.v.wide = zext i32 %q8.code.v to i64
 %q8.code.ptr.base = getelementptr i8, ptr addrspace(3) %q8.code.block.ptr, i64 RECIPE_STATE_ALIGN
-%q8.code.byte.offset = mul i64 %q8.code.v.wide, %int.code.bytes
+%q8.code.slot.path = call i64 @recipe.path.slot(i64 %q8.code.v.wide)
+%q8.code.slot = select i1 %int16, i64 %q8.code.v.wide, i64 %q8.code.slot.path
+%q8.code.byte.offset = mul i64 %q8.code.slot, %int.code.bytes
 %q8.code.byte.ptr = getelementptr i8, ptr addrspace(3) %q8.code.ptr.base, i64 %q8.code.byte.offset
-br i1 %int16, label %q8.code.store16, label %q8.code.store8
+br i1 %int.halves, label %q8.code.store16, label %q8.code.store8
 q8.code.store16:
 %q8.code.half = trunc i32 %q8.code.int to i16
 store i16 %q8.code.half, ptr addrspace(3) %q8.code.byte.ptr, align 2
@@ -1659,9 +1667,44 @@ q8.code.store8:
 store i8 %q8.code.byte, ptr addrspace(3) %q8.code.byte.ptr, align 1
 br label %q8.code.stored
 q8.code.stored:
+%q8.code.first = icmp ult i32 %q8.code.v, 16
+%q8.code.low.code = select i1 %q8.code.first, i32 %q8.code.int, i32 0
+%q8.code.high.code = select i1 %q8.code.first, i32 0, i32 %q8.code.int
+%q8.code.low.sum.next = add i32 %q8.code.low.sum, %q8.code.low.code
+%q8.code.high.sum.next = add i32 %q8.code.high.sum, %q8.code.high.code
 %q8.code.v.next = add i32 %q8.code.v, %width
 br label %q8.code.lane.loop
 q8.code.lane.done:
+br label %q8.sum.loop
+; The lanes of the wave meet in both sums, and its first lane stores them.
+q8.sum.loop:
+%q8.sum.offset = phi i32 [ %q8.width.half, %q8.code.lane.done ], [ %q8.sum.offset.next, %q8.sum.step ]
+%q8.sum.low = phi i32 [ %q8.code.low.sum, %q8.code.lane.done ], [ %q8.sum.low.next, %q8.sum.step ]
+%q8.sum.high = phi i32 [ %q8.code.high.sum, %q8.code.lane.done ], [ %q8.sum.high.next, %q8.sum.step ]
+%q8.sum.more = icmp ugt i32 %q8.sum.offset, 0
+br i1 %q8.sum.more, label %q8.sum.step, label %q8.sum.done
+q8.sum.step:
+%q8.sum.partner.lane = xor i32 %lane, %q8.sum.offset
+%q8.sum.partner.index = mul i32 %q8.sum.partner.lane, 4
+%q8.sum.low.bits = bitcast i32 %q8.sum.low to float
+%q8.sum.low.partner.bits = call float @recipe.wave.partner.f32(float %q8.sum.low.bits, i32 %q8.sum.partner.index)
+%q8.sum.low.partner = bitcast float %q8.sum.low.partner.bits to i32
+%q8.sum.low.next = add i32 %q8.sum.low, %q8.sum.low.partner
+%q8.sum.high.bits = bitcast i32 %q8.sum.high to float
+%q8.sum.high.partner.bits = call float @recipe.wave.partner.f32(float %q8.sum.high.bits, i32 %q8.sum.partner.index)
+%q8.sum.high.partner = bitcast float %q8.sum.high.partner.bits to i32
+%q8.sum.high.next = add i32 %q8.sum.high, %q8.sum.high.partner
+%q8.sum.offset.next = udiv i32 %q8.sum.offset, 2
+br label %q8.sum.loop
+q8.sum.done:
+br i1 %q8.code.owner, label %q8.sum.store, label %q8.sum.stored
+q8.sum.store:
+%q8.sum.low.ptr = getelementptr i8, ptr addrspace(3) %q8.code.block.ptr, i64 %q8.record.codes
+%q8.sum.high.ptr = getelementptr i8, ptr addrspace(3) %q8.sum.low.ptr, i64 4
+store i32 %q8.sum.low, ptr addrspace(3) %q8.sum.low.ptr, align 4
+store i32 %q8.sum.high, ptr addrspace(3) %q8.sum.high.ptr, align 4
+br label %q8.sum.stored
+q8.sum.stored:
 %q8.code.block.next = add i32 %q8.code.block, 1
 br label %q8.code.loop
 q8.group.done:
