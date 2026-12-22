@@ -2,7 +2,7 @@
 # Run branch of issue 671, never merged: the per-layer embedding of Qwen3.8-Flash-Next UD-IQ1_S for a card with less
 # than 1 GB. It hands out the values on the processor and the same program with the NVIDIA templates. The compiler of
 # that program is /usr/bin/false, so on the machine of the card it only leaves the kernel it needs, as failed.ll. A
-# module kernels/NAME.sm_VERSION.ll comes back as the cubin that the program loads.
+# module kernels/NAME.sm_VERSION.ll.gz comes back as the cubin that the program loads.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$PWD/evidence/card
@@ -11,6 +11,7 @@ curl -fsSL --retry 5 --retry-all-errors -o /tmp/nvcc.tar.xz https://developer.do
 echo "7ffba1ada0e4b8c17e451ac7a60d386aa2642ecd08d71202a0b100c98bd74681  /tmp/nvcc.tar.xz" | sha256sum -c -
 tar -xJf /tmp/nvcc.tar.xz -C /opt/cuda --strip-components=1
 shopt -s nullglob
+for packed in "$here"/kernels/*.ll.gz; do gunzip -k "$packed"; done
 for module in "$here"/kernels/*.ll; do
 	name=$(basename "$module" .ll)
 	target=${name##*.}
