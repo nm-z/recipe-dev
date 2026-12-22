@@ -4340,7 +4340,7 @@ store double %scaled, ptr addrspace(1) %output.pointer, align 8 ret double %pred
 ; live state carries across windows, starts at zero at position 0, and walks
 ; only the window's positions.
 define internal void @delta_live_body( ptr addrspace(1) %input, ptr addrspace(1) %gates, ptr addrspace(1) %output, ptr addrspace(1) %context,
-i64 %p, i32 %kheads, i32 %kwidth, i32 %vheads, i32 %vwidth, i32 %length, i32 %pairs, i32 %begin, i32 %end, i1 %tiled, double %scale, i32 %origin,
+i64 %p, i32 %kheads, i32 %kwidth, i32 %vheads, i32 %vwidth, i32 %length, i32 %pairs, i32 %begin, i32 %end, double %scale, i32 %origin,
 ptr addrspace(1) %kept, i32 %slots ) #3 { entry:
 %kheads.wide = zext i32 %kheads to i64 %kwidth.wide = zext i32 %kwidth to i64 %vheads.wide = zext i32 %vheads to i64 %vwidth.wide = zext i32 %vwidth to i64 %length.wide = zext i32 %length to i64
 %pair = udiv i64 %p, %vwidth.wide %column.wide = urem i64 %p, %vwidth.wide
@@ -4348,9 +4348,8 @@ ptr addrspace(1) %kept, i32 %slots ) #3 { entry:
 %kchannels = mul i64 %kheads.wide, %kwidth.wide %kstream = mul i64 %kchannels, %length.wide
 %vchannels = mul i64 %vheads.wide, %vwidth.wide %stream = mul i64 %vchannels, %length.wide
 %kplanes = mul i64 %kstream, 2 %row.stride = add i64 %kplanes, %stream
-%input.row = mul i64 %row, %row.stride %group = udiv i32 %vheads, %kheads %group.wide = zext i32 %group to i64 %khead.grouped = udiv i64 %head, %group.wide
-; A tiled layout gives value head h the key head h modulo the key heads.
-%khead.tiled = urem i64 %head, %kheads.wide %khead = select i1 %tiled, i64 %khead.tiled, i64 %khead.grouped
+; Value head h reads key head h modulo the key heads, the order GGUF files store.
+%input.row = mul i64 %row, %row.stride %khead = urem i64 %head, %kheads.wide
 %khead.base = mul i64 %khead, %kwidth.wide %khead.offset = mul i64 %khead.base, %length.wide
 %head.base = mul i64 %head, %vwidth.wide %head.offset = mul i64 %head.base, %length.wide
 %q.base = add i64 %input.row, %khead.offset %k.base = add i64 %q.base, %kstream
