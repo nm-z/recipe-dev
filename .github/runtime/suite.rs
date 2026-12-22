@@ -344,6 +344,8 @@ fn check_split(report: &mut Report, work: &Path, dies: &[&str]) {
 /// crosses between the dies three times: the rows of the queries, keys and
 /// values, the rows of the attention's output, and the feed-forward's sum.
 const WIDE_WIDTH: usize = 4096;
+/// One head of the whole width takes more shared memory than a T4 has.
+const WIDE_HEADS: usize = 16;
 const WIDE_HIDDEN: usize = 1024;
 const WIDE_VOCABULARY: usize = 256;
 /// More than the 128 positions one window holds.
@@ -358,7 +360,7 @@ fn decode_wide(work: &Path) {
 	let file = Gguf::open(&work.join("wide.gguf")).expect("cannot open the wide checkpoint");
 	let gate = layer(WIDE_HIDDEN).fp(32).silu().fp(32);
 	let up = layer(WIDE_HIDDEN).fp(32);
-	let model = recipe.model().no(bias).embed(WIDE_VOCABULARY, WIDE_WIDTH).fp(32).res([attn(1).fp(32)]).fp(32)
+	let model = recipe.model().no(bias).embed(WIDE_VOCABULARY, WIDE_WIDTH).fp(32).res([attn(WIDE_HEADS).fp(32)]).fp(32)
 		.res([(gate * up).fp(32), layer(WIDE_WIDTH).fp(32)]).fp(32).layer(WIDE_VOCABULARY).fp(32);
 	let placed = file.place(&model, WIDE_PROMPT + WIDE_STEPS, &[]);
 	let ids = (0..WIDE_PROMPT + WIDE_STEPS).map(|index| (index * 37 % WIDE_VOCABULARY) as u32).collect::<Vec<_>>();
