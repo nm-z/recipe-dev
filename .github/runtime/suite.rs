@@ -353,23 +353,24 @@ fn decode_wide(work: &Path) {
 	println!("{} {} {}", prediction_bits(&first) == prediction_bits(&second), held == placed.resident_bytes().iter().sum::<usize>(), placed.moved_bytes());
 }
 
-/// Two and four dies that run at the same time give the logits of one, at every
+/// Dies that run at the same time give the logits of the first one alone, at every
 /// one of some hundred windows, and the same bits when they run again.
-fn check_wide(report: &mut Report, work: &Path) {
+fn check_wide(report: &mut Report, work: &Path, one: &str, splits: &[(&'static str, &str)]) {
 	write_split_checkpoint(&work.join("wide.gguf"), WIDE_WIDTH, WIDE_HIDDEN, WIDE_VOCABULARY);
-	let decode = |dies: usize| {
+	let decode = |devices: &str| {
 		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--wide")
-			.env("RECIPE_DEVICE", vec!["cpu"; dies].join(".")).output().expect("cannot execute the wide decode");
-		assert!(output.status.success(), "the wide decode on {dies} dies failed: {}", String::from_utf8_lossy(&output.stderr));
+			.env("RECIPE_DEVICE", devices).output().expect("cannot execute the wide decode");
+		assert!(output.status.success(), "the wide decode on {devices} failed: {}", String::from_utf8_lossy(&output.stderr));
 		let text = String::from_utf8_lossy(&output.stdout).into_owned();
 		let line = text.lines().last().expect("the wide decode printed nothing").split(' ').map(str::to_owned).collect::<Vec<_>>();
-		let logits = std::fs::read(work.join(format!("wide-{dies}.bin"))).expect("cannot read the wide logits");
+		let logits = std::fs::read(work.join(format!("wide-{}.bin", devices.split('.').count()))).expect("cannot read the wide logits");
 		(line, logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>())
 	};
-	let (_, whole) = decode(1);
+	let (_, whole) = decode(one);
 	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
-	for (name, dies) in [("wide_two_dies", 2), ("wide_four_dies", 4)] {
-		let (line, logits) = decode(dies);
+	for &(name, devices) in splits {
+		let (line, logits) = decode(devices);
+		let dies = devices.split('.').count();
 		// Each die sends its rows of four widths, and its whole part of the sum, to every other.
 		let expected = (dies - 1) * (4 + dies) * WIDE_WIDTH * 4;
 		let worst = worst_absolute(&logits, &whole);
@@ -596,6 +597,14 @@ fn main() {
 	}
 	if std::env::args().any(|argument| argument == "--wide") {
 		decode_wide(&work);
+		return;
+	}
+	// The dies of one card or of several, as `nv0.nv1`, held against the first of them.
+	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "dies") {
+		let dies = environment("RECIPE_SUITE_DIES");
+		check_wide(&mut report, &work, dies.split('.').next().expect("RECIPE_SUITE_DIES names no die"), &[("wide_dies", dies.as_str())]);
+		assert!(report.checks.iter().all(|check| check.passed), "the dies {dies} do not give the logits of one");
+		println!("DIES PASS executed={}", report.checks.len());
 		return;
 	}
 	script_dependencies(&work, &mut report);
@@ -842,7 +851,10 @@ fn main() {
 
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
-	if device.ends_with(":cpu") { check_split(&mut report, &work); check_wide(&mut report, &work); }
+	if device.ends_with(":cpu") {
+		check_split(&mut report, &work);
+		check_wide(&mut report, &work, "cpu", &[("wide_two_dies", "cpu.cpu"), ("wide_four_dies", "cpu.cpu.cpu.cpu")]);
+	}
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
