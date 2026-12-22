@@ -1,10 +1,85 @@
-use std::{fs, path::Path, path::PathBuf, process::Command};
+use std::{fs, io::Write, path::Path, path::PathBuf, process::{Command, Stdio}};
 
-const USAGE: &str = "usage: recipe [run] <source.rs> [--device <[node:]device[.device...]>] [--cfg <precision table>] [--ctx <positions>] [--ttl <minutes>] [-p <text>] [export]\n\trecipe stats|keys <file.gguf>\n\trecipe schema probe <dataset>\n\trecipe schema finalize <proposal.json> <answers.json> <schema.json>";
+const USAGE: &str = "usage: recipe [run] <source.rs> [--device <[node:]device[.device...]>] [--cfg <precision table>] [--ctx <positions>] [--ttl <minutes>] [-p <text>] [export]\n\trecipe stats|keys <file.gguf>\n\trecipe schema probe <dataset>\n\trecipe schema check <proposal.json> <answers.json> <schema.json> --jev <http://127.0.0.1:port/path> [--model <name>]\n\trecipe schema finalize <proposal.json> <answers.json> <schema.json>";
 
 fn invalid(message: &str) -> ! {
 	eprintln!("{message}");
 	std::process::exit(2)
+}
+
+fn schema_file_identity(path: &Path) -> std::io::Result<(u64, u128)> {
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::MetadataExt;
+		let metadata = fs::metadata(path)?;
+		Ok((metadata.dev(), u128::from(metadata.ino())))
+	}
+	#[cfg(windows)]
+	{
+		use std::os::windows::io::AsRawHandle;
+		#[repr(C)]
+		#[derive(Default)]
+		struct FileId { volume: u64, id: [u8; 16] }
+		#[link(name = "kernel32")]
+		unsafe extern "system" {
+			fn GetFileInformationByHandleEx(handle: *mut std::ffi::c_void, class: i32, info: *mut std::ffi::c_void, size: u32) -> i32;
+		}
+		let file = fs::File::open(path)?;
+		let mut info = FileId::default();
+		// FileIdInfo returns the volume and full 128-bit file ID, including on ReFS.
+		if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 18, (&mut info as *mut FileId).cast(), std::mem::size_of::<FileId>() as u32) } == 0 {
+			return Err(std::io::Error::last_os_error());
+		}
+		Ok((info.volume, u128::from_le_bytes(info.id)))
+	}
+	#[cfg(not(any(unix, windows)))]
+	{ Err(std::io::Error::other("schema file identity is unsupported on this platform")) }
+}
+
+fn schema_paths_distinct(paths: &[&str]) -> std::io::Result<()> {
+	let mut seen = Vec::<(String, Option<(u64, u128)>)>::new();
+	for path in paths {
+		let path = Path::new(path);
+		let (resolved, identity) = match fs::canonicalize(path) {
+			Ok(resolved) => {
+				let identity = schema_file_identity(&resolved)?;
+				(resolved, Some(identity))
+			}
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => {
+				let name = path.file_name().ok_or_else(|| std::io::Error::other("schema path must name a file"))?;
+				let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+				(fs::canonicalize(parent)?.join(name), None)
+			}
+			Err(error) => return Err(error),
+		};
+		// Fold both directions so variants such as the two lowercase Greek sigmas share a key.
+		let key = resolved.to_string_lossy().to_lowercase().to_uppercase();
+		if seen.iter().any(|(other, file)| *other == key || identity.is_some() && identity == *file) {
+			return Err(std::io::Error::other("proposal, answers, and schema must name distinct files and differ beyond letter case"));
+		}
+		seen.push((key, identity));
+	}
+	Ok(())
+}
+
+fn jev_endpoint(endpoint: &str) -> bool {
+	let Some(address) = endpoint.strip_prefix("http://").map(|rest| rest.split('/').next().unwrap_or(rest)) else { return false };
+	let Some((node, port)) = address.rsplit_once(':') else { return false };
+	matches!(node, "127.0.0.1" | "localhost" | "[::1]") && port.parse::<u16>().is_ok_and(|port| port != 0)
+}
+
+fn jev_request(endpoint: &str, request: &str) -> std::io::Result<String> {
+	let mut child = Command::new("curl").args(["--disable", "--silent", "--show-error", "--fail", "--noproxy", "*", "--proto", "=http",
+		"--connect-timeout", "5", "--max-time", "30", "--max-filesize", "16777216", "--header", "Content-Type: application/json", "--data-binary", "@-", endpoint])
+		.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+		.map_err(|error| std::io::Error::other(format!("cannot start curl for Jev: {error}")))?;
+	let sent = child.stdin.take().unwrap().write_all(request.as_bytes());
+	let output = child.wait_with_output().map_err(|error| std::io::Error::other(format!("cannot read Jev response: {error}")))?;
+	sent.map_err(|error| std::io::Error::other(format!("cannot send Jev metadata: {error}")))?;
+	if !output.status.success() {
+		return Err(std::io::Error::other(format!("Jev request failed: {}", String::from_utf8_lossy(&output.stderr).trim())));
+	}
+	String::from_utf8(output.stdout).map_err(|error| std::io::Error::other(format!("Jev response is not UTF-8: {error}")))
 }
 
 fn mapped(mapping: Option<&'static str>, suffix: &str) -> Vec<(String, &'static str)> {
@@ -87,24 +162,69 @@ fn child_status(command: &mut Command) -> std::io::Result<std::process::ExitStat
 	command.status()
 }
 
+fn script_manifest(source: &Path) -> Option<String> {
+	let text = fs::read_to_string(source).unwrap_or_else(|error| panic!("cannot read {}: {error}", source.display()));
+	let (mut manifest, mut opened, mut closed) = (String::new(), false, false);
+	for (index, line) in text.lines().enumerate() {
+		let line = line.trim_start();
+		if line.is_empty() || (index == 0 && line.starts_with("#!") && !line.starts_with("#![")) { continue; }
+		let Some(comment) = line.strip_prefix("//!") else { break };
+		let comment = comment.strip_prefix(' ').unwrap_or(comment);
+		if comment.trim() == "```cargo" {
+			if opened { invalid("a Recipe script may declare only one cargo manifest"); }
+			opened = true;
+		} else if opened && !closed {
+			if comment.trim() == "```" { closed = true; }
+			else { manifest.push_str(comment); manifest.push('\n'); }
+		}
+	}
+	if opened && !closed { invalid("the script's cargo manifest has no closing ``` line"); }
+	opened.then_some(manifest)
+}
+
+fn compile_script(source: &Path, library: &Path, dependencies: &Path, output: &Path) -> std::process::ExitStatus {
+	let Some(manifest) = script_manifest(source) else {
+		return child_status(Command::new("rustc").arg("--edition=2024").arg(source).arg("--extern").arg(format!("recipe={}", library.display()))
+			.arg("-L").arg(format!("dependency={}", dependencies.display())).arg("-o").arg(output)).expect("cannot execute rustc");
+	};
+	use std::hash::{Hash, Hasher};
+	let source = fs::canonicalize(source).expect("cannot resolve Recipe script");
+	let mut key = std::hash::DefaultHasher::new();
+	source.hash(&mut key);
+	let root = std::env::var_os("CARGO_HOME").map(PathBuf::from)
+		.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+		.unwrap_or_else(std::env::temp_dir).join("recipe-scripts").join(format!("{:016x}", key.finish()));
+	fs::create_dir_all(&root).expect("cannot create Recipe script cache");
+	let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("compile.lock")).expect("cannot open Recipe script cache lock");
+	lock.lock().expect("cannot lock Recipe script cache");
+	let path = root.join("Cargo.toml");
+	// Keep the original source path so modules, include! and compiler diagnostics
+	// retain their script-relative paths. Cargo owns dependency resolution and its lockfile.
+	let text = format!("[package]\nname = \"recipe-script\"\nversion = \"0.0.0\"\nedition = \"2024\"\nbuild = false\n\n[workspace]\n\n[[bin]]\nname = \"recipe-script\"\npath = {:?}\n\n{manifest}", source.to_string_lossy());
+	if fs::read_to_string(&path).ok().as_deref() != Some(&text) { fs::write(&path, text).expect("cannot write Recipe script manifest"); }
+	// The prebuilt library is not a Cargo dependency. Its identity must still
+	// invalidate the final script when the installed Recipe build changes.
+	library.hash(&mut key);
+	let metadata = fs::metadata(library).expect("cannot inspect Recipe library");
+	metadata.len().hash(&mut key);
+	metadata.modified().expect("cannot inspect Recipe library modification time").hash(&mut key);
+	let target = root.join("target");
+	let status = child_status(Command::new("cargo").arg("rustc").arg("--release").arg("--manifest-path").arg(&path).arg("--target-dir").arg(&target)
+		.arg("--bin").arg("recipe-script").arg("--").arg("--extern").arg(format!("recipe={}", library.display())).arg("-L").arg(format!("dependency={}", dependencies.display()))
+		.arg("--cfg").arg(format!("recipe_library=\"{:016x}\"", key.finish()))).expect("cannot execute cargo for Recipe script dependencies");
+	if status.success() {
+		fs::copy(target.join("release").join(format!("recipe-script{}", std::env::consts::EXE_SUFFIX)), output).expect("cannot copy compiled Recipe script");
+	}
+	status
+}
+
 fn run(source: &Path, device: Option<&str>, config: Option<&str>, settings: &[(String, String)], arguments: &[String]) {
 	let directory = std::env::current_exe().expect("cannot locate recipe").parent().expect("recipe has no parent directory").to_owned();
 	let library = library_path(&directory);
 	let dependencies = directory.join("deps");
 	let output = directory.join(format!("recipe-script-{}{}", std::process::id(), std::env::consts::EXE_SUFFIX));
 	fs::metadata(&library).unwrap_or_else(|error| panic!("cannot inspect {}: {error}", library.display()));
-	let status = child_status(
-		Command::new("rustc")
-			.arg("--edition=2024")
-			.arg(source)
-			.arg("--extern")
-			.arg(format!("recipe={}", library.display()))
-			.arg("-L")
-			.arg(format!("dependency={}", dependencies.display()))
-			.arg("-o")
-			.arg(&output),
-	)
-	.expect("cannot execute rustc");
+	let status = compile_script(source, &library, &dependencies, &output);
 	if !status.success() {
 		fs::remove_file(&output).ok();
 		std::process::exit(status.code().unwrap_or(1));
@@ -200,6 +320,25 @@ fn main() {
 						invalid(USAGE);
 					}
 					let (schema, decisions) = recipe::finalize_data_schema(&path, &answers).unwrap_or_else(|error| invalid(&error.to_string()));
+					fs::write(&output, schema).unwrap_or_else(|error| invalid(&format!("cannot write {output}: {error}")));
+					print!("{decisions}");
+				}
+				"check" => {
+					let answers = arguments.next().unwrap_or_else(|| invalid(USAGE));
+					let output = arguments.next().unwrap_or_else(|| invalid(USAGE));
+					if arguments.next().as_deref() != Some("--jev") { invalid(USAGE); }
+					let endpoint = arguments.next().unwrap_or_else(|| invalid(USAGE));
+					if !jev_endpoint(&endpoint) { invalid("Jev endpoint must be an HTTP loopback address with an explicit port"); }
+					let model = match arguments.next().as_deref() {
+						None => "jev-1.13".to_owned(),
+						Some("--model") => arguments.next().unwrap_or_else(|| invalid(USAGE)),
+						_ => invalid(USAGE),
+					};
+					if arguments.next().is_some() { invalid(USAGE); }
+					schema_paths_distinct(&[&path, &answers, &output]).unwrap_or_else(|error| invalid(&error.to_string()));
+					let (document, schema, decisions) = recipe::check_data_schema(&path, &model, |request| jev_request(&endpoint, request))
+						.unwrap_or_else(|error| invalid(&error.to_string()));
+					fs::write(&answers, document).unwrap_or_else(|error| invalid(&format!("cannot write {answers}: {error}")));
 					fs::write(&output, schema).unwrap_or_else(|error| invalid(&format!("cannot write {output}: {error}")));
 					print!("{decisions}");
 				}

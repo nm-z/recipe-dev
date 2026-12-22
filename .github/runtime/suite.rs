@@ -124,13 +124,13 @@ fn gguf_text(out: &mut Vec<u8>, value: &str) {
 /// Writes a synthetic checkpoint: a native Q8_0 n-gram row table, a three-tap
 /// convolution dilated by the order-3 n-gram, and dense tensors for the stream
 /// around one per-layer embedding block.
-fn write_stepper_checkpoint(path: &Path) {
+fn write_stepper_checkpoint(path: &Path, positions: u32, attention_key: f32, attention_value: f32) {
 	let tensors: Vec<(&str, Vec<f32>)> = vec![
 		("token_embd.weight", vec![1.0, 2.0]),
-		("blk.0.attn_q.weight", vec![0.0]),
-		("blk.0.attn_k.weight", vec![0.0]),
-		("blk.0.attn_v.weight", vec![0.0]),
-		("blk.0.attn_output.weight", vec![0.0]),
+		("blk.0.attn_q.weight", vec![attention_key]),
+		("blk.0.attn_k.weight", vec![attention_key]),
+		("blk.0.attn_v.weight", vec![attention_value]),
+		("blk.0.attn_output.weight", vec![attention_value]),
 		("blk.0.ffn_gate.weight", vec![2.0]),
 		("blk.0.ffn_up.weight", vec![3.0]),
 		("blk.0.ffn_down.weight", vec![1.0]),
@@ -149,14 +149,14 @@ fn write_stepper_checkpoint(path: &Path) {
 		metadata.extend_from_slice(&8u32.to_le_bytes());
 		gguf_text(&mut metadata, value);
 	}
-	for (name, value) in [("llama.context_length", 160u32), ("tokenizer.ggml.bos_token_id", 0), ("tokenizer.ggml.eos_token_id", 1), ("ngram.heads", 1), ("ngram.kernel", 3), ("ngram.layer", 0)] {
+	for (name, value) in [("llama.context_length", positions), ("tokenizer.ggml.bos_token_id", 0), ("tokenizer.ggml.eos_token_id", 1), ("ngram.heads", 1), ("ngram.kernel", 3), ("ngram.layer", 0)] {
 		gguf_text(&mut metadata, name);
 		metadata.extend_from_slice(&4u32.to_le_bytes());
 		metadata.extend_from_slice(&value.to_le_bytes());
 	}
 	gguf_text(&mut metadata, "tokenizer.ggml.add_bos_token");
 	metadata.extend_from_slice(&7u32.to_le_bytes());
-	metadata.push(0);
+	metadata.push(1);
 	for (name, values) in [("tokenizer.ggml.tokens", &["a", "b"][..]), ("tokenizer.ggml.merges", &[][..])] {
 		gguf_text(&mut metadata, name);
 		metadata.extend_from_slice(&9u32.to_le_bytes());
@@ -208,6 +208,194 @@ fn write_stepper_checkpoint(path: &Path) {
 	std::fs::write(path, out).expect("cannot write the stepper checkpoint");
 }
 
+fn script_dependencies(work: &Path, report: &mut Report) {
+	let binary = environment("RECIPE_BINARY");
+	let source = work.join("dependencies.rs");
+	let payload = work.join("dependency-input.json");
+	let program = r##"//! ```cargo
+//! [dependencies]
+//! serde_json = "=1.0.145"
+//! ```
+use recipe::*;
+fn main() {
+	let value: serde_json::Value = serde_json::from_str(include_str!("dependency-input.json")).unwrap();
+	let _model = recipe.model().layer(1).fp(32);
+	println!("{} {}", value["value"], std::env::args().nth(1).unwrap());
+}
+"##;
+	std::fs::write(&source, program).expect("cannot write the dependency program");
+	for (name, value) in [("script_dependencies", 42), ("script_dependency_cache", 43)] {
+		std::fs::write(&payload, format!("{{\"value\":{value}}}")).expect("cannot write the dependency input");
+		let output = std::process::Command::new(&binary).arg("run").arg(&source).args(["--device", "cpu", "--", "argument"]).output().expect("cannot run the dependency program");
+		let stdout = String::from_utf8_lossy(&output.stdout);
+		let stderr = String::from_utf8_lossy(&output.stderr);
+		std::fs::write(work.join(format!("{name}.log")), format!("exit_code={:?}\n{stdout}\n{stderr}", output.status.code())).expect("cannot write dependency evidence");
+		report.record(name, output.status.success() && stdout.trim() == format!("{value} argument"), format!("exit_code={:?} output={}", output.status.code(), stdout.trim()));
+	}
+	std::fs::write(&source, program.replace("fn main() {", "fn main() { compile_error!(\"intentional compile failure\");")).expect("cannot write the invalid dependency program");
+	let output = std::process::Command::new(&binary).arg("run").arg(&source).args(["--device", "cpu"]).output().expect("cannot run the invalid dependency program");
+	let stderr = String::from_utf8_lossy(&output.stderr);
+	std::fs::write(work.join("script_dependency_failure.log"), format!("exit_code={:?}\n{stderr}", output.status.code())).expect("cannot write dependency failure evidence");
+	report.record("script_dependency_failure", !output.status.success() && output.stdout.is_empty() && stderr.contains("intentional compile failure"), format!("exit_code={:?} output_bytes={}", output.status.code(), output.stdout.len()));
+}
+
+/// A three-channel identity projection makes the affine normalization's output directly observable.
+fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
+	let mut tensors = vec![
+		("token_embd.weight", vec![3u64, 3], vec![1.0f32, 2.0, 4.0, -2.0, 0.0, 3.0, 7.0, 7.0, 7.0]),
+		("output.weight", vec![3, 3], vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+	];
+	if scale { tensors.push(("output_norm.weight", vec![3], vec![2.0, -3.0, 0.5])); }
+	if shift { tensors.push(("output_norm.bias", vec![3], vec![0.25, -0.5, 1.0])); }
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+	out.extend_from_slice(&2u64.to_le_bytes());
+	gguf_text(&mut out, "general.architecture");
+	out.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut out, "llama");
+	gguf_text(&mut out, "llama.attention.layer_norm_epsilon");
+	out.extend_from_slice(&12u32.to_le_bytes());
+	out.extend_from_slice(&0.25f64.to_le_bytes());
+	let mut data = Vec::new();
+	for (name, shape, values) in tensors {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+		for dimension in shape { out.extend_from_slice(&dimension.to_le_bytes()); }
+		out.extend_from_slice(&0u32.to_le_bytes());
+		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		for value in values { data.extend_from_slice(&value.to_le_bytes()); }
+		while data.len() % 32 != 0 { data.push(0); }
+	}
+	while out.len() % 32 != 0 { out.push(0); }
+	out.extend(data);
+	std::fs::write(path, out).expect("cannot write the layer normalization checkpoint");
+}
+
+fn check_layer_norm(report: &mut Report, work: &Path) {
+	for (name, scale, shift) in [
+		("layer_norm_affine", true, true),
+		("layer_norm_default_scale", false, true),
+		("layer_norm_default_shift", true, false),
+		("layer_norm_defaults", false, false),
+	] {
+		let path = work.join(format!("{name}.gguf"));
+		write_layer_norm_checkpoint(&path, scale, shift);
+		let file = Gguf::open(&path).expect("cannot open the layer normalization checkpoint");
+		let model = recipe.model().no(bias).embed(3, 3).fp(32).norm(layer).fp(32).scale_from("output_norm.weight").layer(3).fp(32);
+		let placed = file.place(&model, 1, &[]);
+		let got = (0..3).flat_map(|position| placed.infer(&[position as f64])).collect::<Vec<_>>();
+		let mut want = vec![0.0; 9];
+		for (position, input) in [[1.0f64, 2.0, 4.0], [-2.0, 0.0, 3.0], [7.0, 7.0, 7.0]].into_iter().enumerate() {
+			let mean = input.iter().sum::<f64>() / 3.0;
+			let variance = input.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / 3.0;
+			for channel in 0..3 {
+				let gamma = if scale { [2.0, -3.0, 0.5][channel] } else { 1.0 };
+				let beta = if shift { [0.25, -0.5, 1.0][channel] } else { 0.0 };
+				want[position * 3 + channel] = (input[channel] - mean) / (variance + 0.25).sqrt() * gamma + beta;
+			}
+		}
+		let worst = worst_absolute(&got, &want);
+		report.record(name, worst < 2e-6, format!("worst_abs_err={worst:.9} scale={scale} shift={shift} epsilon=0.25 positions=3"));
+		let sequence = file.place(&model.last(), 3, &[]).infer(&[0.0, 1.0, 2.0]);
+		let sequence_worst = worst_absolute(&sequence, &want[6..9]);
+		report.record("layer_norm_sequence", sequence_worst < 2e-6, format!("worst_abs_err={sequence_worst:.9} scale={scale} shift={shift} positions=3"));
+		let explicit = model.e(0.5);
+		let got = file.place(&explicit, 1, &[]).infer(&[0.0]);
+		let want = (1.0 - 7.0 / 3.0) / (14.0f64 / 9.0 + 0.5).sqrt() * if scale { 2.0 } else { 1.0 } + if shift { 0.25 } else { 0.0 };
+		report.record("layer_norm_explicit_epsilon", (got[0] - want).abs() < 2e-6, format!("produced={:.9} expected={want:.9}", got[0]));
+	}
+	// With no other trainable block, only gamma and beta can fit these targets.
+	for (name, gamma, beta) in [("layer_norm_train_scale", 2.0, 0.0), ("layer_norm_train_shift", 1.0, 0.75)] {
+		let path = work.join(format!("{name}.csv"));
+		let mut csv = "a,b,c,y0,y1,y2\n".to_owned();
+		for row in 0..24 {
+			let input = [row as f64 / 8.0, (row % 5) as f64 - 2.0, (row % 7) as f64 / 3.0];
+			let mean = input.iter().sum::<f64>() / 3.0;
+			let denominator = (input.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / 3.0 + 0.25).sqrt();
+			let target = input.map(|value| (value - mean) / denominator * gamma + beta);
+			csv.push_str(&format!("{},{},{},{},{},{}\n", input[0], input[1], input[2], target[0], target[1], target[2]));
+		}
+		std::fs::write(&path, csv).expect("cannot write the affine training dataset");
+		let data = recipe.data(path.to_str().unwrap()).target(["y0", "y1", "y2"]);
+		let model = recipe.model().e(0.25).norm(layer).fp(32).loss(mse);
+		let bundle = work.join(format!("{name}.ogdl"));
+		let trained = recipe.train().seed(SEED).lr(0.03).stop(0.0).epochs(EPOCHS).save(&bundle).run(&model, &data);
+		let persisted = recipe.predict(&bundle, &[0.0, -2.0, 0.0]);
+		let denominator = (8.0f64 / 9.0 + 0.25).sqrt();
+		let want = [2.0 / 3.0, -4.0 / 3.0, 2.0 / 3.0].map(|value| value / denominator * gamma + beta);
+		let worst = worst_absolute(&persisted, &want);
+		report.record(name, trained.final_loss() < 1e-5 && worst < 0.01, format!("initial_loss={:.9} final_loss={:.9} persisted_worst={worst:.9}", trained.initial_loss(), trained.final_loss()));
+	}
+}
+
+/// Compare a public GPT-2 GGUF with teacher-forced CPU logits from llama.cpp b10705.
+/// The reference stores GPTNORM1, four u32 counts (prompt, sequence, vocabulary,
+/// steps), sequence u32 token IDs, then step-major fp32 logits, all little-endian.
+fn check_gpt2_layer_norm(report: &mut Report) {
+	let Some(path) = std::env::var_os("RECIPE_LAYER_NORM_GGUF") else { return };
+	let reference = std::fs::read(environment("RECIPE_LAYER_NORM_REFERENCE")).expect("cannot read the GPT-2 reference");
+	assert_eq!(&reference[..8], b"GPTNORM1");
+	let count = |at| u32::from_le_bytes(reference[at..at + 4].try_into().unwrap()) as usize;
+	let (prompt, length, vocabulary, steps) = (count(8), count(12), count(16), count(20));
+	assert_eq!(length, prompt + steps - 1);
+	assert_eq!(reference.len(), 24 + 4 * length + 4 * steps * vocabulary);
+	let ids = (0..length).map(|position| count(24 + 4 * position)).collect::<Vec<_>>();
+	let file = Gguf::open(Path::new(&path)).expect("cannot open the GPT-2 checkpoint");
+	assert_eq!(file.value("general.architecture").unwrap().text(), Some("gpt2"));
+	let integer = |key| file.value(key).unwrap().integer().unwrap() as usize;
+	let (width, heads, hidden, blocks) = (integer("gpt2.embedding_length"), integer("gpt2.attention.head_count"), integer("gpt2.feed_forward_length"), integer("gpt2.block_count"));
+	let mut used = std::collections::BTreeSet::new();
+	let mut tensor = |name: &str| {
+		used.insert(name.to_owned());
+		file.tensor(name).unwrap_or_else(|| panic!("missing {name}")).clone()
+	};
+	let embedding = tensor("token_embd.weight");
+	let positional = tensor("position_embd.weight");
+	assert_eq!(embedding.shape, [width as u64, vocabulary as u64]);
+	let mut plan = file.plan();
+	let mut model = recipe.model();
+	for block in 0..blocks {
+		model = model.res([norm(layer).fp(32), attn(heads).kv(heads).fp(32).width(width / heads).fp(32)])
+			.res([norm(layer).fp(32), layer(hidden).fp(32).gelu().fp(32), layer(width).fp(32)]);
+		for stem in ["attn_norm", "attn_qkv", "attn_output", "ffn_norm", "ffn_up", "ffn_down"] {
+			plan = plan.node(&[tensor(&format!("blk.{block}.{stem}.weight")), tensor(&format!("blk.{block}.{stem}.bias"))]);
+		}
+	}
+	model = model.norm(layer).fp(32).layer(vocabulary).fp(32);
+	plan = plan.node(&[tensor("output_norm.weight"), tensor("output_norm.bias")]);
+	plan = if file.tensor("output.weight").is_some() { plan.node(&[tensor("output.weight")]) } else { plan.node(&[embedding.clone()]) };
+	let unread = file.tensors().iter().filter(|tensor| !used.contains(&tensor.name)).map(|tensor| &tensor.name).collect::<Vec<_>>();
+	assert!(unread.is_empty(), "unread {unread:?}");
+	assert!(plan.defaulted().is_empty());
+	// The public row lookup reads both embedding tables once. The compiled model
+	// evaluates all teacher-forced positions in one forward, with no replay.
+	let mut input = vec![0.0; width * length];
+	for (position, id) in ids.iter().enumerate() {
+		let token = file.row(&embedding, *id).unwrap();
+		let position_values = file.row(&positional, position).unwrap();
+		for channel in 0..width { input[channel * length + position] = f64::from(token[channel] as f32 + position_values[channel] as f32); }
+	}
+	let got = file.infer(&model, &plan, &input, width);
+	assert_eq!(got.len(), length * vocabulary);
+	let mut worst = 0.0f64;
+	for step in 0..steps {
+		let position = prompt - 1 + step;
+		let at = 24 + 4 * length + 4 * step * vocabulary;
+		let expected = reference[at..at + 4 * vocabulary].chunks_exact(4).map(|bytes| f64::from(f32::from_le_bytes(bytes.try_into().unwrap()))).collect::<Vec<_>>();
+		assert!(expected.iter().all(|value| value.is_finite()));
+		let range = expected.iter().copied().fold(f64::NEG_INFINITY, f64::max) - expected.iter().copied().fold(f64::INFINITY, f64::min);
+		let error = expected.iter().enumerate().map(|(channel, value)| {
+			let value = (got[channel * length + position] - value).abs();
+			if value.is_finite() { value } else { f64::INFINITY }
+		}).fold(0.0f64, f64::max) / range;
+		worst = worst.max(error);
+		println!("gpt2 step={step} position={position} max_error_of_range={error:.9}");
+	}
+	report.record("gpt2_layer_norm_logits", worst <= 0.1,
+		format!("steps={steps} logits={} worst_error_of_range={worst:.9} tensors={} defaulted={:?} unread={unread:?}", steps * vocabulary, used.len(), plan.defaulted()));
+}
+
 fn main() {
 	let root = PathBuf::from(environment("RECIPE_SUITE_ROOT"));
 	let work = PathBuf::from(environment("RECIPE_SUITE_WORK"));
@@ -219,6 +407,65 @@ fn main() {
 	let linear_source = root.join("data/linear.csv");
 	let multi_source = root.join("data/multi.csv");
 	let mut report = Report { checks: Vec::new() };
+	// Select the LayerNorm group while keeping the checks on the public API.
+	if let Ok(group) = std::env::var("RECIPE_SUITE_GROUP") && matches!(group.as_str(), "layer-norm" | "gpt2") {
+		if group == "layer-norm" { check_layer_norm(&mut report, &work); }
+		else { assert!(std::env::var_os("RECIPE_LAYER_NORM_GGUF").is_some(), "the GPT-2 group requires RECIPE_LAYER_NORM_GGUF"); }
+		check_gpt2_layer_norm(&mut report);
+		let failed = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect::<Vec<_>>();
+		write_document(&evidence, &format!("{{\"schema\":\"recipe-layer-norm/1\",\"executed\":{},\"failed\":{}}}", report.checks.len(), failed.len()));
+		assert!(failed.is_empty(), "layer normalization checks failed: {failed:?}");
+		println!("LAYER NORM PASS executed={}", report.checks.len());
+		return;
+	}
+	script_dependencies(&work, &mut report);
+
+	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
+	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
+		let rescaling = attention_mode == "--attention-rescale";
+		let positions = if rescaling { 2 } else { 4096 };
+		let attention = work.join("attention.gguf");
+		write_stepper_checkpoint(&attention, positions, if rescaling { 1.0 } else { 0.0 }, 1.0);
+		let attention_model = recipe.model().no(bias).embed(2, 1).fp(32).res([attn(1).fp(32).kv(1).fp(16)]).fp(32).layer(2).fp(32);
+		let attention_file = recipe.gguf(attention.to_str().expect("attention path is not UTF-8"));
+		let attention_placed = attention_file.place(&attention_model, positions as usize, &[]);
+		if rescaling {
+			// Scores 2 and 4 raise the maximum after accumulating a nonzero value.
+			let whole = attention_placed.prefill(&[0, 1]);
+			attention_placed.prefill(&[0]);
+			let stepped = attention_placed.step(1);
+			let expected = 2.0 + (1.0 + 2.0 * 2.0_f64.exp()) / (1.0 + 2.0_f64.exp());
+			let worst = worst_absolute(&whole, &[expected, -expected]).max(worst_absolute(&stepped, &[expected, -expected]));
+			report.record("attention_fp16_kv_wide_rescale", worst < 1e-6, format!("scores=2,4 worst_abs_err={worst:.9} tolerance=0.000001"));
+			assert!(worst < 1e-6, "fp16 KV storage rounded the attention value rescale: {worst}");
+		} else {
+			// Uniform attention averages alternating values 1 and 2; the residual adds the last input.
+			let ids: Vec<u32> = (0..4096).map(|position| (position % 2) as u32).collect();
+			let whole = attention_placed.prefill(&ids);
+			let prefix = attention_placed.prefill(&ids[..4094]);
+			let odd = attention_placed.step(0);
+			let even = attention_placed.step(1);
+			let expected_odd = (2048.0 + 2047.0 * 2.0) / 4095.0;
+			let worst = worst_absolute(&whole, &[3.5, -3.5]).max(worst_absolute(&prefix, &[3.5, -3.5]))
+				.max(worst_absolute(&odd, &[1.0 + expected_odd, -1.0 - expected_odd])).max(worst_absolute(&even, &[3.5, -3.5]));
+			report.record("attention_fp16_kv_wide_sum", worst < 1e-6, format!("positions=4096 worst_abs_err={worst:.9} tolerance=0.000001"));
+			assert!(worst < 1e-6, "fp16 KV storage rounded the attention value sum: {worst}");
+		}
+		return;
+	}
+	for (mode, config, name) in [
+		("--attention", None, "attention_fp16_kv_wide_sum"),
+		("--attention-rescale", None, "attention_fp16_kv_wide_rescale"),
+		("--attention", Some("llamacpp"), "attention_online_fp16_kv_wide_sum"),
+		("--attention-rescale", Some("llamacpp"), "attention_online_fp16_kv_wide_rescale"),
+	] {
+		let mut attention_command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
+		attention_command.arg(mode);
+		if let Some(config) = config { attention_command.env("RECIPE_CONFIG", config); }
+		let attention_check = attention_command.output().expect("cannot execute attention check");
+		report.record(name, attention_check.status.success(), String::from_utf8_lossy(&attention_check.stdout).trim().to_owned());
+		assert!(attention_check.status.success(), "{name} failed: {}", String::from_utf8_lossy(&attention_check.stderr));
+	}
 
 	// 1. A linear model recovers an exact linear relationship, checked against
 	//    the closed form rather than against a recorded value.
@@ -340,7 +587,34 @@ fn main() {
 	// 8. A per-layer embedding stepper: a whole sequence, a prefill, and a
 	//    prefill followed by single steps must produce the same logits bits.
 	let stepper = work.join("stepper.gguf");
-	write_stepper_checkpoint(&stepper);
+	write_stepper_checkpoint(&stepper, 160, 0.0, 0.0);
+	let score_model = recipe.model().no(bias).embed(2, 1).fp(64).layer(2).fp(64).scale(100.0).fp(64);
+	let score_data = recipe.data(stepper.to_str().expect("score path is not UTF-8"));
+	let scored = recipe.infer().score_ids([0, 1, 0, 1]).run(&score_model, &score_data);
+	let score = scored.score.as_ref().expect("scoring returned no score");
+	let expected = [-200.0, 0.0, -200.0];
+	let token_error = worst_absolute(&score.tokens.iter().map(|token| token.logprob).collect::<Vec<_>>(), &expected);
+	let words_sum = score.words.iter().map(|word| word.logprob).sum::<f64>();
+	let underflows = (-200.0_f32).exp() == 0.0 && score.tokens[0].logprob.is_finite();
+	let metadata = score.tokens.iter().map(|token| (token.id, token.piece.as_str(), token.rank)).collect::<Vec<_>>() == [(1, "b", 2), (0, "a", 1), (1, "b", 2)];
+	let word = score.words.len() == 1 && score.words[0].text == "abab" && score.words[0].tokens == 3;
+	let aggregate = score.logprob == -400.0 && words_sum == score.logprob && score.perplexity == (400.0_f64 / 3.0).exp();
+	report.record("teacher_forced_score", token_error < 1e-12 && metadata && word && aggregate && underflows && scored.requests == 0,
+		format!("tokens={} max_logprob_error={token_error:.3e} word_sum={words_sum} f32_underflow={underflows} requests={}", score.tokens.len(), scored.requests));
+	let without_bos = recipe.infer().score_ids([1, 0, 1]).run(&score_model, &score_data).score.expect("token ids without BOS could not be scored");
+	let without_bos_ok = without_bos.tokens.len() == 2 && without_bos.tokens[0].id == 0 && without_bos.tokens[1].id == 1 && without_bos.logprob == -200.0;
+	report.record("score_ids_without_bos", without_bos_ok, format!("tokens={} logprob={}", without_bos.tokens.len(), without_bos.logprob));
+	let grouped = TextScore::from_logits(&[100.0, 200.0, 100.0, 0.0, -100.0, -200.0, -100.0, 0.0], 2, 4,
+		&[vec![0], vec![1, 0], vec![1]], |ids| ids.iter().map(|id| if *id == 0 { 'a' } else { 'b' }).collect()).expect("word groups could not be scored");
+	let grouped_ok = grouped.words.len() == 2 && grouped.words[0].text == "ba" && grouped.words[0].tokens == 2 && grouped.words[0].logprob == -200.0
+		&& grouped.words[1].text == "b" && grouped.words[1].tokens == 1 && grouped.words[1].logprob == -200.0 && grouped.logprob == -400.0;
+	report.record("score_word_groups", grouped_ok, format!("words={} logprob={}", grouped.words.len(), grouped.logprob));
+	let offset_score = TextScore::from_logits(&[1e16; 6], 2, 3, &[vec![0, 1, 0]], |_| String::new()).expect("constant logits could not be scored");
+	let offset_error = offset_score.tokens.iter().map(|token| (token.logprob + 2.0_f64.ln()).abs()).fold(0.0_f64, f64::max);
+	report.record("score_logit_offset", offset_error == 0.0, format!("offset=1e16 max_logprob_error={offset_error:.3e}"));
+	let dimensions = TextScore::from_logits(&[], usize::MAX, 2, &[vec![0, 1]], |_| String::new()).is_err();
+	let invalid_id = TextScore::from_logits(&[0.0; 4], 2, 2, &[vec![2, 0]], |_| String::new()).is_err();
+	report.record("score_invalid_input", dimensions && invalid_id, format!("dimension_overflow={dimensions} invalid_first_id={invalid_id}"));
 	let file = recipe.gguf(stepper.to_str().expect("stepper path is not UTF-8"));
 	let table = file.ngram();
 	let gate = layer(1).fp(64).silu().fp(64);
@@ -355,6 +629,17 @@ fn main() {
 	let stream = recipe.model().no(bias).embed(2, 1).fp(64).ple(&table).ple_math(embedding_math).fp(64);
 	let stepped_model = stream.res([attn(1).fp(64)]).fp(64).res([(gate * up).fp(64), layer(1).fp(64)]).fp(64).layer(2).fp(64);
 	let placed = file.place(&stepped_model, 160, &[]);
+	let memory = placed.memory();
+	let memory_total: usize = memory.iter().map(|row| row.total().expect("invalid placement memory total")).sum();
+	let resident_total: usize = placed.resident_bytes().iter().sum();
+	report.record("placed_memory_matches_resident", memory_total == resident_total, format!("memory_bytes={memory_total} resident_bytes={resident_total} devices={}", placed.resident_bytes().len()));
+	if let Ok(expected) = std::env::var("RECIPE_SUITE_EXCHANGE_BYTES") {
+		let expected: usize = expected.parse().expect("RECIPE_SUITE_EXCHANGE_BYTES is not an unsigned integer");
+		let matches = memory.first().zip(memory.get(1)).is_some_and(|(owner, peer)| {
+			owner.values == peer.values + expected && owner.total().unwrap() == peer.total().unwrap() + expected
+		});
+		report.record("placed_exchange_bytes", matches, format!("expected_bytes={expected} values={:?} resident_bytes={:?}", memory.iter().map(|row| row.values).collect::<Vec<_>>(), placed.resident_bytes()));
+	}
 	let ids: Vec<u32> = (0..160).map(|index| (index % 2) as u32).collect();
 	let whole = placed.infer(&ids.iter().map(|id| f64::from(*id)).collect::<Vec<_>>());
 	let direct = placed.prefill(&ids[..13]);
@@ -374,13 +659,16 @@ fn main() {
 	// 9. A gated delta model trains at each precision: it is not refused, its loss is finite and falls,
 	//    and the same seed repeats the report bits.
 	for (name, bits) in [("delta_fp32", 32_u8), ("delta_fp16", 16_u8)] {
-		let delta = recipe.model().layer(32).fp(bits).delta(1, 2).fp(bits).keys(1, 32).values(32).out(32).delta_norms(l2, rms).delta_activations(Activation::Silu, Activation::Sigmoid).delta_gates(Activation::Softplus, Activation::Sigmoid).layer(1).fp(bits).loss(mse);
+		let delta = recipe.model().layer(32).fp(bits).delta(1, 2).fp(bits).keys(1, 32).values(32).delta_norms(l2, rms).delta_activations(Activation::Silu, Activation::Sigmoid).delta_gates(Activation::Softplus, Activation::Sigmoid).layer(1).fp(bits).loss(mse);
 		let first = recipe.train().seed(SEED).lr(DELTA_RATE).epochs(DELTA_EPOCHS).run(&delta, &multi);
 		let second = recipe.train().seed(SEED).lr(DELTA_RATE).epochs(DELTA_EPOCHS).run(&delta, &multi);
 		let falls = first.initial_loss().is_finite() && first.final_loss().is_finite() && first.final_loss() < first.initial_loss();
 		let repeats = first.initial_loss().to_bits() == second.initial_loss().to_bits() && first.final_loss().to_bits() == second.final_loss().to_bits() && prediction_bits(first.predictions()) == prediction_bits(second.predictions());
 		report.record(name, falls && repeats, format!("initial_loss={:.9} final_loss={:.9} final_bits={:016x} repeats={repeats}", first.initial_loss(), first.final_loss(), first.final_loss().to_bits()));
 	}
+
+	check_layer_norm(&mut report, &work);
+	check_gpt2_layer_norm(&mut report);
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
@@ -397,6 +685,17 @@ fn main() {
 	let measured = !stamps.is_empty() && stamps.iter().all(|field| field.split_once(':').is_some_and(|(_, ticks)| ticks.parse::<u64>().is_ok()))
 		&& seconds.is_some_and(|seconds| seconds.is_finite() && seconds > 0.0) && window.is_some_and(|line| line.contains("device=")) && clocks.is_some_and(|line| line.contains("device="));
 	report.record("traced_window_and_step", unchanged && measured, format!("output_bits_equal={unchanged} node_clocks={} window_seconds={seconds:?}", stamps.len()));
+	// The same step names, for every node, the grid barriers it passed and the time from each one's first arrival to its last.
+	let barriers = trace.lines().rev().find(|line| line.starts_with("barriers window 159..160 ")).unwrap_or_default();
+	let pairs = barriers.split_whitespace().filter_map(|field| {
+		let (name, pair) = field.split_once(':')?;
+		let (count, spread) = pair.split_once('/')?;
+		Some((name, count.parse::<i64>().ok()?, spread.parse::<i64>().ok()?))
+	}).collect::<Vec<_>>();
+	let (nodes, total) = pairs.split_at(pairs.len().saturating_sub(1));
+	let summed = nodes.iter().fold((0, 0), |sum, (_, count, spread)| (sum.0 + count, sum.1 + spread));
+	let counted = summed.0 > 0 && summed.1 >= 0 && nodes.iter().all(|(_, count, spread)| *count >= 0 && *spread >= 0) && total.first().is_some_and(|(name, count, spread)| *name == "total" && (*count, *spread) == summed);
+	report.record("traced_barrier_spread", counted, format!("nodes={} barriers={} spread={}", nodes.len(), summed.0, summed.1));
 	report.record("single_device_has_no_exchange", !trace.lines().any(|line| line.starts_with("exchange phase ")), "ordinary placement has no exchange phase records".to_owned());
 
 	let failed: Vec<&str> = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect();

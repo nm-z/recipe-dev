@@ -1419,6 +1419,7 @@ struct ScheduleRat {
 	gpu: &'static Gpu,
 	samples: Vec<f64>,
 	seconds: Vec<f64>,
+	repeat: RepeatPenalty,
 }
 
 impl ScheduleRat {
@@ -1441,7 +1442,7 @@ impl ScheduleRat {
 		};
 		let model = recipe.model().layer(config.surrogate_width).arithmetic(config.precision).tanh().arithmetic(config.precision).layer(SCHEDULE_RAT_ACTION).arithmetic(config.precision);
 		let proposer = compile(&model, &data, &data.targets, 1, gpu, config, true)?;
-		Ok(Self { proposer, gpu, samples: Vec::new(), seconds: Vec::new() })
+		Ok(Self { proposer, gpu, samples: Vec::new(), seconds: Vec::new(), repeat: RepeatPenalty::new(config.rat_repeat_penalty, config.rat_repeat_window)? })
 	}
 
 	fn observe(&mut self, candidate: &ScheduleCandidate, seconds: f64) -> Result<()> {
@@ -1533,17 +1534,26 @@ impl ScheduleRat {
 		tape.forward(ForwardMode::Inference)?;
 		let proposals = tape.predictions()?;
 		require(proposals.len() == groups.len() * SCHEDULE_RAT_ACTION, "native RAT proposer output has the wrong shape")?;
-		Ok(groups
-			.iter()
-			.enumerate()
-			.map(|(group, value)| {
-				let proposal = &proposals[group * SCHEDULE_RAT_ACTION..(group + 1) * SCHEDULE_RAT_ACTION];
-				value.unmeasured.iter().enumerate().min_by(|left, right| {
-					distance(proposal, &schedule_candidate_features(&value.candidates[*left.1]))
-						.total_cmp(&distance(proposal, &schedule_candidate_features(&value.candidates[*right.1])))
-				}).map(|(position, _)| position)
-			})
-			.collect())
+		// Closer to the proposal is more favorable; a candidate that repeats a recent pick is penalized.
+		let mut picks = Vec::with_capacity(groups.len());
+		for (group, value) in groups.iter().enumerate() {
+			let proposal = &proposals[group * SCHEDULE_RAT_ACTION..(group + 1) * SCHEDULE_RAT_ACTION];
+			let mut best: Option<(usize, f64, f64)> = None;
+			for (position, candidate) in value.unmeasured.iter().enumerate() {
+				let features = schedule_candidate_features(&value.candidates[*candidate]);
+				let distance = distance(proposal, &features);
+				let favor = self.repeat.candidate_favor(&features, 1.0 / (1.0 + distance), value.candidates.len());
+				if favor == 0.0 { continue; }
+				if best.is_none_or(|(_, score, previous)| favor > score || (favor == score && distance < previous)) {
+					best = Some((position, favor, distance));
+				}
+			}
+			if let Some((position, _, _)) = best {
+				self.repeat.push(&schedule_candidate_features(&value.candidates[value.unmeasured[position]]));
+			}
+			picks.push(best.map(|(position, _, _)| position));
+		}
+		Ok(picks)
 	}
 }
 struct ScheduleMeasurement {
@@ -1771,10 +1781,10 @@ pub(crate) struct NativeLayout {
 	/// device clock per node, written by thread 0 as each node begins; a
 	/// traced forward reads them back and logs the time between nodes.
 	pub clocks: Option<usize>,
-	/// Under a traced run on an NVIDIA device, the byte offset in the context
-	/// buffer of two i64 values the kernel writes as a forward ends: how many grid
-	/// barriers it executed and, summed over them, the nanoseconds from the first
-	/// workgroup's arrival to the last's. A traced forward reads them back.
+	/// Under a traced run, the byte offset in the context arena of two i64 words
+	/// for the forward's entry and two after each node: the grid barriers the
+	/// program has passed so far, and the sum over them of the device clock from
+	/// the first workgroup's arrival to the last's.
 	pub barriers: Option<usize>,
 	/// Five device timestamps per exchange under a trace: entry, completed
 	/// writes, posted flag, completed peer wait, and post-grid acquire.
@@ -2077,6 +2087,34 @@ fn align(value: usize, boundary: usize) -> Result<usize> {
 fn encode_floats(values: &[f64], precision: Compute) -> Vec<u8> {
 	let bytes = precision.bytes();
 	values.iter().flat_map(|value| precision.pack(*value).to_le_bytes().into_iter().take(bytes)).collect()
+}
+
+/// Store a multi-output batch in prediction order, followed by its label
+/// count and a permutation with the observed components first. Reduction
+/// visits just that prefix. The backward pass clears the remaining seeds.
+fn encode_targets(values: &[f64], width: usize, precision: Compute) -> Result<(Vec<u8>, usize)> {
+	if values.is_empty() { return Ok((encode_floats(&[0.0], precision), 0)); }
+	if width == 1 { return Ok((encode_floats(values, precision), values.len())); }
+	narrow(values.len(), "target components")?;
+	let mut indices = vec![0_u32; values.len()];
+	let (mut count, mut tail) = (0, values.len());
+	let mut dense = Vec::with_capacity(values.len());
+	for (index, &value) in values.iter().enumerate() {
+		if value.is_finite() {
+			indices[count] = index as u32;
+			count += 1;
+			dense.push(value);
+		} else {
+			tail -= 1;
+			indices[tail] = index as u32;
+			dense.push(0.0);
+		}
+	}
+	require(count > 0, "target batch has no observed components")?;
+	let mut bytes = encode_floats(&dense, precision);
+	bytes.extend((count as u32).to_le_bytes());
+	bytes.extend(indices.into_iter().flat_map(u32::to_le_bytes));
+	Ok((bytes, count))
 }
 
 /// The stored representation a packed node keeps, or `None` when the node decodes at
@@ -2480,8 +2518,7 @@ impl NativeLayout {
 		let clocks = if tracing() || tuned || (inference && timed) {
 			Some(context_plan.allocate(&[(checked_mul(graph.nodes.len().max(1) + 1, 8, "node clocks")?, BufferLifetime::Retained)], 8, 0, false)?)
 		} else { None };
-		// Only the inference forward reads the barrier measurement back.
-		let barriers = if tracing() && inference { Some(context_plan.allocate(&[(16, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
+		let barriers = if tracing() { Some(context_plan.allocate(&[(checked_mul(graph.nodes.len() + 1, 16, "node barriers")?, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		let exchange_clocks = graph.nodes.iter().map(|node| {
 			if tracing() && node.op == Primitive::Exchange {
 				context_plan.allocate(&[(40, BufferLifetime::Retained)], 8, 0, false).map(Some)
@@ -2775,11 +2812,12 @@ impl NativeModelIr {
 			if !inference && NativePrecision::new(node.precision, node.acc)?.state != node.precision {
 				require(node.block_kind != "recur_body" && recurrent_body_regions(graph, node, rows, false, 0)?.is_none(), format!("{} has no accumulator-width backward kernel for a custom recurrent body in {} yet", node.identity(index), node.precision.label()))?;
 			}
-			if inference && matches!(node.int_bits, 16 | 32) {
+			let int_conv = node.op == Primitive::Contraction && node.argument[0] != 0.0 && node.int_bits == 8;
+			if inference && (int_conv || matches!(node.int_bits, 16 | 32)) {
 				let storage = packed_weight(graph, index, true).ok_or_else(|| RecipeError::new(format!("{} int{} requires packed int8 weights", node.identity(index), node.int_bits)))?;
 				require(!storage.segments.is_empty() && storage.segments.iter().all(|(format, _)| format.spec().is_some_and(|spec| spec.codec == StorageCodec::Q8_0)), format!("{} int{} requires only int8 Q8_0 blocks after load conversion", node.identity(index), node.int_bits))?;
 			}
-			if !inference || node.int_bits == 0 || node.int_bits == 32 {
+			if !inference || int_conv || node.int_bits == 0 || node.int_bits == 32 {
 				continue;
 			}
 			let needed = node.input.channels.div_ceil(32).saturating_mul(32 * usize::from(node.int_bits.max(8) / 8) + NativePrecision::new(node.precision, node.acc)?.state.bytes());
@@ -2990,7 +3028,7 @@ fn link_variant(module: &str, text: &str, suffix: &str) -> String {
 	// thread-local barrier state the entry initializes: one copy serves every
 	// variant, so the variant's own definitions of it go and its calls resolve
 	// to the module's.
-	let shared = |name: &str| name.starts_with("recipe.cpu.") || name == "grid_barrier" || name == "global_id" || name == "recipe.workgroup.size.x" || name == "recipe.wavefront.width";
+	let shared = |name: &str| name.starts_with("recipe.cpu.") || name.starts_with("grid_") || name == "global_id" || name == "recipe.workgroup.size.x" || name == "recipe.wavefront.width";
 	let mut renamed = text.to_owned();
 	for name in names.iter().filter(|name| shared(name)) {
 		renamed = strip_definition(renamed, name);
@@ -3032,16 +3070,25 @@ fn link_variant(module: &str, text: &str, suffix: &str) -> String {
 	out
 }
 
-fn template_path(mapping: &str, suffix: &str) -> Result<PathBuf> {
-	let key = if suffix.is_empty() { "default" } else { suffix };
-	let path = mapping
-		.split(';')
-		.find_map(|entry| entry.split_once('=').filter(|(name, _)| *name == key).map(|(_, path)| PathBuf::from(path)))
-		.ok_or_else(|| RecipeError::new(format!("native LLVM template {key:?} is absent")))?;
+static TEMPLATES: &[(&str, &str, &str, std::ops::Range<usize>)] = include!(concat!(env!("OUT_DIR"), "/template-index.rs"));
+
+fn template_source(backend: &str, key: &str) -> Result<String> {
+	let key = if key.is_empty() { "default" } else { key };
+	let (_, _, name, span) = TEMPLATES.iter().find(|(target, variant, ..)| *target == backend && *variant == key)
+		.ok_or_else(|| RecipeError::new(format!("native LLVM template {backend}/{key} is absent")))?;
 	if let Some(root) = std::env::var_os("RECIPE_TEMPLATE_ROOT") {
-		return Ok(PathBuf::from(root).join(path.file_name().ok_or_else(|| RecipeError::new("native template has no filename"))?));
+		let path = PathBuf::from(root).join(name);
+		return fs::read_to_string(&path).map_err(|error| RecipeError::new(format!("cannot read native LLVM template {}: {error}", path.display())));
 	}
-	Ok(path)
+	let lines = include_str!(concat!(env!("OUT_DIR"), "/template-lines"));
+	let spans = include_bytes!(concat!(env!("OUT_DIR"), "/template-spans"));
+	let mut ir = String::new();
+	for run in spans[span.clone()].chunks_exact(8) {
+		let begin = u32::from_le_bytes(run[..4].try_into().unwrap()) as usize;
+		let end = u32::from_le_bytes(run[4..].try_into().unwrap()) as usize;
+		ir.push_str(&lines[begin..end]);
+	}
+	Ok(ir)
 }
 
 fn backend_template(backend: Backend, precision: NativePrecision, matrix: Option<NativeMatrix>, kv: Option<Compute>) -> Result<String> {
@@ -3054,13 +3101,13 @@ fn backend_template(backend: Backend, precision: NativePrecision, matrix: Option
 	let base = if precision.source == "default" && !cache.is_empty() { "" } else { precision.source };
 	let suffix = format!("{base}{cache}");
 	let suffix = suffix.as_str();
-	let mapping = match backend {
-		Backend::Cpu => option_env!("RECIPE_CPU_IR").ok_or_else(|| RecipeError::new("CPU native LLVM templates are unavailable"))?,
-		Backend::Amd => option_env!("RECIPE_AMD_IR").ok_or_else(|| RecipeError::new("AMD native LLVM templates are unavailable"))?,
-		Backend::Nvidia => option_env!("RECIPE_NV_IR").ok_or_else(|| RecipeError::new("NVIDIA native LLVM templates are unavailable"))?,
+	let target = match backend {
+		Backend::Cpu => "cpu",
+		Backend::Amd => "amd",
+		Backend::Nvidia => "nv",
 	};
 	let key = matrix.map_or_else(|| suffix.to_owned(), |method| format!("{}{suffix}", method.key()));
-	let mut ir = fs::read_to_string(template_path(mapping, &key)?).map_err(|error| RecipeError::new(format!("cannot read native LLVM template: {error}")))?;
+	let mut ir = template_source(target, &key)?;
 	// Share NVIDIA contraction bodies to reduce PTX size and driver compilation time.
 	ir = ir.replace("RECIPE_CONTRACTION_BODY", if matches!(backend, Backend::Nvidia | Backend::Amd) { "#3" } else { "#1" });
 	Ok(ir)
@@ -3363,11 +3410,15 @@ fn prune_internal_definitions(mut ir: String) -> String {
 	ir
 }
 
-fn barrier(backend: Backend) -> &'static str {
-	match backend {
-		Backend::Cpu => "call void @recipe.cpu.barrier()\n",
-		Backend::Amd | Backend::Nvidia => "call void @grid_barrier(i32 %threads)\n",
-	}
+fn barrier(_: Backend) -> &'static str {
+	"call void @grid_barrier(i32 %threads)\n"
+}
+
+/// Copies the grid's barriers and arrival spreads so far into the two i64 words
+/// at `slot`. Thread 0 has not arrived at the next barrier, so none adds to them.
+fn barrier_stamp(backend: Backend, prefix: &str, slot: usize) -> String {
+	let pointer = pointer_type(backend);
+	format!("%{prefix}.zero = icmp eq i32 %tid, 0\nbr i1 %{prefix}.zero, label %{prefix}.mark, label %{prefix}.done\n{prefix}.mark:\n%{prefix}.words = call {pointer} @grid_words()\n%{prefix}.from = getelementptr i64, {pointer} %{prefix}.words, i64 3\n%{prefix}.value = load <2 x i64>, {pointer} %{prefix}.from, align 8\n%{prefix}.ptr = getelementptr i8, {pointer} %contexts, i64 {slot}\nstore <2 x i64> %{prefix}.value, {pointer} %{prefix}.ptr, align 8\nbr label %{prefix}.done\n{prefix}.done:\n")
 }
 
 fn clock_stamp(backend: Backend, prefix: &str, slot: usize) -> String {
@@ -4523,7 +4574,9 @@ impl NativeModelIr {
 			}
 			if blocked && block != Some(plan.node.block_index) {
 				block = Some(plan.node.block_index);
-				ir.push_str(&format!("{BLOCK_MARK}{}\n", plan.node.block_index));
+				// Appended graphs can restart their block numbering. The first
+				// node of each run is unique across the entire composed model.
+				ir.push_str(&format!("{BLOCK_MARK}{index}\n"));
 			}
 			let mut pointers = self.emit_pointers(backend, index, plan, reverse, &mut ir)?;
 			let node = &plan.node;
@@ -4537,6 +4590,20 @@ impl NativeModelIr {
 			self.emit_casts(backend, index, reverse, &window, &mut pointers, &mut ir)?;
 			let (begin, span) = (&window.begin, &window.span);
 			match (reverse, node.op) {
+				(false, Primitive::Contraction) if self.inference && node.int_bits == 8 && node.argument[0] != 0.0 => {
+					let kernel = integer_argument(node.argument[0], "convolution kernel")?;
+					let terms = narrow(checked_mul(node.input.channels, kernel as usize, "int8 convolution window")?, "int8 convolution window")?;
+					let pointer = pointer_type(backend);
+					emit_runtime_window_loop(&mut ir, index, "conv8", node.output, &window, |ir, _, wide| {
+						ir.push_str(&format!(
+							"call void @convolution_int8_body{v}({pointer} {source}, {pointer} {weights}, {pointer} {output}, i64 {wide}, i64 {row}, i32 {length}, i32 {filters}, i32 {positions}, i32 {kernel}, i32 {terms}, i32 {step}, i32 {decode}, i1 {bias}, i1 {relu})\n",
+							source = pointers.source, weights = pointers.weights, output = pointers.value,
+							row = node.input.elements(), length = node.input.length, filters = node.output.channels, positions = node.output.length,
+							step = node.int_step, decode = plan.decode(index), bias = node.argument[2] == 0.0, relu = node.argument[1] == 1.0,
+						));
+					})?;
+					ir.push_str(barrier(backend));
+				}
 				// A float sum over a stored format, one row at a time: the packed body.
 				// A weight that joins formats a row at a time takes it once per format.
 				(false, Primitive::Contraction)
@@ -5073,7 +5140,8 @@ impl NativeModelIr {
 					let node = &self.graph.nodes[index];
 					let extent = self.schedule.attention[index].ok_or_else(|| RecipeError::new("native attention schedule is absent"))?;
 					let heads = integer_argument(node.argument[0], "attention heads")?;
-					let online_order = self.inference && self.graph.profile.online_softmax;
+					let online_order = self.inference && self.graph.profile.online_softmax != AttentionOrder::Full;
+					let round_values = self.graph.profile.online_softmax == AttentionOrder::OnlineKv;
 					require(!online_order || node.output.channels <= 256 * heads.max(1) as usize, "online attention head width exceeds 256")?;
 					let attention = if !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
 					let geometry = self.indexer_geometry(index)?;
@@ -5141,7 +5209,7 @@ impl NativeModelIr {
 					} else {
 						(extent.m.to_string(), extent.n.to_string())
 					};
-					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i32 {buffer_length}, i32 {buffer_origin}") } else { String::new() }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
+					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}") } else { String::new() }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
 					if fast_attention {
 						let prefix = format!("n{index}.attention.step");
 						let kv_heads = integer_argument(node.argument[1], "attention key-value heads")?;
@@ -5846,7 +5914,7 @@ impl NativeModelIr {
 								width: normalize_width(node),
 								span: normalize_span(node),
 								weight,
-								shift: node.parameters == 2 * normalize_span(node),
+								shift: mode == program_ir::NormalizeMode::Layer && node.parameters == 2 * normalize_span(node),
 								mode,
 								prefix: &prefix,
 							},
@@ -5999,6 +6067,14 @@ impl NativeModelIr {
 								};
 								ir.push_str(&format!("%{weight_prefix}.normalized.state = call {st} @recipe.state.from.model{v}({ty} {})\n", fragment.value));
 								ir.push_str(&format!("%{weight_prefix}.product = call {st} @recipe.state.mul{v}({st} {delta_value}, {st} {normalized})\n{live}%{weight_prefix}.contribution = select i1 %{weight_prefix}.live, {st} %{weight_prefix}.product, {st} {zero}\n%{weight_prefix}.column.channel = select i1 %{weight_prefix}.live, i64 %{weight_prefix}.normalize.channel, i64 0\n%{weight_prefix}.partition.row.wide = zext i32 {row} to i64\n%{weight_prefix}.column = add i64 %{weight_prefix}.partition.row.wide, %{weight_prefix}.column.channel\n%{weight_prefix}.column.ptr = getelementptr inbounds {st}, {pointer} {scratch}, i64 %{weight_prefix}.column\n%{weight_prefix}.column.value = load {st}, {pointer} %{weight_prefix}.column.ptr, align {align}\n%{weight_prefix}.column.next = call {st} @recipe.state.add{v}({st} %{weight_prefix}.column.value, {st} %{weight_prefix}.contribution)\nstore {st} %{weight_prefix}.column.next, {pointer} %{weight_prefix}.column.ptr, align {align}\n", normalized = format!("%{weight_prefix}.normalized.state"), align = alignment(st), row = row));
+								if mode == program_ir::NormalizeMode::Layer && node.parameters == 2 * normalize_span(node) {
+									// The shift gradient is the delta itself, summed per channel into the columns after the scales.
+									ir.push_str(&format!(
+										"%{weight_prefix}.shift.contribution = select i1 %{weight_prefix}.live, {st} {delta_value}, {st} {zero}\n%{weight_prefix}.shift.column = add i64 %{weight_prefix}.column, {span}\n%{weight_prefix}.shift.ptr = getelementptr inbounds {st}, {pointer} {scratch}, i64 %{weight_prefix}.shift.column\n%{weight_prefix}.shift.value = load {st}, {pointer} %{weight_prefix}.shift.ptr, align {align}\n%{weight_prefix}.shift.next = call {st} @recipe.state.add{v}({st} %{weight_prefix}.shift.value, {st} %{weight_prefix}.shift.contribution)\nstore {st} %{weight_prefix}.shift.next, {pointer} %{weight_prefix}.shift.ptr, align {align}\n",
+										span = normalize_span(node),
+										align = alignment(st)
+									));
+								}
 							},
 						)?;
 						ir.push_str(barrier(backend));
@@ -6014,6 +6090,9 @@ impl NativeModelIr {
 			// work rather than the next node's entry or the prior node's tail.
 			if let Some(clocks) = self.layout.clocks.filter(|_| !reverse) {
 				ir.push_str(&clock_stamp(backend, &format!("clk.n{index}"), clocks + index * 8));
+			}
+			if let Some(barriers) = self.layout.barriers.filter(|_| !reverse) {
+				ir.push_str(&barrier_stamp(backend, &format!("met.n{index}"), barriers + (index + 1) * 16));
 			}
 			if reverse {
 				self.emit_cast_adjoints(backend, index, &mut ir)?;
@@ -7512,7 +7591,7 @@ impl NativeModelIr {
 	}
 
 	/// The K-quant planes of a packed sum on the block path: one or two planes
-	/// of Q4_K (kind 1) or Q6_K (kind 2), the second plane's rows after the
+	/// of Q4_K (kind 1), Q6_K (kind 2) or Q5_K (kind 3), the second plane's rows after the
 	/// first's. Empty for a sum that takes another path.
 	fn block_planes(&self, backend: Backend, plan: &NodePlan) -> Vec<(u8, usize)> {
 		if !self.inference || !self.block_dot_fits(backend, plan) {
@@ -7529,6 +7608,7 @@ impl NativeModelIr {
 			let kind = match spec.codec {
 				StorageCodec::Q4K => 1,
 				StorageCodec::Q6K => 2,
+				StorageCodec::Q5K => 3,
 				_ => return Vec::new(),
 			};
 			if count % plan.node.input.channels != 0 {
@@ -7548,7 +7628,7 @@ impl NativeModelIr {
 			let node = index + 1;
 			let kind = |plane: usize| planes.get(plane).map_or(0, |(kind, _)| *kind);
 			let first_rows = planes[0].1 / plan.node.input.channels;
-			let first_bytes = planes[0].1 / 256 * if planes[0].0 == 1 { 144 } else { 210 };
+			let first_bytes = planes[0].1 / 256 * match planes[0].0 { 1 => 144, 3 => 176, _ => 210 };
 			kind_arms.push_str(&format!("i32 {node}, label %kind.n{node}\n"));
 			kind_bodies.push_str(&format!("kind.n{node}:\n%kind.n{node}.first = icmp eq i32 %plane, 0\n%kind.n{node}.value = select i1 %kind.n{node}.first, i32 {}, i32 {}\nret i32 %kind.n{node}.value\n", kind(0), kind(1)));
 			row_arms.push_str(&format!("i32 {node}, label %rows.n{node}\n"));
@@ -7565,7 +7645,7 @@ impl NativeModelIr {
 		let mut arms = String::new();
 		if self.inference {
 			for (index, plan) in self.plans.iter().enumerate() {
-				let q4k = self.block_planes(backend, plan).iter().any(|(kind, _)| *kind == 1);
+				let q4k = self.block_planes(backend, plan).iter().any(|(kind, _)| matches!(*kind, 1 | 3));
 				if q4k {
 					arms.push_str(&format!("i32 {}, label %q4k.yes\n", index + 1));
 				}
@@ -8206,14 +8286,6 @@ impl NativeModelIr {
 		} else if nvidia_widen {
 			ir = nvidia_float_dot4_helpers(ir, &self.variants);
 		}
-		// A traced run's grid barrier also measures the spread of its arrivals.
-		let barriers = self.layout.barriers.filter(|_| backend == Backend::Nvidia);
-		if barriers.is_some() {
-			let mapping = option_env!("RECIPE_NV_IR").ok_or_else(|| RecipeError::new("NVIDIA native LLVM templates are unavailable"))?;
-			let traced = fs::read_to_string(template_path(mapping, "barrier-traced")?).map_err(|error| RecipeError::new(format!("cannot read traced grid barrier template: {error}")))?;
-			ir = strip_definition(ir, "grid_barrier");
-			ir.push_str(&traced);
-		}
 		let quantized_definitions = self.emit_quantized_decoders(backend)?;
 		let weight_decode = self.emit_weight_decode(backend)?;
 		let source_decode = self.emit_source_decode(backend)?;
@@ -8245,6 +8317,7 @@ impl NativeModelIr {
 		let (kernel, thread) = native_entry(backend)?;
 		let timing_start = |prefix: &str, slot: usize| format!("%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.write, label %{prefix}.done\n{prefix}.write:\n%{prefix}.clock = call i64 @recipe.clock()\n%{prefix}.base = getelementptr i8, {pointer} %contexts, i64 {slot}\nstore i64 %{prefix}.clock, {pointer} %{prefix}.base, align 8\nbr label %{prefix}.done\n{prefix}.done:\n");
 		let timing_end = |prefix: &str, slot: usize| format!("%{prefix}.clock = call i64 @recipe.clock()\n%{prefix}.base = getelementptr i8, {pointer} %contexts, i64 {slot}\n%{prefix}.prior = atomicrmw umax {pointer} %{prefix}.base, i64 %{prefix}.clock monotonic\n");
+		let barriers_start = self.layout.barriers.map(|slot| barrier_stamp(backend, "met.start", slot)).unwrap_or_default();
 		let inference_forward = self.emit_fixed_primitives(backend, matrix.is_some(), false, false)?;
 		let mut body = String::new();
 		let forward_args = format!("{pointer} %samples, {pointer} %weights, {pointer} %values, {pointer} %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end");
@@ -8252,27 +8325,17 @@ impl NativeModelIr {
 		body.push_str(&blocks.definitions);
 		body.push_str(&format!("define internal void @recipe_model_inference_forward_body({forward_args}) #1 {{\nentry:\n%tid = {thread}\n"));
 		body.push_str(&timing_start("timing.inference.start", self.layout.timing));
-		if barriers.is_some() {
-			// The first thread clears the step's barrier count and total spread; no
-			// barrier releases before it arrives at one.
-			body.push_str("%barriers.start.leader = icmp eq i32 %tid, 0\nbr i1 %barriers.start.leader, label %barriers.start.write, label %barriers.start.done\nbarriers.start.write:\nstore atomic i64 0, ptr addrspace(1) @grid.barriers monotonic, align 8\nstore atomic i64 0, ptr addrspace(1) @grid.spread monotonic, align 8\nbr label %barriers.start.done\nbarriers.start.done:\n");
-		}
+		body.push_str(&barriers_start);
 		body.push_str(&prelude);
 		body.push_str(&blocks.calls);
 		body.push_str(&self.emit_last_column(backend)?);
-		if let Some(at) = barriers {
-			// Every barrier has released by the time the first thread leaves the last.
-			body.push_str(&format!(
-				"%barriers.end.leader = icmp eq i32 %tid, 0\nbr i1 %barriers.end.leader, label %barriers.end.write, label %barriers.end.done\nbarriers.end.write:\n%barriers.count = load atomic i64, ptr addrspace(1) @grid.barriers monotonic, align 8\n%barriers.spread = load atomic i64, ptr addrspace(1) @grid.spread monotonic, align 8\n%barriers.count.ptr = getelementptr i8, {pointer} %contexts, i64 {at}\nstore i64 %barriers.count, {pointer} %barriers.count.ptr, align 8\n%barriers.spread.ptr = getelementptr i8, {pointer} %contexts, i64 {next}\nstore i64 %barriers.spread, {pointer} %barriers.spread.ptr, align 8\nbr label %barriers.end.done\nbarriers.end.done:\n",
-				next = at + 8
-			));
-		}
 		body.push_str(&timing_end("timing.inference.end", self.layout.timing + 8));
 		body.push_str("ret void\n}\n");
 		if loss.is_some() {
 			let training_forward = self.emit_fixed_primitives(backend, matrix.is_some(), false, true)?;
 			body.push_str(&format!("define internal void @recipe_model_training_forward_body({forward_args}) #3 {{\nentry:\n%tid = {thread}\n"));
 			body.push_str(&timing_start("timing.training.start", self.layout.timing));
+			body.push_str(&barriers_start);
 			body.push_str(&training_forward);
 			body.push_str(&timing_end("timing.training.end", self.layout.timing + 8));
 			body.push_str("ret void\n}\n");
@@ -8331,6 +8394,10 @@ impl NativeModelIr {
 			body.push_str("ret void\n}\n");
 		}
 		ir.push_str(&body);
+		if self.layout.barriers.is_some() {
+			// The measured barrier passes the plain one under its own argument's name, so that call stays.
+			ir = ir.replace("call void @grid_barrier(i32 %threads)", "call void @grid_barrier_measured(i32 %threads)");
+		}
 		let ir = self.specialize_lane_bodies(ir)?;
 		// A value table several decoders read is defined once.
 		let mut defined = BTreeSet::new();
@@ -8352,17 +8419,29 @@ impl NativeModelIr {
 		let mut ir = String::new();
 		let zero = native_literal(state_precision, state_ty, 0.0);
 		let one = native_literal(state_precision, state_ty, 1.0);
-		ir.push_str(&format!("%prediction.base = getelementptr i8, {pointer} %values, i64 {prediction_offset}\n%prediction = bitcast {pointer} %prediction.base to {pointer}\n%metric.ptr = getelementptr {state_ty}, {pointer} %metrics, i32 0\n%loss.count = mul i32 %rows, {output}\n%loss.leader = icmp eq i32 %tid, 0\nbr i1 %loss.leader, label %loss.entry, label %loss.wait\nloss.entry:\n"));
+		let target_index = if output == 1 {
+			"%loss.count = add i32 %loss.slots, 0".to_owned()
+		} else {
+			format!("%labels.count.ptr = getelementptr {model_ty}, {pointer} %targets, i32 %loss.slots\n%loss.count = load i32, {pointer} %labels.count.ptr, align 1\n%labels.index = getelementptr i32, {pointer} %labels.count.ptr, i32 1")
+		};
+		let label = |phase: &str| if output == 1 {
+			format!("%{phase}.index = add i32 %{phase}.p, 0")
+		} else {
+			format!("%{phase}.slot = getelementptr i32, {pointer} %labels.index, i32 %{phase}.p\n%{phase}.index = load i32, {pointer} %{phase}.slot, align 1")
+		};
+		ir.push_str(&format!("%prediction.base = getelementptr i8, {pointer} %values, i64 {prediction_offset}\n%prediction = bitcast {pointer} %prediction.base to {pointer}\n%metric.ptr = getelementptr {state_ty}, {pointer} %metrics, i32 0\n%loss.slots = mul i32 %rows, {output}\n{target_index}\n%loss.leader = icmp eq i32 %tid, 0\nbr i1 %loss.leader, label %loss.entry, label %loss.wait\nloss.entry:\n"));
 		ir.push_str(&format!("%loss.items = call {state_ty} @recipe.state.from.u32{v}(i32 %loss.count)\n"));
 		if loss.0 <= 1 {
 			ir.push_str(&format!("%loss.normalizer = call {state_ty} @recipe.state.sqrt{v}({state_ty} %loss.items)\n"));
 		}
-		ir.push_str(&format!("br label %loss.step\nloss.step:\n%loss.p = phi i32 [ 0, %loss.entry ], [ %loss.next, %loss.item ]\n%loss.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.mean.next, %loss.item ]\n%prediction.sum = phi {state_ty} [ {zero}, %loss.entry ], [ %prediction.sum.next, %loss.item ]\n%r2.target.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.mean.next, %loss.item ]\n%r2.target.m2 = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.m2.next, %loss.item ]\n%r2.residual.square = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.residual.square.next, %loss.item ]\n%loss.more = icmp ult i32 %loss.p, %loss.count\nbr i1 %loss.more, label %loss.item, label %loss.store\nloss.item:\n"));
+		// Preserve contributions below one ulp of the running loss on wide vocabulary heads.
+		ir.push_str(&format!("br label %loss.step\nloss.step:\n%loss.p = phi i32 [ 0, %loss.entry ], [ %loss.next, %loss.item ]\n%loss.correction = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.correction.next, %loss.item ]\n%loss.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %loss.mean.next, %loss.item ]\n%prediction.sum = phi {state_ty} [ {zero}, %loss.entry ], [ %prediction.sum.next, %loss.item ]\n%r2.target.mean = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.mean.next, %loss.item ]\n%r2.target.m2 = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.target.m2.next, %loss.item ]\n%r2.residual.square = phi {state_ty} [ {zero}, %loss.entry ], [ %r2.residual.square.next, %loss.item ]\n%loss.more = icmp ult i32 %loss.p, %loss.count\nbr i1 %loss.more, label %loss.item, label %loss.store\nloss.item:\n"));
 		let prediction = "%loss.prediction";
 		let target = "%loss.target";
 		let pred_ptr = "%loss.prediction.ptr";
 		let target_ptr = "%loss.target.ptr";
-		ir.push_str(&format!("{pred_ptr} = getelementptr {model_ty}, {pointer} %prediction, i32 %loss.p\n%loss.prediction.model = load {model_ty}, {pointer} {pred_ptr}, align {model_align}\n{prediction} = call {state_ty} @recipe.state.from.model{v}({model_ty} %loss.prediction.model)\n{target_ptr} = getelementptr {model_ty}, {pointer} %targets, i32 %loss.p\n%loss.target.model = load {model_ty}, {pointer} {target_ptr}, align {model_align}\n{target} = call {state_ty} @recipe.state.from.model{v}({model_ty} %loss.target.model)\n"));
+		let loss_index = label("loss");
+		ir.push_str(&format!("{loss_index}\n{pred_ptr} = getelementptr {model_ty}, {pointer} %prediction, i32 %loss.index\n%loss.prediction.model = load {model_ty}, {pointer} {pred_ptr}, align {model_align}\n{prediction} = call {state_ty} @recipe.state.from.model{v}({model_ty} %loss.prediction.model)\n{target_ptr} = getelementptr {model_ty}, {pointer} %targets, i32 %loss.index\n%loss.target.model = load {model_ty}, {pointer} {target_ptr}, align {model_align}\n{target} = call {state_ty} @recipe.state.from.model{v}({model_ty} %loss.target.model)\n"));
 		let threshold = loss_threshold(state_precision, state_ty)?;
 		let loss_value = emit_loss_value(&mut ir, v, loss, state_precision, state_ty, prediction, target, &threshold)?;
 		let contribution = if loss.0 <= 1 {
@@ -8372,7 +8451,7 @@ impl NativeModelIr {
 			"%loss.contribution".to_owned()
 		};
 		ir.push_str(&format!(
-			"%loss.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %loss.mean, {state_ty} {contribution})\n%prediction.sum.next = call {state_ty} @recipe.state.add{v}({state_ty} %prediction.sum, {state_ty} {prediction})\n%r2.count = add i32 %loss.p, 1\n%r2.count.state = call {state_ty} @recipe.state.from.u32{v}(i32 %r2.count)\n%r2.delta = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean)\n%r2.mean.step = call {state_ty} @recipe.state.div{v}({state_ty} %r2.delta, {state_ty} %r2.count.state)\n%r2.target.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.mean, {state_ty} %r2.mean.step)\n%r2.delta.after = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean.next)\n%r2.m2.term = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.delta, {state_ty} %r2.delta.after)\n%r2.target.m2.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.m2, {state_ty} %r2.m2.term)\n%r2.residual = call {state_ty} @recipe.state.sub{v}({state_ty} {prediction}, {state_ty} {target})\n%r2.residual.item.square = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.residual, {state_ty} %r2.residual)\n%r2.residual.square.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.residual.square, {state_ty} %r2.residual.item.square)\n%loss.next = add i32 %loss.p, 1\nbr label %loss.step\nloss.store:\n"
+			"%loss.term = call {state_ty} @recipe.state.sub{v}({state_ty} {contribution}, {state_ty} %loss.correction)\n%loss.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %loss.mean, {state_ty} %loss.term)\n%loss.added = call {state_ty} @recipe.state.sub{v}({state_ty} %loss.mean.next, {state_ty} %loss.mean)\n%loss.correction.next = call {state_ty} @recipe.state.sub{v}({state_ty} %loss.added, {state_ty} %loss.term)\n%prediction.sum.next = call {state_ty} @recipe.state.add{v}({state_ty} %prediction.sum, {state_ty} {prediction})\n%r2.count = add i32 %loss.p, 1\n%r2.count.state = call {state_ty} @recipe.state.from.u32{v}(i32 %r2.count)\n%r2.delta = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean)\n%r2.mean.step = call {state_ty} @recipe.state.div{v}({state_ty} %r2.delta, {state_ty} %r2.count.state)\n%r2.target.mean.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.mean, {state_ty} %r2.mean.step)\n%r2.delta.after = call {state_ty} @recipe.state.sub{v}({state_ty} {target}, {state_ty} %r2.target.mean.next)\n%r2.m2.term = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.delta, {state_ty} %r2.delta.after)\n%r2.target.m2.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.target.m2, {state_ty} %r2.m2.term)\n%r2.residual = call {state_ty} @recipe.state.sub{v}({state_ty} {prediction}, {state_ty} {target})\n%r2.residual.item.square = call {state_ty} @recipe.state.mul{v}({state_ty} %r2.residual, {state_ty} %r2.residual)\n%r2.residual.square.next = call {state_ty} @recipe.state.add{v}({state_ty} %r2.residual.square, {state_ty} %r2.residual.item.square)\n%loss.next = add i32 %loss.p, 1\nbr label %loss.step\nloss.store:\n"
 		));
 		if loss.0 == 1 {
 			ir.push_str(&format!("%loss.value = call {state_ty} @recipe.state.sqrt{v}({state_ty} %loss.mean)\n"));
@@ -8388,9 +8467,10 @@ impl NativeModelIr {
 		} else {
 			zero.as_str()
 		};
-		ir.push_str(&format!("%adjoint.base = getelementptr i8, {pointer} %adjoints, i64 {adjoint_offset}\n%adjoint = bitcast {pointer} %adjoint.base to {pointer}\nbr label %seed.loop\nseed.loop:\n%seed.p = phi i32 [ %tid, %seed.prepare ], [ %seed.next, %seed.step ]\n%seed.more = icmp ult i32 %seed.p, %loss.count\nbr i1 %seed.more, label %seed.step, label %seed.done\nseed.step:\n%seed.pred.ptr = getelementptr {model_ty}, {pointer} %prediction, i32 %seed.p\n%seed.pred.model = load {model_ty}, {pointer} %seed.pred.ptr, align {model_align}\n%seed.pred = call {state_ty} @recipe.state.from.model{v}({model_ty} %seed.pred.model)\n%seed.target.ptr = getelementptr {model_ty}, {pointer} %targets, i32 %seed.p\n%seed.target.model = load {model_ty}, {pointer} %seed.target.ptr, align {model_align}\n%seed.target = call {state_ty} @recipe.state.from.model{v}({model_ty} %seed.target.model)\n",));
+		let seed_index = label("seed");
+		ir.push_str(&format!("%adjoint.base = getelementptr i8, {pointer} %adjoints, i64 {adjoint_offset}\n%adjoint = bitcast {pointer} %adjoint.base to {pointer}\nbr label %seed.loop\nseed.loop:\n%seed.p = phi i32 [ %tid, %seed.prepare ], [ %seed.next, %seed.step ]\n%seed.more = icmp ult i32 %seed.p, %loss.slots\nbr i1 %seed.more, label %seed.step, label %seed.done\nseed.step:\n{seed_index}\n%seed.pred.ptr = getelementptr {model_ty}, {pointer} %prediction, i32 %seed.index\n%seed.pred.model = load {model_ty}, {pointer} %seed.pred.ptr, align {model_align}\n%seed.pred = call {state_ty} @recipe.state.from.model{v}({model_ty} %seed.pred.model)\n%seed.target.ptr = getelementptr {model_ty}, {pointer} %targets, i32 %seed.index\n%seed.target.model = load {model_ty}, {pointer} %seed.target.ptr, align {model_align}\n%seed.target = call {state_ty} @recipe.state.from.model{v}({model_ty} %seed.target.model)\n",));
 		let gradient = emit_loss_gradient(&mut ir, v, loss, state_precision, state_ty, "%seed.pred", "%seed.target", &threshold, loss_value, "%loss.count")?;
-		ir.push_str(&format!("%seed.ptr = getelementptr {state_ty}, {pointer} %adjoint, i32 %seed.p\nstore {state_ty} {gradient}, {pointer} %seed.ptr, align {state_align}\n%seed.next = add i32 %seed.p, %threads\nbr label %seed.loop\nseed.done:\nbr label %metrics.done\nmetrics.done:\n"));
+		ir.push_str(&format!("%seed.ptr = getelementptr {state_ty}, {pointer} %adjoint, i32 %seed.index\n%seed.present = icmp ult i32 %seed.p, %loss.count\n%seed.selected = select i1 %seed.present, {state_ty} {gradient}, {state_ty} {zero}\nstore {state_ty} %seed.selected, {pointer} %seed.ptr, align {state_align}\n%seed.next = add i32 %seed.p, %threads\nbr label %seed.loop\nseed.done:\nbr label %metrics.done\nmetrics.done:\n"));
 		Ok(ir)
 	}
 
@@ -10288,10 +10368,11 @@ mod gguf {
 							let bytes = StoredBytes::joined(parts.into_iter().map(|part| part.bytes).collect());
 							BoundWeight::Stored(StoredWeight { format, count: elements, bytes, codebook: Vec::new(), arithmetic: Vec::new(), segments })
 						}
-						false if entry == 0 && planes.len() == 1 && matches!(first, Plane::Mapped(tensor) if tensor.name == "token_embd.weight" && matches!(tensor.kind, 0 | 1)) => {
+						false if plan.tables.contains(&entry) => {
+							require(planes.len() == 1, format!("table entry {entry} requires one mapped tensor"))?;
 							let tensor = match first {
 								Plane::Mapped(tensor) => tensor,
-								Plane::Owned { .. } => unreachable!(),
+								Plane::Owned { .. } => return Err(RecipeError::new(format!("table entry {entry} requires a mapped tensor"))),
 							};
 							BoundWeight::Stored(self.embedding_stored(tensor)?)
 						}
@@ -10710,6 +10791,7 @@ mod tokenizer {
 		alphabet: [char; 256],
 		byte_of: HashMap<char, u8>,
 		family: Family,
+		gemma4: bool,
 		template: Option<String>,
 		add_bos: bool,
 		/// Whether `encode` prepends a space to the text at the start and after each added token, as llama.cpp does for a `llama` vocabulary.
@@ -10724,9 +10806,10 @@ mod tokenizer {
 		pub(super) fn from_gguf(model: &Gguf) -> Result<Self> {
 			let text = |key: &str| model.value(key).and_then(GgufValue::text).ok_or_else(|| RecipeError::new(format!("{key} is absent")));
 			let kind = text("tokenizer.ggml.model")?;
+			let gemma4 = kind == "gemma4";
 			// `llama` vocabularies prefix by default; a file turns it off with `tokenizer.ggml.add_space_prefix`, and `gemma4` never prefixes.
 			let add_prefix = kind == "llama" && !matches!(model.value("tokenizer.ggml.add_space_prefix"), Some(GgufValue::Bool(false)));
-			let family = if kind == "gemma4" || kind == "llama" { Family::SentencePiece } else {
+			let family = if gemma4 || kind == "llama" { Family::SentencePiece } else {
 				require(kind == "gpt2", format!("tokenizer model {kind:?} is unsupported"))?;
 				Family::named(text("tokenizer.ggml.pre")?)?
 			};
@@ -10782,6 +10865,7 @@ mod tokenizer {
 				is_added,
 				bytes,
 				family,
+				gemma4,
 				template: model.value("tokenizer.chat_template").and_then(GgufValue::text).map(str::to_owned),
 				add_bos: adds_bos_token(model),
 				add_prefix,
@@ -10916,7 +11000,7 @@ mod tokenizer {
 			self.prompt(messages, generation).unwrap_or_else(|error| panic!("{error}"))
 		}
 		pub fn prompt(&self, messages: &[(&str, &str)], generation: bool) -> Result<String> {
-			if self.family == Family::SentencePiece {
+			if self.gemma4 {
 				let mut prompt = String::new();
 				for (role, content) in messages {
 					let role = if *role == "assistant" { "model" } else if *role == "developer" { "system" } else { role };
@@ -12331,8 +12415,8 @@ mod bundle {
 			Operation::Embed(vocabulary, width) => format!("embed,{vocabulary},{width}"),
 			Operation::Dconv(kernel, dilation) => format!("dconv,{kernel},{dilation}"),
 			Operation::Delta(delta) => format!(
-				"delta,v4,{},{},{},{},{},{},{},{},{},{},{},{}",
-				delta.heads, delta.kernel, delta.key_heads, delta.key_width, delta.value_width, delta.output,
+				"delta,v5,{},{},{},{},{},{},{},{},{},{},{}",
+				delta.heads, delta.kernel, delta.key_heads, delta.key_width, delta.value_width,
 				delta.conv_activation.map_or("-".to_owned(), |activation| activation.code().to_string()),
 				delta.output_activation.map_or("-".to_owned(), |activation| activation.code().to_string()),
 				delta.decay_gate.map_or("-".to_owned(), |decay| decay.code().to_string()),
@@ -12521,10 +12605,10 @@ mod bundle {
 				fields.next().map(|field| value_at(Some(field), "depthwise convolution dilation")).transpose()?.unwrap_or(1),
 			)),
 			"delta" => {
-				require(fields.next() == Some("v4"), "saved delta record is not current format")?;
+				require(fields.next() == Some("v5"), "saved delta record is not current format")?;
 				let (heads, kernel) = (value_at(fields.next(), "delta heads")?, value_at(fields.next(), "delta kernel")?);
 				let (key_heads, key_width) = (value_at(fields.next(), "delta key heads")?, value_at(fields.next(), "delta key width")?);
-				let (value_width, output) = (value_at(fields.next(), "delta value width")?, value_at(fields.next(), "delta output width")?);
+				let value_width = value_at(fields.next(), "delta value width")?;
 				let conv_activation = fields.next().filter(|value| *value != "-").map(activation).transpose()?;
 				let output_activation = fields.next().filter(|value| *value != "-").map(activation).transpose()?;
 				let decay_gate = fields.next().filter(|value| *value != "-").map(activation).transpose()?;
@@ -12532,7 +12616,7 @@ mod bundle {
 				let qk_norm = normalization(fields.next(), "delta query/key normalization")?;
 				let value_norm = normalization(fields.next(), "delta value normalization")?;
 				require(fields.next().is_none(), "delta record has extra fields")?;
-				Ok(Operation::Delta(DeltaBlock { heads, kernel, key_heads, key_width, value_width, output, conv_activation, output_activation, decay_gate, write_gate, qk_norm, value_norm }))
+				Ok(Operation::Delta(DeltaBlock { heads, kernel, key_heads, key_width, value_width, conv_activation, output_activation, decay_gate, write_gate, qk_norm, value_norm }))
 			}
 			"ple" => {
 				let (heads, width) = (value_at(fields.next(), "per-layer embedding heads")?, value_at(fields.next(), "per-layer embedding width")?);
@@ -13356,6 +13440,7 @@ struct LaneTuner {
 	random: u64,
 	window: usize,
 	temperature: f64,
+	repeat: Vec<RepeatPenalty>,
 }
 impl LaneTuner {
 	fn new(graph: &Graph) -> Result<Self> {
@@ -13374,15 +13459,27 @@ impl LaneTuner {
 		}
 		let window = natural("lane tuning window", env!("RECIPE_LANE_TUNING_WINDOW"))?.max(1);
 		let temperature = env!("RECIPE_LANE_TUNING_TEMPERATURE").parse::<f64>().map_err(|_| RecipeError::new("lane tuning temperature is not a number"))?;
-		Ok(Self { history: vec![vec![std::collections::VecDeque::new(); LANE_TEAMS.len()]; keys.len()], chosen: vec![0; keys.len()], classes, random: 0x9e37_79b9_7f4a_7c15, window, temperature })
+		let config = Config::load()?;
+		let repeat = vec![RepeatPenalty::new(config.rat_repeat_penalty, config.rat_repeat_window)?; keys.len()];
+		Ok(Self { history: vec![vec![std::collections::VecDeque::new(); LANE_TEAMS.len()]; keys.len()], chosen: vec![0; keys.len()], classes, random: 0x9e37_79b9_7f4a_7c15, window, temperature, repeat })
 	}
 	/// The width each class runs next, and the table of one i32 per node slot.
 	fn choose(&mut self) -> Vec<u8> {
 		for (class, runs) in self.history.iter().enumerate() {
 			let means = runs.iter().map(|window| (!window.is_empty()).then(|| window.iter().sum::<f64>() / window.len() as f64)).collect::<Vec<_>>();
 			let best = means.iter().flatten().copied().fold(f64::INFINITY, f64::min);
-			let weights = means.iter().map(|mean| if best.is_finite() { (-(mean.unwrap_or(best) - best) / (self.temperature * best).max(f64::MIN_POSITIVE)).exp() } else { 1.0 }).collect::<Vec<_>>();
+			let weights = means.iter().enumerate().map(|(candidate, mean)| {
+				let weight = if best.is_finite() { (-(mean.unwrap_or(best) - best) / (self.temperature * best).max(f64::MIN_POSITIVE)).exp() } else { 1.0 };
+				self.repeat[class].candidate_favor(&[candidate as f64], weight, LANE_TEAMS.len())
+			}).collect::<Vec<_>>();
 			let total = weights.iter().sum::<f64>();
+			if total == 0.0 {
+				// Every width is already measured. Keep the best without proposing it again.
+				if let Some((candidate, _)) = means.iter().enumerate().filter_map(|(index, mean)| mean.map(|mean| (index, mean))).min_by(|left, right| left.1.total_cmp(&right.1)) {
+					self.chosen[class] = candidate;
+				}
+				continue;
+			}
 			let mut draw = (next_random(&mut self.random) >> 11) as f64 / (1_u64 << 53) as f64 * total;
 			let mut pick = weights.len() - 1;
 			for (candidate, weight) in weights.iter().enumerate() {
@@ -13393,6 +13490,7 @@ impl LaneTuner {
 				draw -= weight;
 			}
 			self.chosen[class] = pick;
+			self.repeat[class].push(&[pick as f64]);
 		}
 		// Slot n + 1 holds node n's knob: the kernels number nodes from one.
 		let mut table = vec![0_u8; (self.classes.len() + 2) * 4];
@@ -13803,7 +13901,6 @@ struct DeltaBlock {
 	key_heads: usize,
 	key_width: usize,
 	value_width: usize,
-	output: usize,
 	/// Activation applied after the causal convolution, named by the model.
 	conv_activation: Option<Activation>,
 	/// Activation applied to the output gate, named by the model.
@@ -13817,7 +13914,7 @@ struct DeltaBlock {
 }
 impl DeltaBlock {
 	fn new(heads: usize, kernel: usize) -> Self {
-		Self { heads, kernel, key_heads: 0, key_width: 0, value_width: 0, output: 0, conv_activation: None, output_activation: None, decay_gate: None, write_gate: None, qk_norm: None, value_norm: None }
+		Self { heads, kernel, key_heads: 0, key_width: 0, value_width: 0, conv_activation: None, output_activation: None, decay_gate: None, write_gate: None, qk_norm: None, value_norm: None }
 	}
 	/// The key heads and width, the value width, and the output width, resolved
 	/// against a block input of `channels`.
@@ -13833,7 +13930,7 @@ impl DeltaBlock {
 		let keys = if self.key_heads == 0 { self.heads } else { self.key_heads };
 		let key = if self.key_width == 0 { value } else { self.key_width };
 		require(keys != 0 && self.heads % keys == 0, "delta key head partition is invalid")?;
-		Ok((keys, key, value, if self.output == 0 { channels } else { self.output }))
+		Ok((keys, key, value, channels))
 	}
 }
 /// One per-layer embedding block: every token gathers `heads` rows of `width`
@@ -14224,6 +14321,12 @@ impl Block {
 		self.attention_tensors = Some(tensors);
 		self
 	}
+	/// Limits this attention block to the preceding `positions`, including the current position. Zero selects the whole prefix.
+	pub fn window(mut self, positions: usize) -> Self {
+		let Operation::Attention(attention) = &mut self.operation else { panic!("window requires an attention block") };
+		attention.window = positions;
+		self
+	}
 	/// Names the GGUF tensors of this hyper-connection block's gates.
 	pub fn hyper_from(mut self, tensors: HyperTensors) -> Self {
 		assert!(matches!(self.operation, Operation::Hyper(..)), "hyper_from requires a hyper-connection block");
@@ -14250,7 +14353,7 @@ impl Block {
 	}
 	/// Names the GGUF tensor that scales the next unnamed normalization of this block.
 	pub fn scale_from(mut self, name: impl Into<String>) -> Self {
-		let normalizations = self.maps.iter().filter(|step| step.normalization() == Some(BlockNormalization::Rms)).count();
+		let normalizations = self.maps.iter().filter(|step| matches!(step.normalization(), Some(BlockNormalization::Rms | BlockNormalization::Layer))).count();
 		assert!(self.scale_tensors.len() < normalizations, "scale_from requires a preceding normalization with a scale");
 		self.scale_tensors.push(name.into());
 		self
@@ -14457,6 +14560,10 @@ pub struct AttentionTensors {
 	pub q_norm: Option<String>,
 	pub k_norm: Option<String>,
 	pub factors: Option<String>,
+	/// With `factors` naming the short rotary factors, the long ones, chosen by context length.
+	pub factors_long: Option<String>,
+	/// `q` holds the query, key and value rows one after another.
+	pub fused: bool,
 	pub out: String,
 	pub indexer: Option<IndexerTensors>,
 }
@@ -14475,6 +14582,8 @@ impl AttentionTensors {
 			q_norm: Some(name("attn_q_norm.weight")),
 			k_norm: Some(name("attn_k_norm.weight")),
 			factors: Some("rope_freqs.weight".to_owned()),
+			factors_long: None,
+			fused: false,
 			out: name("attn_output.weight"),
 			indexer: Some(IndexerTensors::block(layer)),
 		}
@@ -14869,15 +14978,15 @@ impl Model {
 	pub fn delta_gates(&self, decay: Activation, write: Activation) -> Self {
 		self.delta_block("delta_gates", |delta| (delta.decay_gate, delta.write_gate) = (Some(decay), Some(write)))
 	}
-	/// Output width of the preceding `delta` block's closing projection.
-	pub fn out(&self, width: usize) -> Self {
-		self.delta_block("out", |delta| delta.output = width)
-	}
 	/// Rotary position embedding on the preceding `attn` block: the first `dims`
 	/// channels of every query and key head rotate by their position at
 	/// frequencies `base^(-2i/dims)`.
 	pub fn rope(&self, layout: impl RopeSelector, dims: usize, base: f64) -> Self {
 		self.attention("rope", |block| block.rope(layout, dims, base))
+	}
+	/// Limits the preceding attention block to `positions`, including the current position. Zero selects the whole prefix.
+	pub fn window(&self, positions: usize) -> Self {
+		self.attention("window", |block| block.window(positions))
 	}
 	/// YaRN frequency scaling for the preceding rotary attention block.
 	pub fn yarn(&self, factor: f64, context: usize, fast: f64, slow: f64) -> Self {
@@ -16068,6 +16177,19 @@ pub(crate) struct StoredWeight {
 	pub(crate) segments: Vec<(StorageFormat, usize)>,
 }
 impl StoredWeight {
+	/// Every element decoded into machine RAM, one source layout at a time.
+	fn decoded(&self) -> Result<Vec<f64>> {
+		let bytes = self.bytes.to_vec()?;
+		let (mut values, mut at) = (Vec::with_capacity(self.count), 0);
+		for (format, count) in self.format_segments() {
+			let spec = format.spec().ok_or_else(|| RecipeError::new(format!("native quantized format {} is unavailable", format.0)))?;
+			let length = count.div_ceil(spec.block) * spec.stride;
+			let span = bytes.get(at..at + length).ok_or_else(|| RecipeError::new("stored weight is shorter than its layout"))?;
+			values.extend(format.decompress(span, &self.codebook, count)?);
+			at += length;
+		}
+		Ok(values)
+	}
 	/// The formats and element counts in the order their bytes occupy `bytes`.
 	/// Older in-memory callers may leave this empty, so retain the single-span
 	/// representation as a compatibility fallback.
@@ -16942,8 +17064,8 @@ impl<const N: usize> IntoMetrics for [Metric; N] {
 	}
 }
 fn normalize_metrics(metrics: impl IntoIterator<Item = Metric>) -> Vec<Metric> {
-	const ALL: [Metric; 6] = [Run, Time, Epoch, R2, Loss, blck];
-	const DEV: [Metric; 4] = [tile, Score, Choices, Window];
+	const ALL: [Metric; 9] = [Run, Time, Epoch, R2, Loss, blck, Score, Choices, Window];
+	const DEV: [Metric; 10] = [Run, Time, Epoch, R2, Loss, blck, tile, Score, Choices, Window];
 	const ORDER: [Metric; 16] = [Run, Time, Epoch, R2, Loss, blck, tile, Score, Choices, Window, chat, debug, hc_values, log::metadata, log::tensors, log::ngram];
 	let mut selected = Vec::new();
 	for metric in metrics {
@@ -17006,14 +17128,14 @@ impl Recipe {
 	pub fn gguf(&self, path: impl AsRef<Path>) -> Gguf { open_script_file(path.as_ref()) }
 	/// The data a model reads: table, image and text sources, or one GGUF model
 	/// file, whose metadata and tensors named paths then read and whose weights
-	/// `recipe.infer` binds.
+	/// `recipe.infer` and `recipe.train` bind. A GGUF file may accompany table
+	/// sources, which then supply the rows.
 	pub fn data<T: IntoDataSources>(&self, sources: T) -> Data {
-		let sources = sources.into_data_sources();
-		let models = sources.iter().filter(|source| Path::new(source).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))).collect::<Vec<_>>();
+		let (models, sources) = sources.into_data_sources().into_iter().partition::<Vec<String>, _>(|source| Path::new(source).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gguf")));
 		let file = match models[..] {
 			[] => None,
-			[path] if sources.len() == 1 => Some(open_script_file(Path::new(path))),
-			_ => panic!("a GGUF model file is the only source of its data"),
+			[ref path] => Some(open_script_file(Path::new(path))),
+			_ => panic!("a data source names at most one GGUF model file"),
 		};
 		Data { sources, tests: Vec::new(), autoregressive: T::AUTO, target: Vec::new(), features: FeatureSelection::All, schema_file: None, normalize: false, split: 1.0, split_supplied: false, prepared: OnceLock::new(), file }
 	}
@@ -17024,7 +17146,7 @@ impl Recipe {
 		Model::wrap(ModelData { blocks: Vec::new(), loss: mse, downstream: None, epsilon, epsilon_explicit: false, pending_frozen: false, exclusions: 0 })
 	}
 	pub const fn train(&self) -> Train {
-		Train { epochs: 1, learning_rate: 0.001, log_metrics: Vec::new(), stop: Some(1.0), resume: None, save: None, seed: None, rat: None, rat_target: None }
+		Train { epochs: 1, learning_rate: 0.001, log_metrics: Vec::new(), stop: Some(1.0), resume: None, save: None, seed: None, rat: None, rat_target: None, repeat: None }
 	}
 }
 /// Infer a batch of token-id sequences with one native forward launch. Every
@@ -17202,9 +17324,14 @@ impl Gguf {
 	/// resident across every later decode. Standard tensor names bind the model
 	/// through the same checked plan used by `recipe.infer()`.
 	pub fn place(&self, blocks: &Model, positions: usize, split: &[usize]) -> Placed {
-		let model = with_last_projection(blocks);
+		let model = with_last_projection(blocks).for_file(self);
 		let plan = conventional_plan(self, &model).unwrap_or_else(|error| panic!("{error}"));
 		let bound = Bound { file: self.clone(), blocks: model.blocks.len(), tensors: plan.tensors(), vocabulary: 0, model, plan };
+		selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
+	}
+	/// Places the exact script graph with its complete ordered tensor plan. No Builder selects tensors or inserts operations.
+	pub fn place_bound(&self, model: &Model, plan: &Binding, positions: usize, split: &[usize]) -> Placed {
+		let bound = Bound { file: self.clone(), blocks: model.blocks.len(), tensors: plan.tensors(), vocabulary: 0, model: model.clone(), plan: plan.clone() };
 		selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// An empty weight plan to fill from this model's tensors.
@@ -17226,7 +17353,9 @@ impl Gguf {
 #[derive(Clone, Default)]
 pub struct Binding {
 	tensors: BTreeSet<String>,
-	/// Tensors bound as zeros or ones because the file lacks them or stores them in another shape, as `zeros: name (why)`.
+	/// Entries that read mapped table rows, including raw F32 and F16 embeddings.
+	tables: BTreeSet<usize>,
+	/// Absent affine LayerNorm tensors with a defined initial value.
 	defaulted: Vec<String>,
 	/// Tensors of the file that no node reads.
 	unread: Vec<String>,
@@ -17280,7 +17409,7 @@ impl Binding {
 		}
 		plan
 	}
-	/// Tensors bound as zeros or ones, as `zeros: name (why)`.
+	/// LayerNorm scales and biases supplied by their default initialization.
 	pub fn defaulted(&self) -> &[String] { &self.defaulted }
 	/// Tensors of the file that no node reads.
 	pub fn unread(&self) -> &[String] { &self.unread }
@@ -17296,6 +17425,21 @@ impl Binding {
 	pub fn node(mut self, planes: &[GgufTensor]) -> Self {
 		self.tensors.extend(planes.iter().map(|tensor| tensor.name.clone()));
 		self.nodes.push(planes.iter().cloned().map(Plane::Mapped).collect());
+		self
+	}
+	/// The next weighted node reads rows of this mapped table, regardless of its tensor name.
+	#[must_use]
+	pub fn table(mut self, tensor: &GgufTensor) -> Self {
+		self.tables.insert(self.nodes.len());
+		self.node(std::slice::from_ref(tensor))
+	}
+	/// Appends values derived from `source` to the preceding node, for example a stored delta decay rewritten as `ln(-a)`.
+	/// Start an empty node with `node(&[])` when every plane is transformed. Compilation checks the node's complete element count.
+	#[must_use]
+	pub fn values(mut self, source: &GgufTensor, values: Vec<f64>) -> Self {
+		let node = self.nodes.last_mut().expect("values requires a preceding binding node");
+		node.push(Plane::Owned { name: source.name.clone(), values });
+		self.tensors.insert(source.name.clone());
 		self
 	}
 	/// The next parameterized node, filled from one whole named tensor.
@@ -17408,7 +17552,7 @@ fn bound_graph_on(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], c
 		fitted: Vec::new(),
 		bound: Some(model.bound(plan)?),
 	};
-	compile(&blocks.for_file(model), &data, &data.targets, 1, device, config, false)
+	compile(blocks, &data, &data.targets, 1, device, config, false)
 }
 /// How an architecture pairs the channels its rotary embedding rotates. Recipe's
 /// rope pairs each channel with the one half the rotated span away; an
@@ -17532,10 +17676,13 @@ fn architecture_normalization(value: &str) -> Result<BlockNormalization> {
 /// The tensor conventions an architecture row declares and a file's tensors can be read for, each
 /// with the values it takes. `-` means the architecture has no such block. A row states them so a
 /// definition builds from the row, not from which tensors a file happens to hold.
-const CONVENTIONS: [(&str, &[&str]); 14] = [
+const CONVENTIONS: [(&str, &[&str]); 17] = [
+	("layer-output-scale", &["none", "tensor", "optional"]),
 	("attention-gate", &["-", "none", "interleaved"]),
+	("attention-projection", &["-", "split", "fused"]),
+	("ffn-projection", &["-", "split", "fused"]),
 	("qk-norm", &["-", "none", "rms"]),
-	("rope-factors", &["-", "none", "tensor", "optional"]),
+	("rope-factors", &["-", "none", "tensor", "short-long", "optional"]),
 	("attention-bias", &["-", "none", "qkv"]),
 	("values-from-keys", &["-", "false", "true"]),
 	("attn-pre-norm", &["-", "false", "true"]),
@@ -17548,9 +17695,9 @@ const CONVENTIONS: [(&str, &[&str]); 14] = [
 	("decay-bias", &["-", "false", "true"]),
 	("indexer-score-norm", &["-", "none", "rms"]),
 ];
-/// What a file's tensors say each convention is, by the rules `Gguf::model` guesses with. A
-/// convention that differs between layers reads `mixed(a, b)`.
-fn guessed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
+/// Describe the header for `recipe conventions`. Only the declaration in
+/// the architecture row selects the layout for model construction.
+fn observed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
 	let architecture = file.value("general.architecture").and_then(GgufValue::text).ok_or_else(|| RecipeError::new("the file names no general.architecture"))?.to_owned();
 	let key = |suffix: &str| format!("{architecture}.{suffix}");
 	let layers = file.integer_at(&key("block_count"))?;
@@ -17563,14 +17710,18 @@ fn guessed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
 	let flag = |value: bool| if value { "true" } else { "false" }.to_owned();
 	for layer in 0..layers {
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
-		let (attention, delta) = (has(&name("attn_q.weight")), has(&name("ssm_a")));
+		note("layer-output-scale", if has(&name("layer_output_scale.weight")) { "tensor" } else { "none" }.to_owned());
+		let delta = has(&name("ssm_a"));
+		let fused = !has(&name("attn_q.weight")) && has(&name("attn_qkv.weight")) && !delta;
+		let attention = has(&name("attn_q.weight")) || fused;
 		if attention {
-			let gated = file.tensor(&name("attn_q.weight")).and_then(|query| query.shape.get(1)).is_some_and(|outputs| *outputs as usize == 2 * heads * head);
+			let gated = !fused && file.tensor(&name("attn_q.weight")).and_then(|query| query.shape.get(1)).is_some_and(|outputs| *outputs as usize == 2 * heads * head);
 			note("attention-gate", if gated { "interleaved" } else { "none" }.to_owned());
+			note("attention-projection", if fused { "fused" } else { "split" }.to_owned());
 			note("qk-norm", if has(&name("attn_q_norm.weight")) { "rms" } else { "none" }.to_owned());
-			note("rope-factors", if has("rope_freqs.weight") { "tensor" } else { "none" }.to_owned());
-			note("attention-bias", if has(&name("attn_q.bias")) || has(&name("attn_k.bias")) || has(&name("attn_v.bias")) { "qkv" } else { "none" }.to_owned());
-			note("values-from-keys", flag(!has(&name("attn_v.weight"))));
+			note("rope-factors", if has("rope_factors_short.weight") { "short-long" } else if has("rope_freqs.weight") { "tensor" } else { "none" }.to_owned());
+			note("attention-bias", if has(&name("attn_q.bias")) || has(&name("attn_k.bias")) || has(&name("attn_v.bias")) || has(&name("attn_qkv.bias")) { "qkv" } else { "none" }.to_owned());
+			if !fused { note("values-from-keys", flag(!has(&name("attn_v.weight")))); }
 			if has(&name("indexer.q_proj.weight")) {
 				note("indexer-score-norm", if has(&name("indexer.q_norm.weight")) || has(&name("indexer.k_norm.weight")) { "rms" } else { "none" }.to_owned());
 			}
@@ -17582,7 +17733,8 @@ fn guessed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
 			note("attn-pre-norm", flag(has(&name("attn_norm.weight"))));
 			note("attn-post-norm", flag(has(&name("post_attention_norm.weight"))));
 		}
-		if has(&name("ffn_gate.weight")) || has(&name("ffn_gate_inp.weight")) || has(&name("ffn_gate_exps.weight")) {
+		if has(&name("ffn_gate.weight")) || has(&name("ffn_up.weight")) || has(&name("ffn_gate_inp.weight")) || has(&name("ffn_gate_exps.weight")) {
+			if has(&name("ffn_gate.weight")) { note("ffn-projection", "split".to_owned()); } else if has(&name("ffn_up.weight")) && !has(&name("ffn_gate_inp.weight")) { note("ffn-projection", "fused".to_owned()); }
 			note("ffn-pre-norm", if has(&name("ffn_norm.weight")) { "ffn_norm" } else if has(&name("post_attention_norm.weight")) { "post_attention_norm" } else { "none" }.to_owned());
 			note("ffn-post-norm", flag(has(&name("post_ffw_norm.weight"))));
 		}
@@ -17607,11 +17759,11 @@ pub fn conventions(path: impl AsRef<Path>) -> Result<(String, usize)> {
 	let file = Gguf::open(&resolve_path(path)?)?;
 	let architecture = file.value("general.architecture").and_then(GgufValue::text).ok_or_else(|| RecipeError::new("the file names no general.architecture"))?.to_owned();
 	let row = architectures()?.into_iter().find(|row| row.name == architecture).ok_or_else(|| RecipeError::new(format!("architecture {architecture:?} is absent from Cargo.toml")))?;
-	let guessed = guessed_conventions(&file)?;
+	let observed = observed_conventions(&file)?;
 	let (mut text, mut mismatches) = (format!("architecture {architecture}\n"), 0);
 	for (name, _) in CONVENTIONS {
 		let declared = row.conventions.get(name).map_or("(undeclared)", String::as_str);
-		let found = guessed[name].as_str();
+		let found = observed[name].as_str();
 		let agree = declared == found || declared == "optional" && matches!(found, "none" | "tensor" | "tied" | "untied");
 		mismatches += usize::from(!agree);
 		text.push_str(&format!("{} {name}: declared {declared}, file {found}\n", if agree { "ok      " } else { "MISMATCH" }));
@@ -17772,6 +17924,8 @@ struct Builder<'a> {
 	expert_scale: Option<f64>,
 	expert_shared: Option<SharedChoice>,
 	expert_shared_gate: Option<Activation>,
+	/// The tensor conventions the architecture row declares.
+	conventions: BTreeMap<String, String>,
 	plan: Binding,
 }
 /// The dimensions every row reads from the `<architecture>.*` namespace.
@@ -17819,7 +17973,7 @@ impl<'a> Builder<'a> {
 			let known = rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>().join(", ");
 			RecipeError::new(format!("architecture {architecture:?} is not in the table; the table knows {known}"))
 		})?;
-		let mut builder = Self { file, architecture, rope: row.rope, delta_activation: row.delta_activation, delta_gates: row.delta_gates, delta_norms: row.delta_norms, ple_math: row.ple_math, feed_forward_activation: row.feed_forward_activation, expert_activation: row.expert_activation, expert_scoring: row.expert_scoring, expert_renormalize: row.expert_renormalize, expert_scale: row.expert_scale, expert_shared: row.expert_shared, expert_shared_gate: row.expert_shared_gate, plan: Binding::default() };
+		let mut builder = Self { file, architecture, rope: row.rope, delta_activation: row.delta_activation, delta_gates: row.delta_gates, delta_norms: row.delta_norms, ple_math: row.ple_math, feed_forward_activation: row.feed_forward_activation, expert_activation: row.expert_activation, expert_scoring: row.expert_scoring, expert_renormalize: row.expert_renormalize, expert_scale: row.expert_scale, expert_shared: row.expert_shared, expert_shared_gate: row.expert_shared_gate, conventions: row.conventions.clone(), plan: Binding::default() };
 		let dimensions = builder.dimensions()?;
 		let blocks = builder.integer("block_count")?;
 		let embedding = builder.tensor("token_embd.weight", "the embedding")?;
@@ -17830,8 +17984,8 @@ impl<'a> Builder<'a> {
 		let vocabulary = embedding.shape[1] as usize;
 		let format = gguf::embedding_format(&embedding)?;
 		let mut model = recipe.model();
-		if builder.present("attention.layer_norm_rms_epsilon") {
-			model = model.e(file.float_at(&builder.key("attention.layer_norm_rms_epsilon"))?);
+		if let Some(key) = ["attention.layer_norm_rms_epsilon", "attention.layer_norm_epsilon"].into_iter().find(|key| builder.present(key)) {
+			model = model.e(file.float_at(&builder.key(key))?);
 		}
 		model = model.embed(vocabulary, dimensions.width);
 		if matches!(architecture, "gemma3" | "gemma4") {
@@ -17844,7 +17998,7 @@ impl<'a> Builder<'a> {
 			let block = model.blocks.last_mut().unwrap();
 			(block.quantization, block.profile) = (format.0, false);
 		});
-		builder.mapped(vec![embedding.clone()]);
+		builder.plan = builder.plan.table(&embedding);
 		let ple = if builder.present("ple.ngram_size") { Some(Ngram::new(file)?) } else { None };
 		for layer in 0..blocks {
 			if let Some(ple) = ple.as_ref().filter(|ple| ple.layer() == layer) {
@@ -17870,14 +18024,25 @@ impl<'a> Builder<'a> {
 			};
 			let branch = builder.post(layer, "ffn", branch, &dimensions)?;
 			model = builder.close(model, branch, &dimensions);
-			if let Some(scale) = builder.optional(&format!("blk.{layer}.layer_output_scale.weight")) {
+			let scale_name = format!("blk.{layer}.layer_output_scale.weight");
+			let scale = match builder.convention("layer-output-scale")? {
+				"none" => None,
+				"optional" => builder.optional(&scale_name),
+				_ => Some(builder.tensor(&scale_name, "the layer output scale")?),
+			};
+			if let Some(scale) = scale {
 				require(scale.elements() == 1, format!("{} holds {} values; block {layer} output scale is one value", scale.name, scale.elements()))?;
 				let value = file.values(&scale)?[0];
 				require(value.is_finite(), format!("{} is nonfinite", scale.name))?;
 				model = model.scale(value);
 			}
 		}
-		let output_norm = builder.optional("output_norm.weight").or_else(|| builder.optional("token_embd_norm.weight"));
+		let output_norm_kind = builder.convention("output-norm")?.to_owned();
+		let output_norm = match output_norm_kind.as_str() {
+			"output_norm" => Some(builder.tensor("output_norm.weight", "the output normalization")?),
+			"token_embd_norm" => Some(builder.tensor("token_embd_norm.weight", "the output normalization")?),
+			_ => None,
+		};
 		if let Some(scale) = output_norm {
 			model = model.norm(rms);
 			builder.mapped(vec![scale]);
@@ -17888,12 +18053,18 @@ impl<'a> Builder<'a> {
 			builder.whole("output_hc_up.weight", "the head mixer read gate")?;
 		}
 		model = model.layer(vocabulary);
-		// A file without an output tensor ties the output to the embedding.
-		let output = match builder.optional("output.weight") {
-			Some(output) => output,
-			None => embedding,
+		// A tied output reads the embedding; an optional one is tied when the file holds no output tensor.
+		let output_kind = builder.convention("output")?.to_owned();
+		let output = match output_kind.as_str() {
+			"untied" => builder.tensor("output.weight", "the vocabulary projection")?,
+			"tied" => embedding,
+			_ => match builder.optional("output.weight") {
+				Some(output) => output,
+				None => embedding,
+			},
 		};
-	builder.mapped(vec![output]);
+		require(output.shape == [dimensions.width as u64, vocabulary as u64], format!("{} has shape {:?}, expected [{}, {vocabulary}] for the vocabulary projection", output.name, output.shape, dimensions.width))?;
+		builder.mapped(vec![output]);
 		if builder.present("final_logit_softcapping") {
 			let cap = file.float_at(&builder.key("final_logit_softcapping"))?;
 			require(cap.is_finite() && cap > 0.0, "final logit softcap must be finite and positive")?;
@@ -17917,6 +18088,17 @@ impl<'a> Builder<'a> {
 	}
 	fn present(&self, suffix: &str) -> bool {
 		self.file.value(&self.key(suffix)).is_some()
+	}
+	/// The value the architecture row declares for a tensor convention.
+	fn convention(&self, name: &str) -> Result<&str> {
+		self.conventions.get(name).map(String::as_str).ok_or_else(|| RecipeError::new(format!("architecture {:?} declares no {name}; add it to its Cargo.toml row", self.architecture)))
+	}
+	/// An error unless the file holds every tensor the architecture's declaration says a block reads.
+	fn require_tensors(&self, names: &[String], convention: &str, value: &str) -> Result<()> {
+		for name in names {
+			require(self.file.tensor(name).is_some(), format!("tensor {name} is absent; architecture {:?} declares {convention} {value}", self.architecture))?;
+		}
+		Ok(())
 	}
 	fn layer_integers(&self, suffix: &str, default: usize, layers: usize) -> Result<Vec<usize>> {
 		match self.file.value(&self.key(suffix)) {
@@ -18032,15 +18214,6 @@ impl<'a> Builder<'a> {
 		self.plan.tensors.insert(name.to_owned());
 		Some(tensor)
 	}
-	/// Record a tensor that binds as `kind` values: the file lacks `name`, or stores it in another shape than `expected`.
-	fn default_note(&mut self, name: &str, kind: &str, expected: &str) {
-		let why = match self.file.tensor(name) {
-			Some(tensor) => format!("shape {:?}, expected {expected}", tensor.shape),
-			None => "absent".to_owned(),
-		};
-		let note = format!("{kind}: {name} ({why})");
-		if !self.plan.defaulted.contains(&note) { self.plan.defaulted.push(note); }
-	}
 	/// The next parameterized node, filled from mapped views.
 	fn mapped<T: Into<Plane>>(&mut self, planes: Vec<T>) {
 		self.slot(planes.into_iter().map(Into::into).collect());
@@ -18057,31 +18230,25 @@ impl<'a> Builder<'a> {
 	/// The gate and up projections of a feed-forward: two tensors, or one `ffn_up.weight` that stores the gate rows and then the up rows.
 	fn gate_and_up(&mut self, layer: usize, role: &str, inputs: usize, outputs: usize) -> Result<[Plane; 2]> {
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
-		if self.file.tensor(&name("ffn_gate.weight")).is_none() && self.file.tensor(&name("ffn_up.weight")).is_some_and(|tensor| tensor.shape == [inputs as u64, 2 * outputs as u64]) {
+		if self.convention("ffn-projection")? == "fused" {
 			let fused = self.tensor(&name("ffn_up.weight"), role)?;
+			let rows = checked_mul(outputs, 2, "fused feed-forward rows")?;
+			require(fused.shape == [inputs as u64, rows as u64], format!("{} has shape {:?}, expected [{inputs}, {rows}] for a fused feed-forward projection", fused.name, fused.shape))?;
 			return Ok([Plane::Mapped(fused.rows(0, outputs)?.view()?), Plane::Mapped(fused.rows(outputs, outputs)?.view()?)]);
 		}
 		Ok([self.projection(&name("ffn_gate.weight"), role, inputs, outputs)?, self.projection(&name("ffn_up.weight"), role, inputs, outputs)?])
 	}
-	/// A projection `[inputs, outputs]` of the given name. A tensor the file lacks,
-	/// or stores in another shape, binds as zeros: the node takes its default
-	/// parameters and the rest of the model still runs.
+	/// A required projection `[inputs, outputs]` of the given name.
 	fn projection(&mut self, name: &str, role: &str, inputs: usize, outputs: usize) -> Result<Plane> {
-		match self.optional(name).filter(|tensor| tensor.shape == [inputs as u64, outputs as u64]) {
-			Some(tensor) => Ok(Plane::Mapped(tensor)),
-			None => {
-				self.default_note(name, "zeros", &format!("[{inputs}, {outputs}]"));
-				Ok(Plane::Owned { name: format!("{name} unbound in {role}"), values: vec![0.0; checked_mul(inputs, outputs, "projection elements")?] })
-			}
-		}
+		let tensor = self.tensor(name, role)?;
+		require(tensor.shape == [inputs as u64, outputs as u64], format!("tensor {name} has shape {:?}; {role} requires [{inputs}, {outputs}]", tensor.shape))?;
+		Ok(Plane::Mapped(tensor))
 	}
 	/// A normalization scale of `width` values, repeated over `groups` groups of
 	/// the span it normalizes, in the order `order` reads each group's channels.
 	fn scale(&mut self, name: &str, role: &str, width: usize, groups: usize, order: &[usize]) -> Result<Vec<Plane>> {
-		let Some(tensor) = self.optional(name).filter(|tensor| tensor.elements() == width) else {
-			self.default_note(name, "ones", &format!("{width} elements"));
-			return Ok(vec![Plane::Owned { name: format!("{name} unbound in {role}"), values: vec![1.0; width] }; groups]);
-		};
+		let tensor = self.tensor(name, role)?;
+		require(tensor.elements() == width, format!("tensor {name} holds {} values; {role} requires {width} scales", tensor.elements()))?;
 		if order.iter().enumerate().all(|(index, channel)| index == *channel) {
 			return Ok(vec![Plane::Mapped(tensor); groups]);
 		}
@@ -18105,12 +18272,16 @@ impl<'a> Builder<'a> {
 		}
 		order.iter().map(|channel| Self::rows_of(weight, base + channel, 1, inputs)).collect()
 	}
-	/// The `count` rows from `base` of a projection that reads `inputs` values per
-	/// row. A defaulted projection holds zeros of that span.
+	/// The `count` rows from `base` of a projection that reads `inputs` values per row.
 	fn rows_of(weight: &Plane, base: usize, count: usize, inputs: usize) -> Result<Plane> {
 		match weight {
 			Plane::Mapped(tensor) => Ok(Plane::Mapped(tensor.rows(base, count)?.view()?)),
-			Plane::Owned { name, .. } => Ok(Plane::Owned { name: name.clone(), values: vec![0.0; checked_mul(count, inputs, "projection rows")?] }),
+			Plane::Owned { name, values } => {
+				let start = checked_mul(base, inputs, "projection row start")?;
+				let end = checked_add(start, checked_mul(count, inputs, "projection rows")?, "projection row end")?;
+				let values = values.get(start..end).ok_or_else(|| RecipeError::new(format!("projection {name} has no rows {base}..{}", base + count)))?;
+				Ok(Plane::Owned { name: name.clone(), values: values.to_vec() })
+			}
 		}
 	}
 	/// The values of an attention projection bias row, or zeros when the file holds none.
@@ -18125,30 +18296,73 @@ impl<'a> Builder<'a> {
 		let (width, heads) = (dimensions.width, dimensions.heads);
 		let (kv, head, rope_dims, rope_base) = (dimensions.kv[layer], dimensions.head[layer], dimensions.rope_dims[layer], dimensions.rope_base[layer]);
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
-		let fused = self.file.tensor(&name("attn_q.weight")).is_none() && self.file.tensor(&name("attn_qkv.weight")).is_some();
-		let query = self.file.tensor(&name(if fused { "attn_qkv.weight" } else { "attn_q.weight" })).ok_or_else(|| RecipeError::new(format!("tensor {} is absent; block {layer} attention reads it", name("attn_q.weight"))))?;
-		let gated = !fused && query.shape.get(1).is_some_and(|outputs| *outputs as usize == 2 * heads * head);
+		let projection = self.convention("attention-projection")?.to_owned();
+		let fused = projection == "fused";
+		let query_name = name(if fused { "attn_qkv.weight" } else { "attn_q.weight" });
+		let query = self.file.tensor(&query_name).ok_or_else(|| RecipeError::new(format!("tensor {query_name} is absent; block {layer} attention reads it; architecture {:?} declares attention-projection {projection}", self.architecture)))?;
+		let gate = self.convention("attention-gate")?.to_owned();
+		let gated = gate == "interleaved";
+		require(!(fused && gated), format!("architecture {:?} declares a fused attention projection with an interleaved gate", self.architecture))?;
+		let expected = if fused { (heads + 2 * kv) * head } else if gated { 2 * heads * head } else { heads * head };
+		require(query.shape.get(1).is_some_and(|outputs| *outputs as usize == expected), format!("{query_name} has shape {:?}; architecture {:?} declares attention-projection {projection} and attention-gate {gate}, which take {expected} outputs", query.shape, self.architecture))?;
 		let mut block = if gated { branch.attn_heads(heads) } else { branch.attn(heads) }.kv(kv).head(head);
-		let normalized = self.file.tensor(&name("attn_q_norm.weight")).is_some();
-		if normalized { block = block.qk(rms); }
+		let normalized = self.convention("qk-norm")? == "rms";
+		if normalized {
+			self.require_tensors(&[name("attn_q_norm.weight"), name("attn_k_norm.weight")], "qk-norm", "rms")?;
+			block = block.qk(rms);
+		}
+		let factors_declared = self.convention("rope-factors")?.to_owned();
+		let factors = if factors_declared == "short-long" {
+			self.require_tensors(&["rope_factors_short.weight".to_owned(), "rope_factors_long.weight".to_owned()], "rope-factors", "short-long")?;
+			true
+		} else {
+			!dimensions.swa[layer] && match factors_declared.as_str() {
+				"tensor" => {
+					self.require_tensors(&["rope_freqs.weight".to_owned()], "rope-factors", "tensor")?;
+					true
+				}
+				"none" => false,
+				_ => self.file.tensor("rope_freqs.weight").is_some(),
+			}
+		};
 		block = block.rope(self.rope, rope_dims, rope_base);
-		let (short, attn_factor) = (self.file.tensor("rope_factors_short.weight").is_some(), rope_attn_factor(self.file, self.architecture));
+		let attn_factor = rope_attn_factor(self.file, self.architecture);
 		block = block.edit(|model| {
 			let Operation::Attention(attention) = &mut model.blocks.last_mut().unwrap().operation else { unreachable!() };
 			attention.window = if dimensions.swa[layer] { dimensions.window } else { 0 };
-			attention.factors = short || (!dimensions.swa[layer] && self.file.tensor("rope_freqs.weight").is_some());
+			attention.factors = factors;
 			attention.attn_factor = attn_factor;
 		});
 		if let Some((index_heads, index_width, top_k)) = dimensions.indexer {
 			let block_size = dimensions.compression.get(layer).copied().filter(|ratio| *ratio != 0).unwrap_or(1);
 			block = block.index_tokens(index_heads, index_width, block_size, top_k);
-			if self.file.tensor(&name("indexer.q_norm.weight")).is_some() || self.file.tensor(&name("indexer.k_norm.weight")).is_some() { block = block.score(rms, rope_dims); }
+			if self.convention("indexer-score-norm")? == "rms" {
+				self.require_tensors(&[name("indexer.q_norm.weight"), name("indexer.k_norm.weight")], "indexer-score-norm", "rms")?;
+				block = block.score(rms, rope_dims);
+			}
 		}
+		let biased = self.convention("attention-bias")? == "qkv";
+		let values_from_keys = self.convention("values-from-keys")? == "true";
+		let mut tensors = AttentionTensors::block(layer);
+		if biased {
+			self.require_tensors(&[name("attn_q.bias"), name("attn_k.bias"), name("attn_v.bias")], "attention-bias", "qkv")?;
+		} else {
+			(tensors.q_bias, tensors.k_bias, tensors.v_bias) = (None, None, None);
+		}
+		if fused || values_from_keys { tensors.v = None; } else { self.require_tensors(&[name("attn_v.weight")], "values-from-keys", "false")?; }
+		if !normalized { (tensors.q_norm, tensors.k_norm) = (None, None); }
+		if !factors {
+			tensors.factors = None;
+		} else if factors_declared == "short-long" {
+			(tensors.factors, tensors.factors_long) = (Some("rope_factors_short.weight".to_owned()), Some("rope_factors_long.weight".to_owned()));
+		}
+		if fused { (tensors.fused, tensors.q) = (true, name("attn_qkv.weight")); }
+		if dimensions.indexer.is_none() { tensors.indexer = None; }
 		let Operation::Attention(attention) = &block.blocks.last().unwrap().operation else { unreachable!() };
-		self.attention_planes(layer, attention, normalized, width, None)?;
+		self.attention_planes(layer, attention, normalized, width, Some(&tensors))?;
 		if gated {
-			let gate_biased = self.file.tensor(&name("attn_q.bias")).is_some();
-			self.attention_gate_planes(layer, heads, head, gate_biased, None)?;
+			let gate_biased = biased;
+			self.attention_gate_planes(layer, heads, head, gate_biased, Some(&tensors))?;
 			let output = self.projection(&name("attn_output.weight"), "the attention output", heads * head, width)?;
 			self.mapped(vec![output]);
 			block = block.edit(|model| {
@@ -18205,8 +18419,14 @@ impl<'a> Builder<'a> {
 		let (conv_activation, output_activation) = self.delta_activation.ok_or_else(|| RecipeError::new(format!("architecture {:?} names no delta activations", self.architecture)))?;
 		let (qk_norm, value_norm) = self.delta_norms.ok_or_else(|| RecipeError::new(format!("architecture {:?} names no delta normalizations", self.architecture)))?;
 		let (decay_gate, write_gate) = self.delta_gates.ok_or_else(|| RecipeError::new(format!("architecture {:?} names no delta gates", self.architecture)))?;
-		let delta = DeltaBlock { heads, kernel, key_heads, key_width: state, value_width: state, output: dimensions.width, conv_activation: Some(conv_activation), output_activation: Some(output_activation), decay_gate: Some(decay_gate), write_gate: Some(write_gate), qk_norm: Some(qk_norm), value_norm: Some(value_norm) };
-		self.delta_planes(layer, &delta, dimensions.width, None)?;
+		let delta = DeltaBlock { heads, kernel, key_heads, key_width: state, value_width: state, conv_activation: Some(conv_activation), output_activation: Some(output_activation), decay_gate: Some(decay_gate), write_gate: Some(write_gate), qk_norm: Some(qk_norm), value_norm: Some(value_norm) };
+		let mut tensors = DeltaTensors::block(layer);
+		if self.convention("decay-bias")? == "true" {
+			self.require_tensors(&[format!("blk.{layer}.ssm_dt.bias")], "decay-bias", "true")?;
+		} else {
+			tensors.decay_bias = None;
+		}
+		self.delta_planes(layer, &delta, dimensions.width, Some(&tensors))?;
 		Ok(branch.push(Operation::Delta(delta)))
 	}
 	/// Bind the planes of the declared delta block in lowering order.
@@ -18256,6 +18476,8 @@ impl<'a> Builder<'a> {
 		let hidden = dimensions.feed_forward.ok_or_else(|| RecipeError::new("the architecture names no feed-forward width"))?;
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
 		let role = format!("block {layer} feed-forward");
+		let projection = self.convention("ffn-projection")?.to_owned();
+		require(self.file.tensor(&name("ffn_gate.weight")).is_some() == (projection == "split"), format!("block {layer} holds {} ffn_gate.weight; architecture {:?} declares ffn-projection {projection}", if self.file.tensor(&name("ffn_gate.weight")).is_some() { "an" } else { "no" }, self.architecture))?;
 		for tensor in self.gate_and_up(layer, &role, width, hidden)? { self.mapped(vec![tensor]); }
 		let down = self.projection(&name("ffn_down.weight"), &role, hidden, width)?;
 		self.mapped(vec![down]);
@@ -18292,7 +18514,7 @@ impl<'a> Builder<'a> {
 	/// its shared expert.
 	fn experts(&mut self, branch: Model, layer: usize, experts: &ExpertDims, dimensions: &Dimensions) -> Result<Model> {
 		let ExpertDims { count, used, hidden, scoring, renormalize, scale, shared } = *experts;
-		let selection_bias = self.file.tensor(&format!("blk.{layer}.exp_probs_b.bias")).is_some();
+		let selection_bias = self.convention("selection-bias")? == "true";
 		self.expert_planes(layer, count, hidden, shared, selection_bias, dimensions.width, None)?;
 		let activation = self.expert_activation.ok_or_else(|| RecipeError::new(format!("architecture {:?} names no expert activation", self.architecture)))?;
 		Ok(branch.gguf_moe(count, used, hidden, activation, scoring, renormalize, shared, scale, selection_bias))
@@ -18393,13 +18615,16 @@ impl<'a> Builder<'a> {
 			}
 			None => {
 				let role = format!("block {layer} {part} pre-normalization");
-				let scale = match part {
-					"attn" => self.tensor(&name("attn_norm.weight"), &role)?,
-					_ => match self.optional(&name("ffn_norm.weight")) {
-						Some(scale) => scale,
-						None => self.tensor(&name("post_attention_norm.weight"), &role)?,
+				let declared = match part {
+					"attn" => if self.convention("attn-pre-norm")? == "true" { Some("attn_norm.weight") } else { None },
+					_ => match self.convention("ffn-pre-norm")? {
+						"ffn_norm" => Some("ffn_norm.weight"),
+						"post_attention_norm" => Some("post_attention_norm.weight"),
+						_ => None,
 					},
 				};
+				let Some(declared) = declared else { return Ok(recipe.model()) };
+				let scale = self.tensor(&name(declared), &role)?;
 				require(scale.elements() == dimensions.width, format!("{} holds {} values; {role} scales {} channels", scale.name, scale.elements(), dimensions.width))?;
 				self.mapped(vec![scale]);
 				Ok(recipe.model().norm(rms))
@@ -18412,7 +18637,8 @@ impl<'a> Builder<'a> {
 	fn post(&mut self, layer: usize, part: &str, branch: Model, dimensions: &Dimensions) -> Result<Model> {
 		let suffix = if part == "attn" { "post_attention_norm.weight" } else { "post_ffw_norm.weight" };
 		let name = format!("blk.{layer}.{suffix}");
-		let Some(scale) = self.optional(&name) else { return Ok(branch) };
+		if self.convention(if part == "attn" { "attn-post-norm" } else { "ffn-post-norm" })? != "true" { return Ok(branch); }
+		let scale = self.tensor(&name, &format!("block {layer} {part} post-normalization"))?;
 		require(scale.elements() == dimensions.width, format!("{} holds {} values; block {layer} {part} post-normalization scales {} channels", scale.name, scale.elements(), dimensions.width))?;
 		self.mapped(vec![scale]);
 		Ok(branch.norm(rms))
@@ -18447,10 +18673,10 @@ fn open_script_file(path: &Path) -> Gguf {
 	file.clone()
 }
 impl Gguf {
-	/// The `<architecture>.attention.layer_norm_rms_epsilon` the file declares.
+	/// The `<architecture>.attention.layer_norm_rms_epsilon` the file declares, or its `layer_norm_epsilon`.
 	fn rms_epsilon(&self) -> Option<f64> {
 		let architecture = self.value("general.architecture").and_then(GgufValue::text)?;
-		self.value(&format!("{architecture}.attention.layer_norm_rms_epsilon")).and_then(GgufValue::float)
+		["layer_norm_rms_epsilon", "layer_norm_epsilon"].into_iter().find_map(|key| self.value(&format!("{architecture}.attention.{key}")).and_then(GgufValue::float))
 	}
 }
 /// The standard `<architecture>.*` keys a GGUF file sizes its blocks with, as
@@ -18947,6 +19173,7 @@ impl Infer {
 			path: data.report_path()?,
 			formats: placed.format_report()?,
 			memory: placed.memory_report()?,
+			peak_resident_bytes: peak_resident_bytes(),
 			dead_buffers: memory.iter().map(|memory| memory.dead_buffers).sum(),
 			dead_bytes: memory.iter().map(|memory| memory.dead).sum(),
 			defaulted: ReportLines::new(bound.plan.defaulted().iter().cloned()),
@@ -18981,7 +19208,7 @@ fn adds_bos_token(file: &Gguf) -> bool {
 fn token_groups(coder: &Tokenizer, ids: &[u32]) -> Result<Vec<Vec<u32>>> {
 	let groups = coder.encode_words(&coder.decode(ids));
 	let encoded = groups.concat();
-	let reproduced = encoded == ids || coder.bos().is_some_and(|bos| ids.first() == Some(&bos) && encoded.get(1..) == Some(ids) && encoded.first() == Some(&bos));
+	let reproduced = encoded == ids || coder.bos().is_some_and(|bos| encoded.get(1..) == Some(ids) && encoded.first() == Some(&bos));
 	require(reproduced, "token ids do not round-trip through the tokenizer; pass the text instead")?;
 	Ok(if encoded == ids { groups } else { groups.into_iter().skip(1).collect() })
 }
@@ -19087,8 +19314,9 @@ fn fitting_context(file: &Gguf, model: &Model, plan: &Binding, device: &'static 
 /// pushes weighted nodes, so the plan lines up with the graph entry by entry.
 fn conventional_plan(file: &Gguf, model: &Model) -> Result<Binding> {
 	let architecture = file.value("general.architecture").and_then(GgufValue::text).unwrap_or("");
-	let rope = architectures()?.into_iter().find(|row| row.name == architecture).ok_or_else(|| RecipeError::new(format!("architecture {architecture:?} is absent from Cargo.toml")))?.rope;
-	let mut builder = Builder { file, architecture, rope, delta_activation: None, delta_gates: None, delta_norms: None, ple_math: None, feed_forward_activation: None, expert_activation: None, expert_scoring: None, expert_renormalize: None, expert_scale: None, expert_shared: None, expert_shared_gate: None, plan: Binding::default() };
+	let row = architectures()?.into_iter().find(|row| row.name == architecture).ok_or_else(|| RecipeError::new(format!("architecture {architecture:?} is absent from Cargo.toml")))?;
+	let rope = row.rope;
+	let mut builder = Builder { file, architecture, rope, delta_activation: None, delta_gates: None, delta_norms: None, ple_math: None, feed_forward_activation: None, expert_activation: None, expert_scoring: None, expert_renormalize: None, expert_scale: None, expert_shared: None, expert_shared_gate: None, conventions: row.conventions.clone(), plan: Binding::default() };
 	builder.plan_model(model)?;
 	builder.plan.mark_unread(file);
 	Ok(builder.plan)
@@ -19152,7 +19380,7 @@ impl Builder<'_> {
 			match &block.operation {
 				Operation::Embed(rows, columns) => {
 					require(*rows == vocabulary && *columns == width, format!("embed({rows}, {columns}) reads token_embd.weight, which holds {vocabulary} rows of {width}"))?;
-					self.mapped(vec![embedding.clone()]);
+					self.plan = std::mem::take(&mut self.plan).table(&embedding);
 				}
 				Operation::Ple(formula) => {
 					let table = Ngram::new(self.file)?;
@@ -19183,13 +19411,13 @@ impl Builder<'_> {
 				Operation::Identity | Operation::Last => {}
 				other => return Err(RecipeError::new(format!("{} has no tensor naming convention", other.name()))),
 			}
-			for (index, _) in block.maps.iter().filter(|step| step.normalization() == Some(BlockNormalization::Rms)).enumerate() {
+			for (index, mode) in block.maps.iter().filter_map(|step| step.normalization().filter(|mode| matches!(mode, BlockNormalization::Rms | BlockNormalization::Layer))).enumerate() {
 				let name = match block.scale_tensors.get(index) {
 					Some(spelled) => spelled.as_str(),
 					None if self.file.tensor("output_norm.weight").is_some() => "output_norm.weight",
 					None => "token_embd_norm.weight",
 				};
-				self.norm_scale(name, width)?;
+				self.norm_parameters(mode, name, width)?;
 			}
 		}
 		if lanes != 0 { self.head_planes(lanes, rank, width, head_spelled.as_ref())?; }
@@ -19295,9 +19523,9 @@ impl Builder<'_> {
 				}
 				other => return Err(RecipeError::new(format!("{} inside a residual has no tensor naming convention", other.name()))),
 			}
-			for (index, _) in step.maps.iter().filter(|step| step.normalization() == Some(BlockNormalization::Rms)).enumerate() {
+			for (index, mode) in step.maps.iter().filter_map(|step| step.normalization().filter(|mode| matches!(mode, BlockNormalization::Rms | BlockNormalization::Layer))).enumerate() {
 				if let Some(spelled) = step.scale_tensors.get(index) {
-					self.norm_scale(spelled, width)?;
+					self.norm_parameters(mode, spelled, width)?;
 					continue;
 				}
 				let suffix = match (part, weighted) {
@@ -19307,7 +19535,7 @@ impl Builder<'_> {
 					(_, false) => "ffn_norm.weight",
 					(_, true) => "post_ffw_norm.weight",
 				};
-				self.norm_scale(&name(suffix), width)?;
+				self.norm_parameters(mode, &name(suffix), width)?;
 			}
 		}
 		Ok(())
@@ -19335,15 +19563,33 @@ impl Builder<'_> {
 		Ok(())
 	}
 	/// One normalization scale of `width` values.
+	/// One normalization's parameters: an rms scale, or a layer normalization's scale
+	/// followed by its shift, which the file stores beside the scale as `<stem>.bias`.
+	fn norm_parameters(&mut self, mode: BlockNormalization, name: &str, width: usize) -> Result<()> {
+		if mode != BlockNormalization::Layer {
+			return self.norm_scale(name, width);
+		}
+		let shift_name = format!("{}.bias", name.strip_suffix(".weight").unwrap_or(name));
+		let mut planes = Vec::new();
+		for (tensor_name, kind, fill) in [(name, "ones", 1.0), (shift_name.as_str(), "zeros", 0.0)] {
+			planes.push(match self.optional(tensor_name) {
+				Some(tensor) => {
+					require(tensor.elements() == width, format!("tensor {tensor_name} holds {} values, expected {width} for layer normalization", tensor.elements()))?;
+					Plane::Mapped(tensor)
+				}
+				None => {
+					self.plan.defaulted.push(format!("{kind}: {tensor_name}"));
+					Plane::Owned { name: format!("{tensor_name} unbound"), values: vec![fill; width] }
+				}
+			});
+		}
+		self.slot(planes);
+		Ok(())
+	}
 	fn norm_scale(&mut self, name: &str, width: usize) -> Result<()> {
-		let plane = match self.optional(name).filter(|tensor| tensor.elements() == width) {
-			Some(tensor) => Plane::Mapped(tensor),
-			None => {
-				self.default_note(name, "ones", &format!("{width} elements"));
-				Plane::Owned { name: format!("{name} unbound"), values: vec![1.0; width] }
-			}
-		};
-		self.slot(vec![plane]);
+		let tensor = self.tensor(name, "normalization")?;
+		require(tensor.elements() == width, format!("tensor {name} holds {} values; normalization requires {width} scales", tensor.elements()))?;
+		self.mapped(vec![tensor]);
 		Ok(())
 	}
 	/// The planes of a composed attention block: its query, key and value
@@ -19357,8 +19603,9 @@ impl Builder<'_> {
 		let rope_dims = attention.rope.map_or(head, |(_, dims, _)| dims);
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
 		let role = format!("block {layer} attention");
-		let fused = spelled.is_none() && self.file.tensor(&named.q).is_none() && self.file.tensor(&name("attn_qkv.weight")).is_some();
-		let query = self.tensor(&if fused { name("attn_qkv.weight") } else { named.q.clone() }, &role)?;
+		let guessed_fused = spelled.is_none() && self.file.tensor(&named.q).is_none() && self.file.tensor(&name("attn_qkv.weight")).is_some();
+		let fused = named.fused || guessed_fused;
+		let query = self.tensor(&if guessed_fused { name("attn_qkv.weight") } else { named.q.clone() }, &role)?;
 		require(query.shape.len() == 2 && query.shape[0] as usize == width, format!("{} has shape {:?}; {role} contracts {width} inputs", query.name, query.shape))?;
 		// A fused tensor stores the query, key and value heads as consecutive rows.
 		let (gated, key_base) = if fused {
@@ -19417,24 +19664,20 @@ impl Builder<'_> {
 		}
 		if attention.factors {
 			let factors_name = named.factors.as_deref().unwrap_or("rope_freqs.weight");
-			if self.file.tensor(factors_name).is_none() && self.file.tensor("rope_factors_short.weight").is_some() {
+			if named.factors_long.is_some() || (spelled.is_none() && self.file.tensor(factors_name).is_none() && self.file.tensor("rope_factors_short.weight").is_some()) {
 				let original = self.integer_or("rope.scaling.original_context_length", self.integer_or("context_length", 0)?)?;
 				require(original != 0, format!("{role} selects short or long rotary factors by context, but the file names no context length"))?;
-				let (short, long) = (self.tensor("rope_factors_short.weight", &role)?, self.tensor("rope_factors_long.weight", &role)?);
+				let (short_name, long_name) = (named.factors.clone().unwrap_or_else(|| "rope_factors_short.weight".to_owned()), named.factors_long.clone().unwrap_or_else(|| "rope_factors_long.weight".to_owned()));
+				let (short, long) = (self.tensor(&short_name, &role)?, self.tensor(&long_name, &role)?);
 				let fits = |tensor: &GgufTensor| attention.rope.is_some() && tensor.elements() == rope_dims / 2;
 				require(fits(&short) && fits(&long), format!("{} holds {} values; {role} rotates {} channel pairs", short.name, short.elements(), rope_dims / 2))?;
 				let group = self.plan.nodes.len();
 				self.slot(vec![Plane::Mapped(short)]);
 				self.plan.rope_long.push((group, long, original));
 			} else {
-				let factors = match self.optional(factors_name).filter(|tensor| tensor.elements() == rope_dims / 2) {
-					Some(factors) => Plane::Mapped(factors),
-					None => {
-						self.default_note(factors_name, "ones", &format!("{} elements", rope_dims / 2));
-						Plane::Owned { name: format!("rope factors unbound in {role}"), values: vec![1.0; rope_dims / 2] }
-					}
-				};
-				self.slot(vec![factors]);
+				let factors = self.tensor(factors_name, &role)?;
+				require(factors.elements() == rope_dims / 2, format!("tensor {factors_name} holds {} values; {role} requires {} rotary factors", factors.elements(), rope_dims / 2))?;
+				self.mapped(vec![factors]);
 			}
 		}
 		if let Some(index) = attention.index {
@@ -19463,6 +19706,51 @@ impl Builder<'_> {
 		}
 		self.slot(planes);
 		Ok(())
+	}
+}
+/// Repetition penalty shared by every RAT proposer. It applies the token sampler's
+/// rule: the favorability of a candidate that matches one of the last `window`
+/// proposals is divided by `penalty` when positive and multiplied when negative.
+/// A penalty of one changes nothing.
+#[derive(Clone)]
+struct RepeatPenalty {
+	penalty: f64,
+	window: usize,
+	recent: VecDeque<Vec<f64>>,
+}
+impl RepeatPenalty {
+	fn new(penalty: f64, window: usize) -> Result<Self> {
+		require(penalty.is_finite() && penalty >= 1.0, "RAT repeat penalty must be finite and at least one")?;
+		Ok(Self { penalty, window, recent: VecDeque::new() })
+	}
+	fn repeats(&self, key: &[f64]) -> bool {
+		self.penalty != 1.0 && self.recent.iter().any(|recent| recent == key)
+	}
+	fn favor(&self, key: &[f64], favorability: f64) -> f64 {
+		if self.repeats(key) { if favorability > 0.0 { favorability / self.penalty } else { favorability * self.penalty } } else { favorability }
+	}
+	/// A window covering a finite choice set retains every proposal, so a
+	/// recent choice is excluded until the proposer exhausts that set.
+	fn candidate_favor(&self, key: &[f64], favorability: f64, choices: usize) -> f64 {
+		if self.window >= choices && self.repeats(key) { 0.0 } else { self.favor(key, favorability) }
+	}
+	/// A command score is better the closer it is to `target`, so the favorability
+	/// is the negated distance and a repeat moves the score away from the target.
+	fn score(&self, key: &[f64], score: f64, target: f64) -> f64 {
+		if !self.repeats(key) {
+			return score;
+		}
+		let offset = score - target;
+		target - self.favor(key, -offset.abs()) * offset.signum()
+	}
+	fn push(&mut self, key: &[f64]) {
+		if self.window == 0 || self.penalty == 1.0 {
+			return;
+		}
+		if self.recent.len() == self.window {
+			self.recent.pop_front();
+		}
+		self.recent.push_back(key.to_vec());
 	}
 }
 /// One id at a time from a model's logits: a repetition penalty over the
@@ -19662,6 +19950,15 @@ impl GgufReport {
 	}
 }
 
+/// Linux reports the lifetime resident high-water mark in KiB. Other
+/// platforms and systems without procfs leave the measurement unavailable.
+fn peak_resident_bytes() -> Option<u64> {
+	if !cfg!(target_os = "linux") { return None; }
+	let status = fs::read_to_string("/proc/self/status").ok()?;
+	let high = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))?;
+	high.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
+}
+
 pub struct InferenceReport {
 	/// File observations from this run, distinct from captured execution buffers.
 	pub gguf: GgufReport,
@@ -19669,13 +19966,15 @@ pub struct InferenceReport {
 	pub path: String,
 	pub formats: ReportLines,
 	pub memory: ReportLines,
+	/// Process peak RSS through inference, including file mappings, when available.
+	pub peak_resident_bytes: Option<u64>,
 	/// Planned buffers containing dead storage as defined by `DeviceMemory::dead`.
 	pub dead_buffers: usize,
 	/// Dead storage bytes already included in the reported memory allocations.
 	pub dead_bytes: usize,
-	/// Tensors bound as zeros or ones because the file lacks them or stores them in another shape, as `zeros: name (why)`; empty for a model the file describes.
+	/// Affine LayerNorm tensors initialized to ones or zeros when absent.
 	pub defaulted: ReportLines,
-	/// Tensors of the file that no node reads; empty for a model the file describes.
+	/// Tensors of the file that no node reads.
 	pub unread: ReportLines,
 	pub links: ReportLines,
 	pub aot: ReportLines,
@@ -19783,11 +20082,12 @@ impl TextScore {
 		let ids = groups.concat();
 		require(ids.len() >= 2, "scoring needs at least two tokens")?;
 		require(ids.len() <= positions, format!("{} scored tokens exceed {positions} output positions", ids.len()))?;
-		require(logits.len() >= channels * positions, format!("native output has {} values, expected at least {}", logits.len(), channels * positions))?;
+		let values = channels.checked_mul(positions).ok_or_else(|| RecipeError::new("scoring output dimensions overflow"))?;
+		require(logits.len() >= values, format!("native output has {} values, expected at least {values}", logits.len()))?;
+		require(ids.iter().all(|id| (*id as usize) < channels), format!("token ids exceed the {channels} output channels"))?;
 		let mut tokens = Vec::with_capacity(ids.len() - 1);
 		for position in 0..ids.len() - 1 {
 			let id = ids[position + 1];
-			require((id as usize) < channels, format!("token id {id} is outside the {channels} output channels"))?;
 			let column = (0..channels).map(|channel| logits[channel * positions + position]).collect::<Vec<_>>();
 			require(column.iter().all(|value| value.is_finite()), format!("nonfinite logit at position {position}"))?;
 			let max = column.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -19796,7 +20096,7 @@ impl TextScore {
 			tokens.push(TokenScore {
 				id,
 				piece: text(&ids[position + 1..position + 2]),
-				logprob: target - (max + sum.ln()),
+				logprob: (target - max) - sum.ln(),
 				rank: 1 + column.iter().filter(|value| **value > target).count(),
 			});
 		}
@@ -20446,6 +20746,14 @@ struct ExchangeBuffer {
 	/// The first die's buffer the others reach directly, or zero.
 	device: u64,
 	gpu: &'static Gpu,
+	/// The allocated bytes, in device memory or pinned machine RAM.
+	bytes: usize,
+}
+impl ExchangeBuffer {
+	/// The video memory this buffer holds on `gpu`; pinned machine RAM holds none.
+	fn resident_bytes(&self, gpu: &Gpu) -> usize {
+		if self.device != 0 && std::ptr::eq(gpu, self.gpu) { self.bytes } else { 0 }
+	}
 }
 // The buffer is plain pinned memory; each die reaches it through its own mapping.
 unsafe impl Send for ExchangeBuffer {}
@@ -20496,13 +20804,13 @@ impl Gpu {
 					let mut device = 0_u64;
 					driver_status(Backend::Nvidia, (driver.allocate)(&mut device, bytes), "exchange allocation")?;
 					driver_status(Backend::Nvidia, (driver.clear)(device, 0, bytes), "exchange clear")?;
-					return Ok(ExchangeBuffer { pointer: ptr::null_mut(), device, gpu: self });
+					return Ok(ExchangeBuffer { pointer: ptr::null_mut(), device, gpu: self, bytes });
 				}
 				let mut pointer = ptr::null_mut();
 				// Portable to every context, and mapped into each device's addresses.
 				driver_status(Backend::Nvidia, (driver.host_alloc)(&mut pointer, bytes, 0x01 | 0x02), "exchange allocation")?;
 				ptr::write_bytes(pointer.cast::<u8>(), 0, bytes);
-				Ok(ExchangeBuffer { pointer, device: 0, gpu: self })
+				Ok(ExchangeBuffer { pointer, device: 0, gpu: self, bytes })
 			},
 			_ => Err(RecipeError::new(format!("{} cannot hold a tensor split's exchange", self.name))),
 		}
@@ -20609,7 +20917,7 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 	}
 	let buffer = devices[0].exchange_buffer(EXCHANGE_FLAG_BYTES + 2 * largest, devices)?;
 	tapes.iter().try_for_each(|tape| tape.bind_exchange(&buffer))?;
-	let resident = tapes.iter().map(NativeTape::resident_bytes).collect();
+	let resident = tapes.iter().map(|tape| tape.resident_bytes() + buffer.resident_bytes(tape.program.gpu)).collect();
 	Ok((tapes, buffer, resident))
 }
 /// The saved statistics a batch normalization carries into inference, as the
@@ -20828,6 +21136,7 @@ fn graph_part(graph: &Graph, start: usize, end: usize) -> Result<Graph> {
 		config: graph.config,
 		bound: None,
 		bound_values: Vec::new(),
+		host_weights: graph.host_weights,
 		bias: graph.bias,
 		epsilon: graph.epsilon,
 	})
@@ -21472,7 +21781,7 @@ impl Placed {
 	pub fn memory(&self) -> Vec<DeviceMemory> {
 		self.tapes.iter().flatten().map(|tape| DeviceMemory {
 			device: tape.program.gpu.name.clone(), input: tape.samples.bytes, weights: tape.weights.bytes,
-			values: tape.values.bytes, contexts: tape.contexts.bytes, scratch: 0, dead: tape.program.artifact.layout.dead_bytes, dead_buffers: tape.program.artifact.layout.dead_buffers,
+			values: tape.values.bytes + self.exchange.as_ref().map_or(0, |buffer| buffer.resident_bytes(tape.program.gpu)), contexts: tape.contexts.bytes, scratch: 0, dead: tape.program.artifact.layout.dead_bytes, dead_buffers: tape.program.artifact.layout.dead_buffers,
 		}).collect()
 	}
 	pub fn infer(&self, input: &[f64]) -> Vec<f64> {
@@ -21964,6 +22273,8 @@ struct Graph {
 	/// Bound values by node, written into their spans once every lowering has
 	/// set its own initial parameters.
 	bound_values: Vec<(usize, Vec<f64>)>,
+	/// Whether a bound weight that trains decodes into its parameter span rather than staying packed for the device.
+	host_weights: bool,
 	/// Whether a weighted block allocates its bias. Set once from the model, so
 	/// every lowering below sees it without threading a flag through each one.
 	bias: bool,
@@ -22001,6 +22312,7 @@ impl Graph {
 			config: None,
 			bound: None,
 			bound_values: Vec::new(),
+			host_weights: false,
 			bias: true,
 		}
 	}
@@ -22017,7 +22329,8 @@ impl Graph {
 		if !self.nodes.iter().any(|node| node.int_bits != 0) {
 			return Ok(std::borrow::Cow::Borrowed(self));
 		}
-		let float = self.profile.train.ok_or_else(|| RecipeError::new("integer checkpoint blocks require an explicit train = fp16, bf16, fp32, or fp64 in the precision table"))?;
+		// A precision table without `train =` trains integer checkpoints in fp32.
+		let float = self.profile.train.unwrap_or(Compute::FP32);
 		require(matches!(float, Compute::FP16 | Compute::BF16 | Compute::FP32 | Compute::FP64), "integer checkpoint training requires a float compute format")?;
 		let mut graph = self.clone();
 		if float == Compute::FP64 { graph.profile.acc = Compute::FP64; }
@@ -22086,6 +22399,7 @@ fn compile(model: &Model, data: &Prepared, targets: &[f64], rows: usize, gpu: &'
 	graph.profile = config.profile;
 	graph.config = Some(config);
 	graph.bound = data.bound.clone().map(std::collections::VecDeque::from);
+	graph.host_weights = initialize;
 	// Set once. Every lowering below reads it from the graph, so a nested branch
 	// inside a residual, an ensemble, a mixture, or a product excludes the bias too.
 	graph.bias = model.exclusions & bias.mask() == 0;
@@ -22115,15 +22429,14 @@ fn compile(model: &Model, data: &Prepared, targets: &[f64], rows: usize, gpu: &'
 	// be the wrong shape for the projection's bias.
 	if data.target_width != 0 && (graph.output.channels != data.target_width || graph.output.length != 1) {
 		let length = graph.output.length;
+		// The projection onto the targets is not in the file, so it takes random weights even when the file binds every model node.
+		let plan = graph.bound.take();
 		lower_conv(&mut graph, data.target_width, length)?;
+		graph.bound = plan;
 		output_profile = None;
 	}
 	if let Some(left) = graph.bound.take().filter(|plan| !plan.is_empty()) {
 		return Err(RecipeError::new(format!("the plan names {} more weights than the model has parameterized nodes, starting with {}", left.len(), left[0].names)));
-	}
-	for (index, values) in std::mem::take(&mut graph.bound_values) {
-		let (offset, parameters) = (graph.nodes[index].offset, graph.nodes[index].parameters);
-		graph.parameters[offset..offset + parameters].copy_from_slice(&values);
 	}
 	if let Some(format) = output_profile
 		&& let Some(node) = graph.nodes.iter_mut().rev().find(|node| node.op != Primitive::Predictor && node.weights() != 0 && node.block_index + 1 == model.blocks.len())
@@ -22137,6 +22450,11 @@ fn compile(model: &Model, data: &Prepared, targets: &[f64], rows: usize, gpu: &'
 				graph.parameters[offset + channel] = mean;
 			}
 		}
+	}
+	// Bound values land after initialization, so a file's weights are never replaced by random ones.
+	for (index, values) in std::mem::take(&mut graph.bound_values) {
+		let (offset, parameters) = (graph.nodes[index].offset, graph.nodes[index].parameters);
+		graph.parameters[offset..offset + parameters].copy_from_slice(&values);
 	}
 	// A frozen block keeps its initialized weights, so the mask lands after initialization.
 	for (offset, parameters) in graph.nodes.iter().filter(|node| node.frozen).map(|node| (node.offset, node.parameters)).collect::<Vec<_>>() {
@@ -22365,26 +22683,24 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 		return Ok(());
 	}
 	require(node.op == Primitive::Contraction && node.weights() != 0, format!("{} computes in int{}, which is a precision for a layer's sum; name fp or bf on it", node.identity(index), format.bits))?;
-	// The int dot walks whole blocks of 32 inputs, and a layer's sum has no
-	// kernel: a conv names fp or bf.
-	require(node.argument[0] == 0.0, format!("{} computes in int{} over a kernel of {}; int(n) names a layer's sum, so name fp or bf on a conv", node.identity(index), format.bits, node.argument[0]))?;
-	require(node.input.channels % 32 == 0, format!("{} computes in int{} over {} inputs; an int sum walks whole blocks of 32 inputs", node.identity(index), format.bits, node.input.channels))?;
-	require(node.argument[1] == 0.0, format!("{} computes in int{} with a fused relu; the relu of an int sum is its own op", node.identity(index), format.bits))?;
+	let convolution = node.argument[0] != 0.0;
+	if convolution {
+		require(format.bits == 8, format!("{} requires int8 or floating point for convolution", node.identity(index)))?;
+	} else {
+		require(node.input.channels % 32 == 0, format!("{} computes in int{} over {} inputs; an int sum walks whole blocks of 32 inputs", node.identity(index), format.bits, node.input.channels))?;
+		require(node.argument[1] == 0.0, format!("{} computes in int{} with a fused relu; the relu of an int sum is its own op", node.identity(index), format.bits))?;
+	}
 	let storage = match format.bits {
 		8 | 16 | 32 => StorageFormat::named("q8_0"),
 		4 => StorageFormat::named("q4_1"),
 		_ => None,
 	}
 	.ok_or_else(|| RecipeError::new(format!("{} computes in int{}, which has no block storage; int8 and int4 do", node.identity(index), format.bits)))?;
-	// A Q4_K plane already is the canonical int4 inner layout. Mixed Q4_K/Q6_K
-	// nodes remain together until the load kernel can emit multiple target
-	// layouts for one node; every single noncanonical plane converts at load.
+	// K-block weights have their own dot products against int8 activations.
+	// Retain the file's packed bytes for single and mixed projection planes.
 	let kept = graph.stored.get(index).and_then(Option::as_ref).filter(|weight| {
 		if !weight.codebook.is_empty() || weight.segments.is_empty() { return false; }
-		let codecs = weight.segments.iter().filter_map(|(span, _)| span.spec().map(|spec| spec.codec)).collect::<Vec<_>>();
-		let mixed_k = format.bits == 8 && codecs.len() > 1 && codecs.contains(&StorageCodec::Q4K) && codecs.contains(&StorageCodec::Q6K) && codecs.iter().all(|codec| matches!(codec, StorageCodec::Q4K | StorageCodec::Q6K));
-		let canonical = weight.segments.iter().all(|(span, _)| *span == storage || format.bits == 8 && span.spec().is_some_and(|spec| spec.codec == StorageCodec::Q4K));
-		canonical || mixed_k
+		weight.segments.iter().all(|(span, _)| *span == storage || !convolution && format.bits == 8 && span.spec().is_some_and(|spec| matches!(spec.codec, StorageCodec::Q4K | StorageCodec::Q5K | StorageCodec::Q6K)))
 	});
 	let kept = kept.map(|weight| weight.format);
 	let node = &mut graph.nodes[index];
@@ -22513,6 +22829,11 @@ fn push_node(graph: &mut Graph, op: Primitive, output: Shape, parameters: usize,
 			match bound.weight {
 				// A bound contraction or expert decodes the mapped source layout;
 				// compute precision does not expand its stored table.
+				// A node that trains owns a parameter span, so a packed file weight decodes into it; a table is drawn once and stays packed.
+				BoundWeight::Stored(weight) if graph.host_weights && !node.table() => {
+					graph.bound_values.push((index, weight.decoded()?));
+					None
+				}
 				BoundWeight::Stored(weight) => {
 					if node.table() || matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut) {
 						node.storage = weight.format.0;
@@ -23215,24 +23536,32 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 /// Pushes a normalization over the graph output. A per-row mode splits the leading
 /// `span` channels into groups of `width`; the rest pass through untouched.
 fn lower_normalize(graph: &mut Graph, normalization: BlockNormalization, width: usize, span: usize) -> Result<()> {
-	let parameters = if normalization == BlockNormalization::Rms { span } else { 0 };
+	let parameters = match normalization {
+		BlockNormalization::Rms => span,
+		BlockNormalization::Layer => checked_mul(2, span, "layer normalization parameters")?,
+		BlockNormalization::Batch | BlockNormalization::L2 => 0,
+	};
 	lower_normalize_parameters(graph, normalization, width, span, parameters)
 }
 /// Pushes a normalization whose trainable scale may include deferred columns.
 /// The ordinary forward path only applies the first `span` columns; an indexer
 /// uses the trailing columns as key scales after raw key pooling in its kernel.
 fn lower_normalize_parameters(graph: &mut Graph, normalization: BlockNormalization, width: usize, span: usize, parameters: usize) -> Result<()> {
-	if normalization == BlockNormalization::Rms {
-		require(parameters >= span, "normalization scale is narrower than its span")?;
-	} else {
-		require(parameters == 0, "non-RMS normalization cannot carry a scale")?;
+	match normalization {
+		BlockNormalization::Rms => require(parameters >= span, "normalization scale is narrower than its span")?,
+		BlockNormalization::Layer => require(parameters == 2 * span, "layer normalization carries one scale and one shift per normalized channel")?,
+		BlockNormalization::Batch | BlockNormalization::L2 => require(parameters == 0, "batch and l2 normalization cannot carry a scale")?,
 	}
 	let epsilon = graph.epsilon;
 	// RMS carries one trainable scale per normalized channel, starting at identity.
+	// Layer normalization adds a trainable shift per channel after the scales, starting at zero.
 	let output = graph.output;
 	push_node(graph, Primitive::Normalize, output, parameters, [normalization.mode(), epsilon, width as f64, span as f64, 0.0, 0.0, 0.0, 0.0, 0.0], -2)?;
 	let offset = graph.parameters.len() - parameters;
 	graph.parameters[offset..].fill(1.0);
+	if normalization == BlockNormalization::Layer {
+		graph.parameters[offset + span..].fill(0.0);
+	}
 	Ok(())
 }
 /// Key blocks the indexer scores for a sequence of `length` positions.
@@ -23843,7 +24172,6 @@ fn lower_estimator(graph: &mut Graph, estimator: &Estimator, data: &Prepared, ta
 	let base = graph.nodes.iter().filter(|node| node.op == Primitive::Predictor).count();
 	let restored = (0..width).map(|channel| data.fitted.get(base + channel).cloned()).collect::<Vec<_>>();
 	let inputs = if restored.iter().any(Option::is_none) {
-		(estimator.validate)(estimator.param, rows)?;
 		graph_inputs(graph, &data.samples, rows, gpu, config.precision)?
 	} else {
 		Vec::new()
@@ -23871,9 +24199,19 @@ fn lower_estimator(graph: &mut Graph, estimator: &Estimator, data: &Prepared, ta
 			surrogate.frozen.fill(1);
 			(program, surrogate)
 		} else {
-			let column_targets = (0..rows).map(|row| targets[row * width + channel]).collect::<Vec<_>>();
+			let mut column_targets = Vec::with_capacity(rows);
+			let mut samples = Vec::with_capacity(inputs.len());
+			for (sample, values) in inputs.chunks_exact(input.elements()).zip(targets.chunks_exact(width)).take(rows) {
+				if values[channel].is_finite() {
+					column_targets.push(values[channel]);
+					samples.extend_from_slice(sample);
+				}
+			}
+			let rows = column_targets.len();
+			require(rows != 0, format!("target column {} has no training labels", channel + 1))?;
+			(estimator.validate)(estimator.param, rows)?;
 			let prepared = Prepared {
-				samples: inputs.clone(),
+				samples,
 				targets: column_targets,
 				target_width: 1,
 				rows,
@@ -24106,6 +24444,16 @@ impl PrecisionKind {
 		matches!(self, Self::Sum | Self::Embed | Self::Attn)
 	}
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttentionOrder { Full, Online, OnlineKv }
+// Precision keys are stored in training bundles. Keep the original encodings
+// for both existing orders and give the opt-in order its own distinct key.
+impl fmt::Debug for AttentionOrder {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match self { Self::Full => "false", Self::Online => "true", Self::OnlineKv => "online-kv" })
+	}
+}
+
 /// The precision of every kind of op, one named `[precision.<name>]` table in
 /// Cargo.toml chosen by `recipe run --cfg <name>`; a block's own suffix
 /// overrides its op's entry.
@@ -24143,10 +24491,11 @@ pub(crate) struct Precisions {
 	chain_angle: bool,
 	/// How attention takes its softmax: `full`, the scores of every key at
 	/// once; or `online`, llama.cpp's CPU order, one thread per query walking
-	/// the keys in position order with a running maximum, the query and the
-	/// value accumulator in the cache type, the exponentials from the CPU's
+	/// the keys in position order with a running maximum, the query in the
+	/// cache type, the value accumulator in the state type, the exponentials from the CPU's
 	/// libm, and the key dot in four 16-lane fused accumulators folded by halves.
-	online_softmax: bool,
+	/// `online-kv` also rounds the weighted value sum to cache precision after each operation.
+	online_softmax: AttentionOrder,
 	/// Where the transcendental steps of the elementwise programs come from:
 	/// `portable`, recipe's own double-evaluated exp, log, sin, cos and tanh,
 	/// the same bits on every backend; or `libm`, the platform's on the CPU.
@@ -24158,7 +24507,7 @@ pub(crate) struct Precisions {
 impl Default for Precisions {
 	fn default() -> Self {
 		let fp16 = Compute::FP16;
-		Self { fp8: Compute::FP8, train: None, tolerance: 0.01_f64.to_bits(), exact_cpu: false, sum: fp16, embed: fp16, attn: fp16, rope: fp16, kv: fp16, atvn: fp16, norm: fp16, res: fp16, acc: Compute::FP32, kind_acc: [None; 7], step: 32, chain_angle: false, online_softmax: false, libm: false, gelu_table: false }
+		Self { fp8: Compute::FP8, train: None, tolerance: 0.01_f64.to_bits(), exact_cpu: false, sum: fp16, embed: fp16, attn: fp16, rope: fp16, kv: fp16, atvn: fp16, norm: fp16, res: fp16, acc: Compute::FP32, kind_acc: [None; 7], step: 32, chain_angle: false, online_softmax: AttentionOrder::Full, libm: false, gelu_table: false }
 	}
 }
 impl Precisions {
@@ -24241,9 +24590,10 @@ impl Precisions {
 			}
 			if key == "attn-softmax" {
 				precisions.online_softmax = match value.trim().trim_matches('"') {
-					"full" => false,
-					"online" => true,
-					other => return Err(RecipeError::new(format!("[precision.{name}] attn-softmax = {other}: an attention softmax is full or online"))),
+					"full" => AttentionOrder::Full,
+					"online" => AttentionOrder::Online,
+					"online-kv" => AttentionOrder::OnlineKv,
+					other => return Err(RecipeError::new(format!("[precision.{name}] unknown attn-softmax {other}, expected full, online or online-kv"))),
 				};
 				continue;
 			}
@@ -24350,6 +24700,8 @@ struct Config {
 	schedule_budget: usize,
 	schedule_warmups: usize,
 	schedule_minimum_improvement: f64,
+	rat_repeat_penalty: f64,
+	rat_repeat_window: usize,
 	initial: f64,
 	beta1: f64,
 	beta2: f64,
@@ -24401,6 +24753,8 @@ impl Config {
 			schedule_budget: count("schedule budget", env!("RECIPE_SCHEDULE_BUDGET"))?,
 			schedule_warmups: natural("schedule warmups", env!("RECIPE_SCHEDULE_WARMUPS"))?,
 			schedule_minimum_improvement: fraction("schedule minimum improvement", env!("RECIPE_SCHEDULE_MINIMUM_IMPROVEMENT"))?,
+			rat_repeat_penalty: number("RAT repeat penalty", env!("RECIPE_RAT_REPEAT_PENALTY"))?,
+			rat_repeat_window: count("RAT repeat window", env!("RECIPE_RAT_REPEAT_WINDOW"))?,
 			progress_refresh_hz: natural("progress refresh Hz", env!("RECIPE_PROGRESS_REFRESH_HZ"))?,
 			random_seed: natural("random seed", env!("RECIPE_RANDOM_SEED"))?,
 			initial: number("initial weight", env!("RECIPE_TRAIN_INITIAL_WEIGHT"))?,
@@ -24492,6 +24846,7 @@ struct NativeTape {
 	samples: Buffer,
 	input_adjoint: Buffer,
 	targets: Buffer,
+	label_count: usize,
 	weights: Buffer,
 	frozen: Buffer,
 	timing: Mutex<TapeTiming>,
@@ -24753,7 +25108,7 @@ impl NativeTape {
 			graph.state.best_loss.as_slice().try_into().map_err(|_| RecipeError::new("saved loss state is invalid"))?
 		};
 		let step = narrow(graph.state.epoch, "optimizer epoch")? as u32;
-		let target_buffer = if targets.is_empty() { vec![0.0] } else { targets.to_vec() };
+		let (target_buffer, label_count) = encode_targets(targets, output, layout.output_precision)?;
 		let adjoints_bytes = if training { layout.adjoints_bytes.max(1) } else { 1 };
 		let input_adjoint_bytes = if training { checked_mul(samples.len(), layout.input_adjoint_precision.bytes(), "native input adjoint allocation")?.max(1) } else { 1 };
 		// A graph that starts with a gather reads its input as i32 token ids.
@@ -24896,7 +25251,8 @@ impl NativeTape {
 			batch_normalizations,
 			samples,
 			input_adjoint: Buffer { runtime: gpu, pointer: gpu.allocate(input_adjoint_bytes)?, bytes: input_adjoint_bytes, mapped: false, sealed: false },
-			targets: Buffer::upload_float(gpu, &target_buffer, layout.output_precision)?,
+			targets: Buffer::upload(gpu, &target_buffer)?,
+			label_count,
 			weights,
 			frozen: Buffer::upload(gpu, &frozen_mask)?,
 			timing: Mutex::new(TapeTiming::new(graph, gpu)?),
@@ -24925,7 +25281,9 @@ impl NativeTape {
 			window_begin: std::sync::atomic::AtomicU32::new(0),
 			tuner: Mutex::new(None),
 		};
-		tape.stage_lookups(0, tape.positions)?;
+		// Epochs read the whole training batch. Inference stages each bounded
+		// window in forward_window_gated, whose lookup buffer holds that window.
+		if training { tape.stage_lookups(0, tape.positions)?; }
 		tape.bind_knobs(graph)?;
 		Ok(tape)
 	}
@@ -25173,18 +25531,26 @@ impl NativeTape {
 				tuner.observe(&stamps);
 			}
 			if tracing() {
-				let unit = match self.program.backend { NativeBackend::Cpu(_) => "cycles", _ => "ticks" };
+				let unit = match self.program.gpu.backend { Backend::Amd => "ticks", Backend::Cpu | Backend::Nvidia => "ns" };
 				let mut line = format!("clocks window {begin}..{end} {unit}");
 				for index in 0..count {
 					let prior = if index == 0 { ticks[0] } else { node_ticks[index - 1] };
 					line.push_str(&format!(" n{index}:{}", node_ticks[index].wrapping_sub(prior)));
 				}
-				if let Some(barriers) = self.program.artifact.layout.barriers.filter(|_| self.program.gpu.backend == Backend::Nvidia) {
-					let [count, spread] = self.contexts.download_range::<i64>(barriers / 8, 2)?[..] else { return Err(RecipeError::new("barrier measurement is incomplete")) };
-					line.push_str(&format!(" barriers={count} spread_ns={spread}"));
-				}
 				line.push_str(&format!(" device={}", self.device_label()?));
 				trace(&line)?;
+				if let Some(slot) = self.program.artifact.layout.barriers {
+					let words = self.contexts.download_range::<i64>(slot / 8, (count + 1) * 2)?;
+					let measured = self.timing.lock().map_err(|_| RecipeError::new("node timing is poisoned"))?.measured.clone();
+					let mut line = format!("barriers window {begin}..{end} {unit}");
+					let mut prior = 0;
+					for at in measured.into_iter().map(|index| index + 1) {
+						line.push_str(&format!(" n{}:{}/{}", at - 1, words[at * 2] - words[prior * 2], words[at * 2 + 1] - words[prior * 2 + 1]));
+						prior = at;
+					}
+					line.push_str(&format!(" total:{}/{} device={}", words[prior * 2] - words[0], words[prior * 2 + 1] - words[1], self.device_label()?));
+					trace(&line)?;
+				}
 				for (region, (index, slot)) in self.program.artifact.layout.exchange_clocks.iter().enumerate().filter_map(|(index, slot)| slot.map(|slot| (index, slot))).enumerate() {
 					let stamps = self.contexts.download_range::<i64>(slot / 8, 5)?;
 					let node = &self.nodes[index];
@@ -25256,7 +25622,9 @@ impl NativeTape {
 			let evaluation_count = checked_mul(self.capacity, input, "native evaluation sample allocation")?;
 			let target_count = checked_mul(self.capacity, output, "native evaluation target allocation")?;
 			let evaluation_samples = Buffer::upload_float(self.program.gpu, &vec![0.0; evaluation_count], self.program.artifact.layout.input_precision)?;
-			let evaluation_targets = Buffer::upload_float(self.program.gpu, &vec![0.0; target_count], self.program.artifact.layout.output_precision)?;
+			let target_bytes = checked_mul(target_count, self.program.artifact.layout.output_precision.bytes(), "evaluation label bytes")?;
+			let index_bytes = if output == 1 { 0 } else { checked_mul(target_count + 1, size_of::<u32>(), "evaluation label indices")? };
+			let evaluation_targets = Buffer::zeroed(self.program.gpu, checked_add(target_bytes, index_bytes, "evaluation target buffer")?)?;
 			let mut predictions = Vec::new();
 			let mut measured = Vec::new();
 			let mut row = first;
@@ -25264,12 +25632,13 @@ impl NativeTape {
 				let end = row.checked_add(self.capacity).map_or(rows, |end| end.min(rows));
 				self.rows = narrow(end - row, "native evaluation rows")? as u32;
 				evaluation_samples.write_float_bytes(0, &samples[row * input..end * input], self.program.artifact.layout.input_precision)?;
-				evaluation_targets.write_float_bytes(0, &targets[row * output..end * output], self.program.artifact.layout.output_precision)?;
+				let (bytes, count) = encode_targets(&targets[row * output..end * output], output, self.program.artifact.layout.output_precision)?;
+				evaluation_targets.write_bytes(0, &bytes)?;
 				self.values.clear()?;
 				for &(start, stop) in &self.context_resets {
 					self.contexts.clear_range(start, stop - start)?;
 				}
-				measured.push(self.metric_launch_with(evaluation_samples.pointer, evaluation_targets.pointer, config)?);
+				measured.push(EpochMetrics { count, ..self.metric_launch_with(evaluation_samples.pointer, evaluation_targets.pointer, config)? });
 				predictions.extend(self.predictions()?);
 				row = end;
 			}
@@ -25583,7 +25952,8 @@ impl NativeTape {
 	fn epoch_metrics(&self) -> Result<EpochMetrics> {
 		let values = self.metrics.download_float(EpochMetrics::VALUES, self.program.artifact.layout.output_adjoint_precision)?;
 		trace(&format!("epoch {} metric complete", self.step))?;
-		Ok(EpochMetrics::read(&values, self.rows as usize * self.output.elements(), f64::from_bits(self.last_device_seconds.load(Ordering::Acquire))))
+		let count = if self.output.elements() == 1 { self.rows as usize } else { self.label_count };
+		Ok(EpochMetrics::read(&values, count, f64::from_bits(self.last_device_seconds.load(Ordering::Acquire))))
 	}
 	fn metric_launch(&mut self, config: Config) -> Result<EpochMetrics> {
 		self.epoch_launch(0.0, config, EpochOperation::Metrics)?;
@@ -26329,7 +26699,7 @@ impl DeviceTape {
 			gpus.len() == 1 || !graph.nodes.iter().any(|node| node.op == Primitive::Normalize && node.argument[0] == 0.0),
 			"batch normalization computes whole-batch statistics, so this model trains on one device",
 		)?;
-		let (route, counts, placement) = select_route(gpus, graph, rows, loss, config)?;
+		let (route, counts, mut placement) = select_route(gpus, graph, rows, loss, config)?;
 		let (mut shards, mut start) = (Vec::new(), 0);
 		for (device, count) in route.iter().zip(&counts) {
 			let end = start + count;
@@ -26343,6 +26713,10 @@ impl DeviceTape {
 				Some(loss),
 			)?);
 			start = end;
+		}
+		if output > 1 {
+			let total = shards.iter().map(|part| part.label_count).sum::<usize>();
+			placement.shares = shards.iter().map(|part| part.label_count as f64 / total as f64).collect();
 		}
 		Ok(Self { devices: gpus.to_vec(), route, shards, placement })
 	}
@@ -26986,6 +27360,13 @@ impl Buffer {
 		}
 		if !staged.is_empty() {
 			self.write_bytes(checked_add(offset, start, "GPU run write")?, &staged)?;
+		}
+		// CPU uploads are synchronous. Drop the private read-only file pages
+		// after the copy so the two full weight sets need not be resident.
+		#[cfg(target_os = "linux")]
+		if self.runtime.backend == Backend::Cpu {
+			const MADV_DONTNEED: i32 = 4;
+			stored.advise(MADV_DONTNEED);
 		}
 		Ok(())
 	}
@@ -28361,7 +28742,7 @@ impl Gpu {
 		// State-width gradient spans precede scratch rows on a boundary that
 		// every supported accumulator width divides.
 		let scratch_base = if loss.is_none() { 0 } else { narrow(native_gradient_arena(graph)?.1.next_multiple_of(NATIVE_SCRATCH_ROW_VALUES * 8), "native gradient scratch base")? };
-		trace(&format!("native schedule block={block} waves={waves} registers={register_count} shared={shared_values} contractions={contractions:?} attention={attention:?}"))?;
+		trace(&format!("native schedule block={block} waves={waves} registers={register_count} shared={shared_values} matrix={matrix} contractions={contractions:?} attention={attention:?}"))?;
 		let schedule = NativeSchedule {
 			element,
 			matrix,
@@ -28750,15 +29131,16 @@ fn devices() -> Result<&'static [&'static Gpu]> {
 		.map(Vec::as_slice)
 		.map_err(Clone::clone)
 }
+fn available_devices(found: &[&Gpu]) -> String { found.iter().map(|gpu| gpu.name.as_str()).collect::<Vec<_>>().join(", ") }
 fn device(name: Option<&str>) -> Result<&'static Gpu> {
 	if name == Some("cpu") {
 		return shared_cpu_device();
 	}
 	let found = devices()?;
 	if let Some(name) = name {
-		return found.iter().copied().find(|gpu| gpu.name == name).ok_or_else(|| RecipeError::new(format!("GPU {name:?} is absent")));
+		return found.iter().copied().find(|gpu| gpu.name == name).ok_or_else(|| RecipeError::new(format!("GPU {name:?} is absent, this machine has {}", available_devices(found))));
 	}
-	require(found.iter().filter(|gpu| !matches!(gpu.backend, Backend::Cpu)).count() <= 1, "multiple GPUs require named selection")?;
+	require(found.iter().filter(|gpu| !matches!(gpu.backend, Backend::Cpu)).count() <= 1, format!("multiple GPUs require named selection from {}", available_devices(found)))?;
 	Ok(&found[0])
 }
 #[cfg(unix)]
@@ -28813,7 +29195,7 @@ fn selected_gpus() -> Result<&'static [&'static Gpu]> {
 						Some(gpu) => gpu,
 						None => match name.split_once(':') {
 							Some((remote, device)) if remote != host && !local_only => connect_remote(remote, device, name)?,
-							_ => return Err(RecipeError::new(format!("device {name:?} is absent"))),
+							_ => return Err(RecipeError::new(format!("device {name:?} is absent, this machine has {}", available_devices(devices()?)))),
 						},
 					}
 				};
@@ -28868,11 +29250,15 @@ pub fn run_remote_script(script: &Path, selection: &str, configuration: Option<&
 	let remote_recipe = format!("{}/recipe", directory.path);
 	copy_remote(host, script, &remote_script)?;
 	copy_remote(host, &std::env::current_exe().map_err(|error| RecipeError::new(format!("cannot locate recipe: {error}")))?, &remote_recipe)?;
-	let mut templates = std::collections::BTreeSet::new();
-	for (prefix, mapping) in [("cpu", option_env!("RECIPE_CPU_IR")), ("amd", option_env!("RECIPE_AMD_IR")), ("nv", option_env!("RECIPE_NV_IR"))] {
+	let override_root = std::env::var_os("RECIPE_TEMPLATE_ROOT").map(PathBuf::from);
+	let mut templates = Vec::new();
+	for prefix in ["cpu", "amd", "nv"] {
 		if names.iter().any(|name| name.split_once(':').unwrap().1.starts_with(prefix)) {
-			let mapping = mapping.ok_or_else(|| RecipeError::new(format!("this build has no {prefix} templates for {selection}")))?;
-			templates.extend(mapping.split(';').filter_map(|entry| entry.split_once('=').map(|(_, path)| path)));
+			let mut files = TEMPLATES.iter().filter(|(target, ..)| *target == prefix).peekable();
+			require(files.peek().is_some(), format!("this build has no {prefix} templates for {selection}"))?;
+			if let Some(root) = &override_root {
+				templates.extend(files.map(|(_, _, name, _)| root.join(name)));
+			}
 		}
 	}
 	if !templates.is_empty() {
@@ -28883,7 +29269,9 @@ pub fn run_remote_script(script: &Path, selection: &str, configuration: Option<&
 	let mut environment = std::env::vars().filter(|(name, _)| (name.starts_with("RECIPE_") || name.starts_with("RNJ_") || name == "TERM") && !matches!(name.as_str(), "RECIPE_DEVICE" | "RECIPE_BINARY" | "RECIPE_CONFIG")).collect::<Vec<_>>();
 	environment.push(("RECIPE_DEVICE".to_owned(), devices));
 	environment.push(("RECIPE_BINARY".to_owned(), remote_recipe));
-	environment.push(("RECIPE_TEMPLATE_ROOT".to_owned(), directory.path.clone()));
+	if let Some((_, root)) = environment.iter_mut().find(|(key, _)| key == "RECIPE_TEMPLATE_ROOT") {
+		*root = directory.path.clone();
+	}
 	if let Some(config) = configuration.map(str::to_owned).or_else(|| std::env::var("RECIPE_CONFIG").ok()) {
 		environment.push(("RECIPE_CONFIG".to_owned(), config));
 	}
@@ -29218,8 +29606,15 @@ unsafe fn native_cpu_value<T: Copy>(arguments: &[Ptr], index: usize) -> T {
 	unsafe { *arguments[index].cast::<T>() }
 }
 
+/// The barrier of one CPU launch, and before it the words that `@grid_words`
+/// names: a traced kernel measures its arrivals there, as on a GPU.
+#[repr(C)]
+struct NativeCpuBarrier {
+	_words: [std::sync::atomic::AtomicI64; 5],
+	barrier: std::sync::Barrier,
+}
 unsafe extern "C" fn native_cpu_barrier(context: Ptr) {
-	unsafe { &*context.cast::<std::sync::Barrier>() }.wait();
+	unsafe { &*context.cast::<NativeCpuBarrier>() }.barrier.wait();
 }
 /// The CPU kernels' `@recipe.clock`: nanoseconds on the machine's monotonic
 /// clock, so a kernel's own start and end marks time its work in seconds.
@@ -29297,7 +29692,7 @@ unsafe fn launch_native_cpu_entry(forward: NativeForward, epoch: Option<NativeCp
 unsafe fn launch_native_cpu(cpu: &NativeCpuProgram, entry: NativeEntry, arguments: &[Ptr], threads: u32) -> Result<()> {
 	require(threads != 0, "native CPU worker count is empty")?;
 	let slots = arguments.iter().map(|argument| *argument as usize).collect::<Vec<_>>();
-	let barrier = std::sync::Barrier::new(threads as usize);
+	let barrier = NativeCpuBarrier { _words: [0, -1, 0, 0, 0].map(std::sync::atomic::AtomicI64::new), barrier: std::sync::Barrier::new(threads as usize) };
 	let context = ptr::from_ref(&barrier) as usize;
 	let wait = native_cpu_barrier as *const () as usize;
 	let clock = native_cpu_clock as *const () as usize;
@@ -30451,13 +30846,18 @@ fn fit_svm(_: usize, data: &Prepared, rows: usize, config: Config) -> Result<Pre
 	let mut weights = vec![0.0; data.features];
 	let mut intercept = data.targets[..rows].iter().sum::<f64>() / rows as f64;
 	// Each row block accumulates the hinge gradient over its own rows in one pass, and the blocks reduce in block order.
+	// Centering a row once serves its prediction and its gradient, and the reduced sums divide by the row count once.
 	let blocks = (cpu_worker_threads()? as usize).min(rows);
+	let share = (rows as f64).recip();
 	for _ in 0..config.svm_iterations {
 		let partials = parallel_map(blocks, |block| {
 			let (start, end) = (block * rows / blocks, (block + 1) * rows / blocks);
-			let (mut bias_partial, mut partial) = (0.0, vec![0.0; data.features]);
+			let (mut bias_partial, mut partial, mut centered) = (0.0, vec![0.0; data.features], vec![0.0; data.features]);
 			for (sample, target) in data.samples[start * data.features..end * data.features].chunks_exact(data.features).zip(&data.targets[start..end]) {
-				let prediction = intercept + weights.iter().zip(sample).zip(&means).zip(&inverse).map(|(((weight, value), mean), scale)| weight * (value - mean) * scale).sum::<f64>();
+				for (((value, mean), scale), slot) in sample.iter().zip(&means).zip(&inverse).zip(&mut centered) {
+					*slot = (value - mean) * scale
+				}
+				let prediction = intercept + weights.iter().zip(&centered).map(|(weight, value)| weight * value).sum::<f64>();
 				let error = prediction - target;
 				let direction = if error > config.svm_epsilon {
 					1.0
@@ -30466,14 +30866,14 @@ fn fit_svm(_: usize, data: &Prepared, rows: usize, config: Config) -> Result<Pre
 				} else {
 					0.0
 				};
-				bias_partial += direction / rows as f64;
-				for (((value, mean), scale), value_gradient) in sample.iter().zip(&means).zip(&inverse).zip(&mut partial) {
-					*value_gradient += direction * (value - mean) * scale / rows as f64
+				bias_partial += direction;
+				for (value, value_gradient) in centered.iter().zip(&mut partial) {
+					*value_gradient += direction * value
 				}
 			}
 			(bias_partial, partial)
 		})?;
-		let mut gradient = weights.iter().map(|weight| config.svm_regularization * weight).collect::<Vec<_>>();
+		let mut gradient = vec![0.0; data.features];
 		let mut bias_gradient = 0.0;
 		for (bias_partial, partial) in partials {
 			bias_gradient += bias_partial;
@@ -30481,9 +30881,9 @@ fn fit_svm(_: usize, data: &Prepared, rows: usize, config: Config) -> Result<Pre
 				*value_gradient += partial
 			}
 		}
-		intercept -= config.svm_rate * bias_gradient;
+		intercept -= config.svm_rate * bias_gradient * share;
 		for (weight, gradient) in weights.iter_mut().zip(gradient) {
-			*weight -= config.svm_rate * gradient
+			*weight -= config.svm_rate * (config.svm_regularization * *weight + gradient * share)
 		}
 	}
 	// The fitted model lives in the predictor table as three feature-length
@@ -31216,7 +31616,7 @@ fn native_device_identity(gpu: &Gpu, config: Config, allocation: usize) -> Strin
 		Driver::Remote(remote) => format!("remote;wave={};workers={}", remote.wave, remote.worker_threads),
 	};
 	format!(
-		"schedule-v3;device={label};backend={:?};target={};memory={};shared={};driver={driver};candidates={};measurements={};warmups={};budget={};allocation={allocation};minimum_improvement={:016x};surrogate_epochs={};surrogate_width={};surrogate_rate={:016x};random_seed={}",
+		"schedule-v3;device={label};backend={:?};target={};memory={};shared={};driver={driver};candidates={};measurements={};warmups={};budget={};allocation={allocation};minimum_improvement={:016x};surrogate_epochs={};surrogate_width={};surrogate_rate={:016x};random_seed={};rat_repeat_penalty={:016x};rat_repeat_window={}",
 		gpu.backend,
 		native_target_label(&gpu.native_target),
 		gpu.memory,
@@ -31230,6 +31630,8 @@ fn native_device_identity(gpu: &Gpu, config: Config, allocation: usize) -> Strin
 		config.surrogate_width,
 		config.surrogate_rate.to_bits(),
 		config.random_seed,
+		config.rat_repeat_penalty.to_bits(),
+		config.rat_repeat_window,
 	)
 }
 fn native_schedule_cache_path(artifact: &NativeArtifact, identity: &str) -> Result<PathBuf> {
@@ -31607,8 +32009,12 @@ impl<T: Clone + Into<String>> IntoDataSources for &[T] {
 }
 impl Data {
 	fn report_path(&self) -> Result<String> {
-		let source = self.sources.first().ok_or_else(|| RecipeError::new("data source path is absent"))?;
-		let path = fs::canonicalize(resolve_path(source)?).map_err(|error| RecipeError::new(format!("cannot resolve report path {source}: {error}")))?;
+		// A GGUF-only source has no table, so its report names the opened model file.
+		let path = match (self.sources.first(), self.file.as_ref().and_then(|file| file.paths.first())) {
+			(Some(source), _) => fs::canonicalize(resolve_path(source)?).map_err(|error| RecipeError::new(format!("cannot resolve report path {source}: {error}")))?,
+			(None, Some(model)) => fs::canonicalize(model).map_err(|error| RecipeError::new(format!("cannot resolve report path {}: {error}", model.display())))?,
+			(None, None) => return Err(RecipeError::new("data source path is absent")),
+		};
 		Ok(format!("{}:{}", local_host()?, path.display()))
 	}
 	pub fn target(mut self, target: impl IntoDataSources) -> Self {
@@ -31717,13 +32123,32 @@ fn prepare(data: &Data) -> Result<&Prepared> {
 		Err(error) => Err(error.clone()),
 	}
 }
+fn column_aliases(table: &Table, header: &str, column: usize, mut visit: impl FnMut(&str) -> bool) -> bool {
+	let numbered = header.rsplit_once('.').filter(|(_, row)| row.parse::<usize>().is_ok()).map(|(base, _)| base);
+	for part in std::iter::once(header).chain(numbered) {
+		if visit(part) || part.match_indices('.').any(|(at, _)| visit(&part[at + 1..])) { return true; }
+	}
+	visit(&format!("{}.{}", table.name, header)) || visit(&format!("col{}", column + 1)) || visit(&format!("{}.col{}", table.name, column + 1))
+}
 fn column_match(name: &str, table: &Table, header: &str, column: usize) -> bool {
-	name == header
-		|| name == format!("{}.{}", table.name, header)
-		|| name == format!("col{}", column + 1)
-		|| name == format!("{}.col{}", table.name, column + 1)
-		|| header.strip_suffix(name).is_some_and(|prefix| prefix.ends_with('.'))
-		|| header.rsplit_once('.').is_some_and(|(base, row)| row.parse::<usize>().is_ok() && (base == name || base.strip_suffix(name).is_some_and(|prefix| prefix.ends_with('.'))))
+	column_aliases(table, header, column, |alias| name == alias)
+}
+/// Resolve even a full vocabulary of output names in one pass over the
+/// columns. Several aliases may identify the same column.
+fn target_columns<'a>(tables: &[Table], targets: &'a [String]) -> HashMap<&'a str, Vec<(usize, usize)>> {
+	let mut by_name = targets.iter().map(|name| (name.as_str(), Vec::new())).collect::<HashMap<_, _>>();
+	if by_name.is_empty() { return by_name; }
+	for (table, value) in tables.iter().enumerate() {
+		for (column, header) in value.headers.iter().enumerate() {
+			column_aliases(value, header, column, |alias| {
+				if let Some(matches) = by_name.get_mut(alias) && matches.last() != Some(&(table, column)) {
+					matches.push((table, column));
+				}
+				false
+			});
+		}
+	}
+	by_name
 }
 impl FeatureSelection {
 	fn selects(&self, table: &Table, header: &str, column: usize) -> bool {
@@ -31737,9 +32162,11 @@ impl FeatureSelection {
 fn load_tables(data: &Data, sources: &[String]) -> Result<(Vec<Table>, Vec<PathBuf>)> {
 	// Preserve container-relative paths while recursively loading folders and archives.
 	let mut files = Vec::new();
+	let mut named = Vec::new();
 	for source in sources {
 		let path = fs::canonicalize(resolve_path(source)?).map_err(|error| RecipeError::new(format!("cannot resolve {source}: {error}")))?;
 		collect_files(&path, None, &mut files)?;
+		named.push(path);
 	}
 	files.sort_by(|left, right| left.0.cmp(&right.0));
 	files.dedup_by(|left, right| left.0 == right.0);
@@ -31750,7 +32177,14 @@ fn load_tables(data: &Data, sources: &[String]) -> Result<(Vec<Table>, Vec<PathB
 			continue;
 		}
 		let directory = path.parent().unwrap_or_else(|| Path::new("")).to_owned();
-		for mut table in decode_tables(path, bytes)? {
+		// A discovered leaf whose contents are no table contributes nothing, like a leaf whose
+		// extension names no table format. A source the caller named must decode.
+		let decoded = match decode_tables(path, bytes) {
+			Ok(decoded) => decoded,
+			Err(error) if named.contains(path) => return Err(error),
+			Err(_) => continue,
+		};
+		for mut table in decoded {
 			table.path = path.clone();
 			grouped.push((directory.clone(), table));
 		}
@@ -31977,18 +32411,17 @@ fn manifest_sample<'a>(root: &Path, value: &str, files: &'a [(PathBuf, Vec<u8>)]
 /// of decoded pixels per manifest row. Target columns remain ordinary named
 /// values, so split, save, resume, and inference preserve their row boundary.
 fn manifest_table(data: &Data, root: &Path, files: &[(PathBuf, Vec<u8>)], parsed: &[(PathBuf, Table)]) -> Result<Option<Table>> {
+	if files.len() < 2 { return Ok(None); }
 	for (_, table) in parsed {
-		let targets = data
-			.target
-			.iter()
-			.map(|name| table.headers.iter().enumerate().find(|(column, header)| column_match(name, table, header, *column)).map(|(column, _)| column))
-			.collect::<Option<Vec<_>>>();
+		let indices = target_columns(std::slice::from_ref(table), &data.target);
+		let targets = data.target.iter().map(|name| indices[name.as_str()].first().map(|&(_, column)| column)).collect::<Option<Vec<_>>>();
 		let Some(targets) = targets else { continue };
+		let selected = targets.iter().copied().collect::<std::collections::HashSet<_>>();
 		let mut inputs = table
 			.headers
 			.iter()
 			.enumerate()
-			.filter(|(column, header)| !targets.contains(column) && data.features.selects(table, header, *column))
+			.filter(|(column, header)| !selected.contains(column) && data.features.selects(table, header, *column))
 			.map(|(column, header)| (column, header.clone()))
 			.collect::<Vec<_>>();
 		if inputs.is_empty() || !inputs.iter().all(|(column, _)| table.rows.iter().all(|row| row.get(*column).and_then(|value| manifest_sample(root, value, files)).is_some())) {
@@ -32799,21 +33232,15 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 	}
 	let (mut selected, mut target_names) = (Vec::new(), Vec::new());
 	let _: &mut Vec<String> = &mut target_names;
+	let targets_by_name = target_columns(&tables, &data.target);
 	for name in &data.target {
-		let mut matches = Vec::new();
-		for (table, value) in tables.iter().enumerate() {
-			for (column, header) in value.headers.iter().enumerate() {
-				if column_match(name, value, header, column) {
-					matches.push((table, column));
-				}
-			}
-		}
+		let matches = &targets_by_name[name.as_str()];
 		if matches.len() != 1 {
 			let grouped = !matches.is_empty()
 				&& matches.iter().all(|(table, column)| tables[*table].headers[*column].rsplit_once('.').is_some_and(|(base, suffix)| base == name && suffix.parse::<usize>().is_ok()));
 			require(grouped, format!("target {name:?} must identify exactly one feature or a numbered group"))?;
 			target_names.extend(matches.iter().map(|(table, column)| tables[*table].headers[*column].clone()));
-			selected.extend(matches);
+			selected.extend_from_slice(matches);
 			continue;
 		}
 		target_names.push(name.clone());
@@ -32824,10 +33251,11 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 	for table in &tables {
 		require(table.rows.len() == row_count, format!("table {:?} expected {row_count} positionally aligned rows, received {}", table.name, table.rows.len()))?
 	}
+	let selected_columns = selected.iter().copied().collect::<std::collections::HashSet<_>>();
 	let mut columns = Vec::new();
 	for (table, value) in tables.iter().enumerate() {
 		for (column, header) in value.headers.iter().enumerate() {
-			if !selected.contains(&(table, column)) && data.features.selects(value, header, column) {
+			if !selected_columns.contains(&(table, column)) && data.features.selects(value, header, column) {
 				let kind = match confirmed.as_ref().filter(|schema| schema.parse == "table") {
 					Some(schema) => confirmed_feature(value, column, &schema.columns[column].1, source_table_rows)?,
 					None => infer_feature(value, column, source_table_rows),
@@ -32884,8 +33312,8 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 				*count += usize::from(tables[column.0].rows[row][column.1].is_empty());
 			}
 		} else if valid {
-			// One row is one sample whose target is the vector of its selected columns. A row
-			// missing any of them contributes nothing, exactly as a missing scalar target did.
+			// A partial label keeps its row. A missing component stays absent until
+			// the observed target indices are packed for the device.
 			let row_targets = selected
 				.iter()
 				.zip(&target_categories)
@@ -32895,8 +33323,9 @@ fn prepare_data(data: &Data) -> Result<Prepared> {
 						.or_else(|| value.and_then(|value| categories.iter().position(|category| category == value)).map(|value| value as f64))
 						.filter(|target| target.is_finite())
 				})
-				.collect::<Option<Vec<_>>>();
-			if let Some(row_targets) = row_targets {
+				.map(|value| value.unwrap_or(f64::NAN))
+				.collect::<Vec<_>>();
+			if row_targets.iter().any(|value| value.is_finite()) {
 				samples.extend_from_slice(&encoded);
 				targets.extend(row_targets);
 				for (count, column) in missing.iter_mut().zip(&columns) {
@@ -33174,6 +33603,8 @@ fn data_audio_header(bytes: &[u8]) -> Result<(u16, usize, usize, usize, &[u8])> 
 const PROBE_IMAGE_BYTES: u64 = 1 << 20;
 /// Bytes of each delimited field the probe keeps. Longer fields keep their true length.
 const PROBE_FIELD_BYTES: usize = 4096;
+/// Bytes of each start, middle, and end value shown in a column snippet.
+const PROBE_SNIPPET_BYTES: usize = 64;
 const PROBE_CHUNK_BYTES: usize = 1 << 16;
 /// Most distinct values a categorical feature may have.
 const PROBE_CATEGORY_LIMIT: usize = 16;
@@ -33338,11 +33769,22 @@ struct ProbeColumn {
 	/// Distinct values, counted up to one past the categorical limit so a larger count is visible.
 	distinct: BTreeSet<String>,
 	longest: usize,
+	snippets: Vec<(usize, ProbeCell)>,
 }
 
 impl ProbeColumn {
 	fn new(name: String) -> Self {
-		Self { name, values: 0, integer: true, float: true, distinct: BTreeSet::new(), longest: 0 }
+		Self { name, values: 0, integer: true, float: true, distinct: BTreeSet::new(), longest: 0, snippets: Vec::new() }
+	}
+
+	fn snippet(&mut self, row: usize, rows: usize, cell: &ProbeCell) {
+		if rows != 0 && [0, rows / 2, rows - 1].contains(&row) {
+			let mut end = cell.text.len().min(PROBE_SNIPPET_BYTES);
+			while !cell.text.is_char_boundary(end) {
+				end -= 1;
+			}
+			self.snippets.push((row, ProbeCell { text: cell.text[..end].to_owned(), length: cell.length }));
+		}
 	}
 
 	fn observe(&mut self, cell: &ProbeCell) {
@@ -33437,7 +33879,19 @@ fn probe_delimited(path: &Path) -> Result<ProbeTable> {
 	for (column, name) in columns.iter_mut().zip(names) {
 		column.name = name;
 	}
-	Ok(ProbeTable { path: path.to_owned(), name, rows: data_rows + usize::from(headerless), ragged: !rectangular, columns })
+	let rows = data_rows + usize::from(headerless);
+	let mut record = 0usize;
+	probe_records(path, delimiter, |row| {
+		if headerless || record != 0 {
+			let index = record - usize::from(!headerless);
+			for (column, cell) in columns.iter_mut().zip(row) {
+				column.snippet(index, rows, cell);
+			}
+		}
+		record += 1;
+		Ok(())
+	})?;
+	Ok(ProbeTable { path: path.to_owned(), name, rows, ragged: !rectangular, columns })
 }
 
 struct ProbeAudio {
@@ -33580,6 +34034,14 @@ fn probe_database(path: &Path) -> Result<ProbeDatabase> {
 			Ok(())
 		})
 		.map_err(|error| RecipeError::new(format!("{}: {error}", path.display())))?;
+		let mut index = 0usize;
+		sqlite_scan(&mut file, layout, table.root, &aliases, &mut |row: &[String]| {
+			for (column, value) in columns.iter_mut().zip(row) {
+				column.snippet(index, rows, &probe_cell(value));
+			}
+			index += 1;
+			Ok(())
+		})?;
 		tables.push(ProbeSqliteTable { name: table.name, rows, declared: table.columns.iter().map(|column| column.declared.clone()).collect(), columns });
 	}
 	Ok(ProbeDatabase { page_size: layout.page_size, pages: layout.pages, tables })
@@ -33607,20 +34069,22 @@ fn json_optional(value: Option<usize>) -> String {
 /// One column's evidence in the packet. A declared type is included when the source declares one.
 fn probe_column_json(column: &ProbeColumn, declared: Option<&String>) -> String {
 	let declared = declared.map_or(String::new(), |declared| format!("\"declared\":{},", data_json_string(declared)));
+	let snippets = column.snippets.iter().map(|(row, cell)| format!("{{\"row\":{row},\"text\":{},\"bytes\":{}}}", data_json_string(&cell.text), cell.length)).collect::<Vec<_>>();
 	format!(
-		"{{\"name\":{},{declared}\"dtype\":{},\"values\":{},\"integer\":{},\"float\":{},\"distinct\":{},\"longest\":{}}}",
+		"{{\"name\":{},{declared}\"dtype\":{},\"values\":{},\"integer\":{},\"float\":{},\"distinct\":{},\"longest\":{},\"snippets\":[{}]}}",
 		data_json_string(&column.name),
 		data_json_string(column.suggested()),
 		column.values,
 		column.integer,
 		column.float,
 		column.distinct.len(),
-		column.longest
+		column.longest,
+		snippets.join(",")
 	)
 }
 
 /// Builds the bounded metadata packet for one dataset. The packet holds names, counts,
-/// dimensions, and per-column type evidence. It never contains cell values, pixels, or samples.
+/// dimensions, per-column type evidence, and bounded column snippets. It contains no pixels or audio samples.
 /// Output is one JSON object followed by a newline.
 pub fn propose_data_schema(source: impl AsRef<Path>) -> Result<String> {
 	let source = fs::canonicalize(resolve_path(source)?).map_err(|error| RecipeError::new(format!("cannot resolve dataset: {error}")))?;
@@ -33953,12 +34417,96 @@ fn probe_table_answers(table: &JsonValue, samples: usize, decided: &BTreeMap<Str
 		.collect()
 }
 
+/// Serializes probe metadata for the answerer, excluding cell snippets and the question tree.
+fn probe_metadata_json(value: &JsonValue) -> String {
+	match value {
+		JsonValue::Null => "null".to_owned(),
+		JsonValue::Bool(value) => value.to_string(),
+		JsonValue::Number(value) => value.clone(),
+		JsonValue::Text(value) => data_json_string(value),
+		JsonValue::Array(items) => format!("[{}]", items.iter().map(probe_metadata_json).collect::<Vec<_>>().join(",")),
+		JsonValue::Object(fields) => format!("{{{}}}", fields.iter().filter(|(name, _)| !matches!(name.as_str(), "snippets" | "questions"))
+			.map(|(name, value)| format!("{}:{}", data_json_string(name), probe_metadata_json(value))).collect::<Vec<_>>().join(",")),
+	}
+}
+
+fn probe_question_active(question: &JsonValue, decided: &BTreeMap<String, String>) -> Result<bool> {
+	match data_field(question, "after") {
+		Ok(JsonValue::Null) | Err(_) => Ok(true),
+		Ok(parent) => {
+			let id = data_text(data_field(parent, "id")?, "after.id")?;
+			let choice = data_text(data_field(parent, "choice")?, "after.choice")?;
+			Ok(decided.get(id).is_some_and(|answer| answer == choice))
+		}
+	}
+}
+
+/// Confirms a proposal through Jev's typed choice protocol, one active question per call.
+/// `ask` receives metadata without cell snippets and returns a Jev JSON response. The
+/// returned answers and loader schema have passed the same checks as `finalize_data_schema`.
+pub fn check_data_schema(proposal: impl AsRef<Path>, model: &str, mut ask: impl FnMut(&str) -> std::io::Result<String>) -> Result<(String, String, String)> {
+	let proposal = data_document(proposal.as_ref())?;
+	require(data_count(data_field(&proposal, "schema_version")?, "schema_version")? == 1, "proposal schema version is unsupported")?;
+	let metadata = probe_metadata_json(&proposal);
+	let mut decided = BTreeMap::<String, String>::new();
+	let mut records = Vec::new();
+	for question in data_items(data_field(&proposal, "questions")?, "questions")? {
+		if !probe_question_active(question, &decided)? {
+			continue;
+		}
+		let id = data_text(data_field(question, "id")?, "id")?;
+		require(!decided.contains_key(id), format!("question {id} is repeated"))?;
+		let prompt = data_text(data_field(question, "prompt")?, "prompt")?;
+		let choices = data_items(data_field(question, "choices")?, "choices")?.iter().map(|value| data_text(value, "choice")).collect::<Result<Vec<_>>>()?;
+		require(!choices.is_empty() && choices.iter().collect::<BTreeSet<_>>().len() == choices.len(), format!("question {id} choices are empty or repeated"))?;
+		let criteria = choices.iter().map(|choice| format!("{}:{}", data_json_string(choice), data_json_string(choice))).collect::<Vec<_>>().join(",");
+		let request = format!("{{\"model\":{},\"state\":{{\"metadata\":{metadata},\"answers\":[{}]}},\"questions\":{{{}:{{\"type\":\"choice\",\"instructions\":{},\"criteria\":{{{criteria}}}}}}}}}",
+			data_json_string(model), records.join(","), data_json_string(id), data_json_string(prompt));
+		let response = ask(&request).map_err(|error| RecipeError::new(format!("question {id}: {error}")))?;
+		require(response.len() as u64 <= PROBE_DOCUMENT_BYTES, format!("question {id} response exceeds {PROBE_DOCUMENT_BYTES} bytes"))?;
+		let (response, rest) = json_value(&response)?;
+		require(rest.trim().is_empty(), format!("question {id} response has trailing content"))?;
+		let JsonValue::Object(answers) = data_field(&response, "answers")? else { return Err(RecipeError::new(format!("question {id} answers must be an object"))) };
+		require(answers.len() == 1 && answers[0].0 == id, format!("question {id} response must answer only that question"))?;
+		let answer = &answers[0].1;
+		require(data_text(data_field(answer, "type")?, "type")? == "choice", format!("question {id} response is not a choice"))?;
+		let choice = data_text(data_field(answer, "choice")?, "choice")?;
+		require(choices.contains(&choice), format!("answer {id} selected {choice:?}, which the question does not offer"))?;
+		let JsonValue::Object(probabilities) = data_field(answer, "probabilities")? else { return Err(RecipeError::new(format!("question {id} probabilities must be an object"))) };
+		require(probabilities.len() == choices.len(), format!("question {id} probabilities must name every offered choice"))?;
+		let (mut seen, mut sum, mut selected, mut maximum) = (BTreeSet::new(), 0.0, 0.0, 0.0_f64);
+		for (label, value) in probabilities {
+			require(choices.contains(&label.as_str()) && seen.insert(label), format!("question {id} probability label {label:?} is unknown or repeated"))?;
+			let JsonValue::Number(value) = value else { return Err(RecipeError::new(format!("question {id} probability must be numeric"))) };
+			let probability = value.parse::<f64>().map_err(|_| RecipeError::new(format!("question {id} probability is invalid")))?;
+			require((0.0..=1.0).contains(&probability), format!("question {id} probability is outside 0 to 1"))?;
+			sum += probability;
+			maximum = maximum.max(probability);
+			if label == choice {
+				selected = probability;
+			}
+		}
+		require((sum - 1.0_f64).abs() <= 1e-6, format!("question {id} probabilities do not sum to 1"))?;
+		require(selected == maximum, format!("question {id} choice is not a highest-probability option"))?;
+		records.push(format!("{{\"id\":{},\"choice\":{},\"probability\":{selected}}}", data_json_string(id), data_json_string(choice)));
+		decided.insert(id.to_owned(), choice.to_owned());
+	}
+	let answers = format!("{{\"schema_version\":1,\"status\":\"ok\",\"answers\":[{}]}}\n", records.join(","));
+	let (document, _) = json_value(&answers)?;
+	let (schema, decisions) = finalize_data_documents(&proposal, &document)?;
+	Ok((answers, schema, decisions))
+}
+
 /// Checks the answers against the question tree and the probe's evidence, then returns the
 /// loader schema JSON and one `id choice probability` line per answered question.
 /// A wrong answer fails here and names the question that diverged.
 pub fn finalize_data_schema(proposal: impl AsRef<Path>, answers: impl AsRef<Path>) -> Result<(String, String)> {
 	let proposal = data_document(proposal.as_ref())?;
 	let answers = data_document(answers.as_ref())?;
+	finalize_data_documents(&proposal, &answers)
+}
+
+fn finalize_data_documents(proposal: &JsonValue, answers: &JsonValue) -> Result<(String, String)> {
 	require(data_count(data_field(&proposal, "schema_version")?, "schema_version")? == 1, "proposal schema version is unsupported")?;
 	require(data_count(data_field(&answers, "schema_version")?, "schema_version")? == 1, "answer schema version is unsupported")?;
 	let status = data_text(data_field(&answers, "status")?, "status")?;
@@ -33980,14 +34528,7 @@ pub fn finalize_data_schema(proposal: impl AsRef<Path>, answers: impl AsRef<Path
 	for question in data_items(data_field(&proposal, "questions")?, "questions")? {
 		let id = data_text(data_field(question, "id")?, "id")?;
 		let choices = data_items(data_field(question, "choices")?, "choices")?;
-		let active = match data_field(question, "after") {
-			Ok(JsonValue::Null) | Err(_) => true,
-			Ok(parent) => {
-				let parent_id = data_text(data_field(parent, "id")?, "after.id")?;
-				let parent_choice = data_text(data_field(parent, "choice")?, "after.choice")?;
-				decided.get(parent_id).is_some_and(|choice| choice == parent_choice)
-			}
-		};
+		let active = probe_question_active(question, &decided)?;
 		let answer = answered.remove(id);
 		if !active {
 			require(answer.is_none(), format!("answer {id} is outside the active branch and must be absent"))?;
@@ -34132,10 +34673,12 @@ fn merge_captures(tables: Vec<(PathBuf, Table)>, targets: &[String]) -> Result<V
 	Ok(vec![Table { name: "data".to_owned(), headers, declared: true, rows, attention: None, path: PathBuf::new() }])
 }
 fn merge_partitions(mut tables: Vec<Table>, targets: &[String], features: &FeatureSelection) -> Result<Vec<Table>> {
-	if targets.is_empty() || targets.iter().any(|target| target.contains('.')) {
+	if tables.len() < 2 || targets.is_empty() || targets.iter().any(|target| target.contains('.')) {
 		return Ok(tables);
 	}
-	let members = tables.iter().enumerate().filter_map(|(index, table)| targets.iter().all(|target| target_column(table, target).is_some()).then_some(index)).collect::<Vec<_>>();
+	let members = tables.iter().enumerate().filter_map(|(index, table)| {
+		target_columns(std::slice::from_ref(table), targets).values().all(|columns| !columns.is_empty()).then_some(index)
+	}).collect::<Vec<_>>();
 	if members.len() < 2 {
 		return Ok(tables);
 	}
@@ -36028,9 +36571,9 @@ impl RatSession {
 	}
 }
 impl RatState {
-	/// The valid choice nearest the proposal, each column scaled by the range
-	/// the choices span in it.
-	fn select(&self, proposal: &[f64]) -> Result<Vec<f64>> {
+	/// The valid choice nearest the proposal after repetition adjustment, with
+	/// each column scaled by the range the choices span in it.
+	fn select(&self, proposal: &[f64], repeat: &mut RepeatPenalty) -> Result<Vec<f64>> {
 		require(proposal.len() == self.outputs.len() && proposal.iter().all(|value| value.is_finite()), "RAT proposal shape or values are invalid")?;
 		let ranges = (0..proposal.len())
 			.map(|column| {
@@ -36039,7 +36582,7 @@ impl RatState {
 				(low, high)
 			})
 			.collect::<Vec<_>>();
-		let mut best = None;
+		let (mut best, mut nearest) = (None, None);
 		for choice in &self.choices {
 			let mut distance = 0.0;
 			for (column, (low, high)) in ranges.iter().copied().enumerate() {
@@ -36051,11 +36594,25 @@ impl RatState {
 				distance += difference * difference;
 			}
 			require(distance.is_finite(), "RAT candidate distance overflow")?;
-			if best.as_ref().is_none_or(|(previous, _)| distance < *previous) {
-				best = Some((distance, choice));
+			if nearest.as_ref().is_none_or(|(previous, _)| distance < *previous) {
+				nearest = Some((distance, choice));
+			}
+			let key = self.values.iter().chain(choice).copied().collect::<Vec<_>>();
+			let favor = repeat.candidate_favor(&key, 1.0 / (1.0 + distance), self.choices.len());
+			if favor > 0.0 && best.as_ref().is_none_or(|(previous, _)| favor > *previous) {
+				best = Some((favor, choice));
 			}
 		}
-		Ok(best.ok_or_else(|| RecipeError::new("RAT has no valid choice"))?.1.clone())
+		if repeat.penalty == 1.0 || repeat.window == 0 {
+			return Ok(nearest.ok_or_else(|| RecipeError::new("RAT has no valid choice"))?.1.clone());
+		}
+		if let Some((_, choice)) = best {
+			repeat.push(&self.values.iter().chain(choice).copied().collect::<Vec<_>>());
+			Ok(choice.clone())
+		} else {
+			// The finite choice set is exhausted; reuse a choice without a new proposal.
+			Ok(nearest.ok_or_else(|| RecipeError::new("RAT has no valid choice"))?.1.clone())
+		}
 	}
 }
 struct RatEpisode {
@@ -36064,9 +36621,9 @@ struct RatEpisode {
 	action: Vec<f64>,
 }
 /// One episode of a stateful evaluator: the proposer answers every state with
-/// the nearest valid choice until the evaluator scores the episode. Every
+/// a repetition-adjusted valid choice until the evaluator scores the episode. Every
 /// observation is the state followed by the raw proposal.
-fn rat_episode(session: &mut RatSession, first: RatState, names: &[String], outputs: &[String], tape: &mut NativeTape, proposal_node: usize) -> Result<RatEpisode> {
+fn rat_episode(session: &mut RatSession, first: RatState, names: &[String], outputs: &[String], tape: &mut NativeTape, proposal_node: usize, repeat: &mut RepeatPenalty) -> Result<RatEpisode> {
 	let mut state = first;
 	let mut observations = Vec::new();
 	loop {
@@ -36074,7 +36631,7 @@ fn rat_episode(session: &mut RatSession, first: RatState, names: &[String], outp
 		tape.samples.write_float_bytes(0, &state.values, tape.program.artifact.layout.input_precision)?;
 		tape.forward(ForwardMode::Inference)?;
 		let proposal = tape.predictions_at(proposal_node as i32, outputs.len())?;
-		let action = state.select(&proposal)?;
+		let action = state.select(&proposal, repeat)?;
 		observations.push(state.values.iter().chain(&proposal).copied().collect());
 		session.send(&format!("choose {}", outputs.iter().zip(&action).map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(",")))?;
 		match session.frame()? {
@@ -36515,6 +37072,7 @@ pub struct Train {
 	seed: Option<usize>,
 	rat: Option<RatCommand>,
 	rat_target: Option<f64>,
+	repeat: Option<(f64, usize)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Compute {
@@ -36670,6 +37228,15 @@ impl Train {
 		self.rat_target = Some(value);
 		self
 	}
+	/// The `Sampler::repeat` rule over the last `window` RAT proposals. Repeated
+	/// command scores move away from `.target()` before evaluator fitting;
+	/// stateful choice favorability is adjusted before selecting an action.
+	/// Defaults come from `rat-repeat-penalty` and `rat-repeat-window` in `Cargo.toml`.
+	pub fn repeat(mut self, penalty: f64, window: usize) -> Self {
+		assert!(penalty.is_finite() && penalty >= 1.0, "RAT repeat penalty must be finite and at least one");
+		self.repeat = Some((penalty, window));
+		self
+	}
 	fn print_rat(&self, model: &Model, loss: &str, run: u64, epoch: usize, epochs: usize, value: f64, r2: f64, seconds: f64, schedule: &str, score: f64, window: usize, choices: usize) -> Result<()> {
 		if self.log_metrics.is_empty() {
 			return Ok(());
@@ -36715,7 +37282,10 @@ impl Train {
 		composition.proposer.state.training_rows = 1;
 		let proposer_parameters = composition.proposer.parameters.len();
 		let proposer_bn = composition.proposer.nodes.iter().filter_map(|node| (node.op == Primitive::Normalize && node.argument[0] == 0.0).then_some(2 * node.output.channels)).sum::<usize>();
-		let objectives = vec![self.rat_target.unwrap_or(0.0); proposal_rows];
+		let target = self.rat_target.unwrap_or(0.0);
+		let (penalty, window) = self.repeat.unwrap_or((config.rat_repeat_penalty, config.rat_repeat_window));
+		let mut repeat = RepeatPenalty::new(penalty, window)?;
+		let objectives = vec![target; proposal_rows];
 		let mut tape = NativeTape::new(&composition.graph, TapeInput::Values(samples), samples, &objectives, gpu, config.precision, Some(composition.loss))?;
 		let initial_composed = tape.metric_launch(config)?;
 		let prediction_count = checked_mul(proposal_rows, proposal_width, "RAT proposal predictions")?;
@@ -36733,7 +37303,10 @@ impl Train {
 			f64::NAN
 		} else {
 			let initial_observation = observation(samples, &initial_predictions)?;
-			replay.observe(&initial_observation, command.evaluate(&input_names, &initial_observation)?[0])?
+			let raw = command.evaluate(&input_names, &initial_observation)?[0];
+			let scored = repeat.score(&initial_predictions, raw, target);
+			repeat.push(&initial_predictions);
+			replay.observe(&initial_observation, scored)?
 		};
 		// The `Loss` field reports the evaluator model's loss. The external
 		// command score is reported separately through `Score`; it is not a
@@ -36768,7 +37341,10 @@ impl Train {
 					.collect::<Vec<_>>();
 				let scores = command.evaluate(&input_names, &observed)?;
 				for (row, value) in observed.chunks_exact(observation_width).zip(scores) {
-					replay.observe(row, value)?;
+					let key = &row[prepared.features..];
+					let scored = repeat.score(key, value, target);
+					repeat.push(key);
+					replay.observe(row, scored)?;
 				}
 			}
 			let (evaluation_samples, evaluation_targets) = replay.snapshot();
@@ -36792,7 +37368,9 @@ impl Train {
 			} else {
 				let observed = observation(sample, &predictions)?;
 				let raw_score = command.evaluate(&input_names, &observed)?[0];
-				(raw_score, replay.observe(&observed, raw_score)?)
+				let scored = repeat.score(&predictions, raw_score, target);
+				repeat.push(&predictions);
+				(raw_score, replay.observe(&observed, scored)?)
 			};
 			if iteration == 0 {
 				let before_fit = before_fit.unwrap_or(evaluated);
@@ -36825,7 +37403,10 @@ impl Train {
 				.collect::<Vec<_>>();
 			let scores = command.evaluate(&input_names, &observed)?;
 			for (row, value) in observed.chunks_exact(observation_width).zip(scores.iter().copied()) {
-				replay.observe(row, value)?;
+				let key = &row[prepared.features..];
+				let scored = repeat.score(key, value, target);
+				repeat.push(key);
+				replay.observe(row, scored)?;
 			}
 		}
 		let (evaluation_samples, evaluation_targets) = replay.snapshot();
@@ -36914,8 +37495,10 @@ impl Train {
 		let mut fitting = RatFit::new(&composition.evaluator, gpu, composition.loss, config)?;
 		let width = names.len() + outputs.len();
 		let mut replay = RatReplay::new(width, usize::MAX)?;
+		let (penalty, window) = self.repeat.unwrap_or((config.rat_repeat_penalty, config.rat_repeat_window));
+		let mut repeat = RepeatPenalty::new(penalty, window)?;
 		let mut selector = (command.policy == RatPolicy::Learned).then(|| LearnedReplay::new(width, gpu, config)).transpose()?;
-		let mut episode = rat_episode(&mut session, first, &names, &outputs, &mut tape, composition.proposal)?;
+		let mut episode = rat_episode(&mut session, first, &names, &outputs, &mut tape, composition.proposal, &mut repeat)?;
 		let initial_predictions = episode.action.clone();
 		let initial_reward = episode.score;
 		let initial_predicted_reward = tape.predictions()?[0];
@@ -36967,7 +37550,7 @@ impl Train {
 				RatFrame::State(state) => state,
 				RatFrame::Score(_) => return Err(RecipeError::new("stateful RAT reset did not produce a decision state")),
 			};
-			episode = rat_episode(&mut session, first, &names, &outputs, &mut tape, composition.proposal)?;
+			episode = rat_episode(&mut session, first, &names, &outputs, &mut tape, composition.proposal, &mut repeat)?;
 			predicted_reward = episode.observations.last().map(|observation| fitting.measure(observation, &[episode.score], config).map(EpochMetrics::predicted_mean)).transpose()?.unwrap_or(f64::NAN);
 			let epoch = iteration + 1;
 			let rat = RatPoint { eval: RatModelPoint { r2: evaluator_r2, reward: episode.score }, pred: RatModelPoint { r2: f64::NAN, reward: predicted_reward } };
@@ -37044,7 +37627,7 @@ impl Train {
 			if let Some(estimator) = model.blocks.iter().find_map(first_estimator) {
 				return Err(RecipeError::new(format!("a RAT proposer cannot contain {}: estimators fit labeled rows, and a proposal has no labels", estimator.name)));
 			}
-			if data.autoregressive && data.sources.is_empty() {
+			if data.autoregressive && data.sources.is_empty() && data.file.is_none() {
 				return self.try_run_stateful_rat(model, data, command, started);
 			}
 			let prepared = prepare_command_data(data)?;
@@ -37054,7 +37637,18 @@ impl Train {
 			}
 			return self.try_run_rat(model, data, &prepared, command, gpu, config, started);
 		}
-		let prepared = prepare(data)?;
+		// Resolve the same last-position and file adaptations that inference binds.
+		let file_model = data.file.as_ref().map(|file| explicit_bound(file, model, true)).transpose()?;
+		let model = file_model.as_ref().map_or(model, |bound| &bound.model);
+		let bound = file_model.as_ref().map(|bound| bound.file.bound(&bound.plan)).transpose()?;
+		let owned;
+		let prepared = match bound {
+			Some(bound) => {
+				owned = Prepared { bound: Some(bound), ..prepare_data(data)? };
+				&owned
+			}
+			None => prepare(data)?,
+		};
 		let training_rows = ((prepared.source_rows as f64) * data.split).floor() as usize;
 		require(training_rows != 0 && training_rows <= prepared.source_rows, "split must select training rows")?;
 		let (gpus, mut config) = (selected_gpus()?, Config::load()?);
@@ -37065,6 +37659,9 @@ impl Train {
 		}
 		let probability = model.loss.0 >= 4;
 		let training_values = training_rows * prepared.target_width;
+		for channel in 0..prepared.target_width {
+			require(prepared.targets[..training_values].iter().skip(channel).step_by(prepared.target_width).any(|value| value.is_finite()), format!("target column {} has no training labels", channel + 1))?;
+		}
 		let scale = probability.then(|| TargetScale::fit(&prepared.targets[..training_values]));
 		let target_values = prepared.targets.iter().map(|target| scale.map_or(*target, |scale| scale.encode(*target))).collect::<Vec<_>>();
 		let (run, mut graph) = (RUN.fetch_add(1, Ordering::Relaxed) + 1, compile(model, prepared, &target_values, training_rows, gpu, config, true)?);
@@ -37073,8 +37670,7 @@ impl Train {
 		if let Some(scale) = scale
 			&& let Some(offset) = output_bias_offset(&graph)
 		{
-			for channel in 0..prepared.target_width {
-				let mean = target_values[..training_values].iter().skip(channel).step_by(prepared.target_width).sum::<f64>() / training_rows as f64;
+			for (channel, mean) in target_means(&target_values, prepared.target_width, training_rows).into_iter().enumerate() {
 				graph.parameters[offset + channel] = scale.logit(mean);
 			}
 		}

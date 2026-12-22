@@ -260,6 +260,8 @@ declare i32 @recipe.workgroup.size.x()
 define internal i32 @global_id() #1 { entry:
 %lane = call i32 @llvm.amdgcn.workitem.id.x() %group = call i32 @llvm.amdgcn.workgroup.id.x()
 %width = call i32 @recipe.workgroup.size.x() %base = mul i32 %group, %width %id = add i32 %base, %lane ret i32 %id }
+@grid_arrivals = internal addrspace(1) global [5 x i64] [i64 0, i64 -1, i64 0, i64 0, i64 0], align 8
+define internal ptr addrspace(1) @grid_words() #1 { entry: ret ptr addrspace(1) @grid_arrivals }
 @RECIPE_GRID_BARRIER@"#;
 const AMD_GRID_BARRIER: &str = r#"declare void @__ockl_grid_sync()
 define internal void @grid_barrier(i32 %threads) #1 { entry: call void @__ockl_grid_sync() ret void }"#;
@@ -297,50 +299,6 @@ br i1 %ready, label %acquired, label %wait acquired:
 fence syncscope("device") acquire br label %waited waited:
 call void @llvm.amdgcn.s.barrier()
 ret void }"#;
-// A traced run links this barrier in place of the one above, with one measurement added. Each
-// workgroup's leader stamps its arrival with the device clock into a running minimum and maximum.
-// The last arriver already owns the release: after its acquire fence has made every arrival's
-// stamp visible, it adds the gap between the two to the step's total, counts the barrier, and
-// clears the pair before the phase flip lets the next barrier's arrivals begin. The kernel's
-// first thread clears the total and the count as a step begins and reads them as it ends.
-const NVIDIA_TRACED_BARRIER_STATE: &str = r#"@grid.first = internal addrspace(1) global i64 -1, align 8
-@grid.last = internal addrspace(1) global i64 0, align 8
-@grid.spread = internal addrspace(1) global i64 0, align 8
-@grid.barriers = internal addrspace(1) global i64 0, align 8
-"#;
-const NVIDIA_TRACED_ARRIVAL: &str = r#"%arrived = call i64 @recipe.clock()
-%earliest = atomicrmw umin ptr addrspace(1) @grid.first, i64 %arrived monotonic
-%latest = atomicrmw umax ptr addrspace(1) @grid.last, i64 %arrived monotonic
-"#;
-const NVIDIA_TRACED_RELEASE: &str = r#"%first = load atomic i64, ptr addrspace(1) @grid.first monotonic, align 8
-%last.arrival = load atomic i64, ptr addrspace(1) @grid.last monotonic, align 8
-%gap = sub i64 %last.arrival, %first
-%spread = load atomic i64, ptr addrspace(1) @grid.spread monotonic, align 8
-%spread.next = add i64 %spread, %gap
-store atomic i64 %spread.next, ptr addrspace(1) @grid.spread monotonic, align 8
-%barriers = load atomic i64, ptr addrspace(1) @grid.barriers monotonic, align 8
-%barriers.next = add i64 %barriers, 1
-store atomic i64 %barriers.next, ptr addrspace(1) @grid.barriers monotonic, align 8
-store atomic i64 -1, ptr addrspace(1) @grid.first monotonic, align 8
-store atomic i64 0, ptr addrspace(1) @grid.last monotonic, align 8
-"#;
-/// The traced barrier as a template: its state and its definition of `grid_barrier`, which a
-/// traced run puts in place of the template's own.
-fn nvidia_traced_barrier() -> String {
-	let barrier = &NVIDIA_GRID_BARRIER[NVIDIA_GRID_BARRIER.find("define internal void @grid_barrier").expect("the NVIDIA grid barrier is absent")..];
-	let (arrive, release) = ("arrive:\n", "release:\nfence syncscope(\"device\") acquire\n");
-	let at = |anchor: &str| barrier.find(anchor).map(|index| index + anchor.len()).unwrap_or_else(|| panic!("the NVIDIA grid barrier has no {anchor:?}"));
-	let (arrive_at, release_at) = (at(arrive), at(release));
-	assert!(arrive_at < release_at, "the NVIDIA grid barrier arrives after it releases");
-	let traced = format!("{}{NVIDIA_TRACED_ARRIVAL}{}{NVIDIA_TRACED_RELEASE}{}", &barrier[..arrive_at], &barrier[arrive_at..release_at], &barrier[release_at..]);
-	nvidia_intrinsics(format!("{NVIDIA_TRACED_BARRIER_STATE}{traced}\n"))
-}
-fn nvidia_intrinsics(ir: String) -> String {
-	ir.replace("llvm.amdgcn.workitem.id.x", "llvm.nvvm.read.ptx.sreg.tid.x")
-		.replace("llvm.amdgcn.workgroup.id.x", "llvm.nvvm.read.ptx.sreg.ctaid.x")
-		.replace("recipe.workgroup.size.x", "llvm.nvvm.read.ptx.sreg.ntid.x")
-		.replace("llvm.amdgcn.s.barrier", "llvm.nvvm.barrier0")
-}
 // A workgroup barrier on AMD is s_barrier between two workgroup-scope
 // fences: s_barrier alone neither waits for in-flight LDS stores nor keeps
 // the compiler from moving LDS accesses across it, and two waves sharing the
@@ -838,14 +796,31 @@ fn amd_block32_slice_helper(state: &str, full: bool) -> String {
 	ir.push_str(&format!("%is.q40 = icmp eq i32 %kind, 2\n%q8.eight = mul i32 {q8_sum}, 8\n%dot.q40 = sub i32 {dot_sum}, %q8.eight\n%dot.final = select i1 %is.q40, i32 %dot.q40, i32 {dot_sum}\n%dot.value = call {state} @recipe.state.from.s32(i32 %dot.final)\n%q8.value = call {state} @recipe.state.from.s32(i32 {q8_sum})\n%dot.scaled = call {state} @recipe.state.mul({state} %d, {state} %dot.value)\n%minimum.scaled = call {state} @recipe.state.mul({state} %m, {state} %q8.value)\n%value = call {state} @recipe.state.add({state} %dot.scaled, {state} %minimum.scaled)\n%result = call {state} @recipe.state.mul({state} %q8.d.state, {state} %value)\nret {state} %result\n}}\n"));
 	ir
 }
-/// One 16-value Q4_K slice. The caller assigns adjacent slices to the lanes
+/// Q5_K adds one bit per group in the 32 bytes before the nibbles.
+/// Each high word holds the fifth bit of four codes, in the byte lanes
+/// used by the integer dot. Both formats have at least 32 payload bytes.
+fn q45k_bits() -> &'static str {
+	"%q5.offset = add i64 %q4.half.offset, 16\n\
+	%q5.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %q5.offset\n\
+	%q5.words = load <4 x i32>, ptr addrspace(1) %q5.ptr, align 2\n\
+	%q5.mask = select i1 %q5, i32 16843009, i32 0\n\
+	%q5.header.bytes = select i1 %q5, i64 32, i64 0\n\
+	%nibbles = add i64 %q4.base.half, %q5.header.bytes\n"
+}
+fn q45k_word(word: usize) -> String {
+	format!("%high{word}.bits = extractelement <4 x i32> %q5.words, i32 {word}\n\
+	%high{word}.group = lshr i32 %high{word}.bits, %group\n\
+	%high{word}.low = and i32 %high{word}.group, %q5.mask\n\
+	%high{word} = shl i32 %high{word}.low, 4\n")
+}
+/// One 16-value Q4_K or Q5_K slice. The caller assigns adjacent slices to the lanes
 /// of a wave, so this helper keeps only four dot4 words live at once.
 fn amd_q4_slice_helper(state: &str, full: bool) -> String {
 	if !full {
-		return format!("define internal {state} @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice) #1 {{ entry: call void @llvm.trap() unreachable }}\n");
+		return format!("define internal {state} @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice, i1 %q5) #1 {{ entry: call void @llvm.trap() unreachable }}\n");
 	}
 	let mut ir = String::new();
-	ir.push_str(&format!("define internal {state} @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice) #1 {{ entry:\n"));
+	ir.push_str(&format!("define internal {state} @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice, i1 %q5) #1 {{ entry:\n"));
 	ir.push_str("%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.ptr = getelementptr i8, ptr addrspace(1) %block, i64 0\n%d.bits = load half, ptr addrspace(1) %d.ptr, align 2\n%d = call ");
 	ir.push_str(state);
 	ir.push_str(" @recipe.state.from.f16(half %d.bits)\n%dmin.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2\n%dmin.bits = load half, ptr addrspace(1) %dmin.ptr, align 2\n%dmin = call ");
@@ -867,6 +842,7 @@ fn amd_q4_slice_helper(state: &str, full: bool) -> String {
 	ir.push_str(" %dmin, ");
 	ir.push_str(state);
 	ir.push_str(" %minimum.value)\n%pair = udiv i32 %group, 2\n%pair.wide = zext i32 %pair to i64\n%q4.base.part = mul i64 %pair.wide, 32\n%q4.base = add i64 %q4.base.part, 16\n%group.shift = and i32 %group, 1\n%q4.shift = mul i32 %group.shift, 4\n%half.wide = zext i32 %half to i64\n%q4.half.offset = mul i64 %half.wide, 16\n%q4.base.half = add i64 %q4.base, %q4.half.offset\n%q8.half.offset = mul i64 %half.wide, 16\n%q8.group = zext i32 %group to i64\n");
+	ir.push_str(q45k_bits());
 	ir.push_str(&format!("%q8.offset = mul i64 %q8.group, {q8_record}\n%q8.block = getelementptr i8, ptr addrspace(3) %q8, i64 %q8.offset\n%q8.d.state = load {state}, ptr addrspace(3) %q8.block, align {q8_align}\n", q8_record = q8_record(state), q8_align = q8_scale_bytes(state)));
 	let mut dot_sum = "%dot.zero".to_owned();
 	let mut q8_sum = "%q8.zero".to_owned();
@@ -874,8 +850,9 @@ fn amd_q4_slice_helper(state: &str, full: bool) -> String {
 	for word in 0..4 {
 		let q8_offset = q8_scale_bytes(state) + word * 4;
 		let word_offset = word * 4;
+		ir.push_str(&q45k_word(word));
 		ir.push_str(&format!(
-			"%w{word}.q4.offset = add i64 %q4.base.half, {word_offset}\n%w{word}.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{word}.q4.offset\n%w{word}.q4.word = load i32, ptr addrspace(1) %w{word}.q4.ptr, align 2\n%w{word}.q4.shifted = lshr i32 %w{word}.q4.word, %q4.shift\n%w{word}.q4.codes = and i32 %w{word}.q4.shifted, 252645135\n%w{word}.q8.offset = add i64 %q8.half.offset, {q8_offset}\n%w{word}.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w{word}.q8.offset\n%w{word}.q8.word = load i32, ptr addrspace(3) %w{word}.q8.ptr, align 4\n%w{word}.dot = call i32 @recipe.dot4.su(i32 %w{word}.q4.codes, i32 %w{word}.q8.word)\n%w{word}.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w{word}.q8.word)\n",
+			"%w{word}.q4.offset = add i64 %nibbles, {word_offset}\n%w{word}.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{word}.q4.offset\n%w{word}.q4.word = load i32, ptr addrspace(1) %w{word}.q4.ptr, align 2\n%w{word}.q4.shifted = lshr i32 %w{word}.q4.word, %q4.shift\n%w{word}.q4.low = and i32 %w{word}.q4.shifted, 252645135\n%w{word}.q4.codes = or i32 %w{word}.q4.low, %high{word}\n%w{word}.q8.offset = add i64 %q8.half.offset, {q8_offset}\n%w{word}.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w{word}.q8.offset\n%w{word}.q8.word = load i32, ptr addrspace(3) %w{word}.q8.ptr, align 4\n%w{word}.dot = call i32 @recipe.dot4.su(i32 %w{word}.q4.codes, i32 %w{word}.q8.word)\n%w{word}.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w{word}.q8.word)\n",
 			q8_offset = q8_offset,
 			word_offset = word_offset,
 		));
@@ -895,7 +872,7 @@ fn amd_q4_slice_helper(state: &str, full: bool) -> String {
 /// the order llama.cpp's Q4_K kernels use.
 fn q4_ints_helper(state: &str) -> String {
 	if !int_state(state) {
-		return "define internal i64 @recipe.q4k.ints(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice) #1 { entry: call void @llvm.trap() unreachable }\n".to_owned();
+		return "define internal i64 @recipe.q4k.ints(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice, i1 %q5) #1 { entry: call void @llvm.trap() unreachable }\n".to_owned();
 	}
 	let full = amd_q4_slice_helper(state, true);
 	let head = full.split("%dot.value = call").next().expect("the slice helper computes its int sums before its float tail");
@@ -1041,10 +1018,12 @@ fn block_dot_helpers() -> String {
 	};
 	// Q4_K: 256 values in 144 bytes, d and dmin as fp16, eight 6-bit scale and
 	// minimum pairs, then 128 nibble bytes; a slice is half of one 32-group.
-	ir.push_str("define internal RECIPE_STATE @recipe.q4k.exact(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %tile, i32 %column, i32 %pitch, i32 %slice) #1 {\nentry:\n%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.bits = load half, ptr addrspace(1) %block, align 2\n%d = call RECIPE_STATE @recipe.state.from.f16(half %d.bits)\n%dmin.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2\n%dmin.bits = load half, ptr addrspace(1) %dmin.ptr, align 2\n%dmin = call RECIPE_STATE @recipe.state.from.f16(half %dmin.bits)\n%group = udiv i32 %slice, 2\n%group.wide = zext i32 %group to i64\n%half = and i32 %slice, 1\n%group.low = icmp ult i32 %group, 4\n%group.plus = add i32 %group, 4\n%group.minus = sub i32 %group, 4\n%scale.index = select i1 %group.low, i32 %group, i32 %group.plus\n%other.index = select i1 %group.low, i32 %group.plus, i32 %group.minus\n%scale.index.wide = zext i32 %scale.index to i64\n%other.index.wide = zext i32 %other.index to i64\n%scale.offset = add i64 4, %scale.index.wide\n%other.offset = add i64 4, %other.index.wide\n%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset\n%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1\n%other.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %other.offset\n%other.byte = load i8, ptr addrspace(1) %other.ptr, align 1\n%scale.raw = zext i8 %scale.byte to i32\n%other.raw = zext i8 %other.byte to i32\n%scale.low = and i32 %scale.raw, 63\n%minimum.low = and i32 %other.raw, 63\n%scale.high.low = and i32 %scale.raw, 15\n%minimum.high.low = lshr i32 %scale.raw, 4\n%high.bits = and i32 %other.raw, 192\n%high = lshr i32 %high.bits, 2\n%scale.high = or i32 %scale.high.low, %high\n%minimum.high.offset = add i64 4, %group.wide\n%minimum.high.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %minimum.high.offset\n%minimum.high.byte = load i8, ptr addrspace(1) %minimum.high.ptr, align 1\n%minimum.high.raw = zext i8 %minimum.high.byte to i32\n%minimum.high.bits = and i32 %minimum.high.raw, 192\n%minimum.high.top = lshr i32 %minimum.high.bits, 2\n%minimum.high = or i32 %minimum.high.low, %minimum.high.top\n%minimum = select i1 %group.low, i32 %minimum.low, i32 %minimum.high\n%scale.code = select i1 %group.low, i32 %scale.low, i32 %scale.high\n%scale.value = call RECIPE_STATE @recipe.state.from.u32(i32 %scale.code)\n%minimum.value = call RECIPE_STATE @recipe.state.from.u32(i32 %minimum)\n%group.d = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %d, RECIPE_STATE %scale.value)\n%group.dmin = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %dmin, RECIPE_STATE %minimum.value)\n%pair = udiv i32 %group, 2\n%pair.wide = zext i32 %pair to i64\n%q4.base.part = mul i64 %pair.wide, 32\n%q4.base = add i64 %q4.base.part, 16\n%group.shift = and i32 %group, 1\n%q4.shift = mul i32 %group.shift, 4\n%half.wide = zext i32 %half to i64\n%q4.half.offset = mul i64 %half.wide, 16\n%q4.base.half = add i64 %q4.base, %q4.half.offset\n");
+	ir.push_str("define internal RECIPE_STATE @recipe.q4k.exact(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %tile, i32 %column, i32 %pitch, i32 %slice, i1 %q5) #1 {\nentry:\n%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.bits = load half, ptr addrspace(1) %block, align 2\n%d = call RECIPE_STATE @recipe.state.from.f16(half %d.bits)\n%dmin.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2\n%dmin.bits = load half, ptr addrspace(1) %dmin.ptr, align 2\n%dmin = call RECIPE_STATE @recipe.state.from.f16(half %dmin.bits)\n%group = udiv i32 %slice, 2\n%group.wide = zext i32 %group to i64\n%half = and i32 %slice, 1\n%group.low = icmp ult i32 %group, 4\n%group.plus = add i32 %group, 4\n%group.minus = sub i32 %group, 4\n%scale.index = select i1 %group.low, i32 %group, i32 %group.plus\n%other.index = select i1 %group.low, i32 %group.plus, i32 %group.minus\n%scale.index.wide = zext i32 %scale.index to i64\n%other.index.wide = zext i32 %other.index to i64\n%scale.offset = add i64 4, %scale.index.wide\n%other.offset = add i64 4, %other.index.wide\n%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset\n%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1\n%other.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %other.offset\n%other.byte = load i8, ptr addrspace(1) %other.ptr, align 1\n%scale.raw = zext i8 %scale.byte to i32\n%other.raw = zext i8 %other.byte to i32\n%scale.low = and i32 %scale.raw, 63\n%minimum.low = and i32 %other.raw, 63\n%scale.high.low = and i32 %scale.raw, 15\n%minimum.high.low = lshr i32 %scale.raw, 4\n%high.bits = and i32 %other.raw, 192\n%high = lshr i32 %high.bits, 2\n%scale.high = or i32 %scale.high.low, %high\n%minimum.high.offset = add i64 4, %group.wide\n%minimum.high.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %minimum.high.offset\n%minimum.high.byte = load i8, ptr addrspace(1) %minimum.high.ptr, align 1\n%minimum.high.raw = zext i8 %minimum.high.byte to i32\n%minimum.high.bits = and i32 %minimum.high.raw, 192\n%minimum.high.top = lshr i32 %minimum.high.bits, 2\n%minimum.high = or i32 %minimum.high.low, %minimum.high.top\n%minimum = select i1 %group.low, i32 %minimum.low, i32 %minimum.high\n%scale.code = select i1 %group.low, i32 %scale.low, i32 %scale.high\n%scale.value = call RECIPE_STATE @recipe.state.from.u32(i32 %scale.code)\n%minimum.value = call RECIPE_STATE @recipe.state.from.u32(i32 %minimum)\n%group.d = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %d, RECIPE_STATE %scale.value)\n%group.dmin = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %dmin, RECIPE_STATE %minimum.value)\n%pair = udiv i32 %group, 2\n%pair.wide = zext i32 %pair to i64\n%q4.base.part = mul i64 %pair.wide, 32\n%q4.base = add i64 %q4.base.part, 16\n%group.shift = and i32 %group, 1\n%q4.shift = mul i32 %group.shift, 4\n%half.wide = zext i32 %half to i64\n%q4.half.offset = mul i64 %half.wide, 16\n%q4.base.half = add i64 %q4.base, %q4.half.offset\n");
 	activations(&mut ir);
-	words(&mut ir, "%q4.base.half", "q", true);
-	sums(&mut ir, &|i| format!("%q{i}.shifted = lshr i32 %q{i}.raw, %q4.shift\n%code{i} = and i32 %q{i}.shifted, 15\n"));
+	ir.push_str(q45k_bits());
+	for word in 0..4 { ir.push_str(&q45k_word(word)); }
+	words(&mut ir, "%nibbles", "q", true);
+	sums(&mut ir, &|i| format!("%q{i}.shifted = lshr i32 %q{i}.raw, %q4.shift\n%q{i}.low = and i32 %q{i}.shifted, 15\n%q{i}.extra = lshr i32 %high{}, {}\n%q{i}.high = and i32 %q{i}.extra, 16\n%code{i} = or i32 %q{i}.low, %q{i}.high\n", i / 4, i % 4 * 8));
 	ir.push_str("%dot.scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %group.d, RECIPE_STATE %acc16)\n%minimum.scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %group.dmin, RECIPE_STATE %xsum16)\n%result = call RECIPE_STATE @recipe.state.sub(RECIPE_STATE %dot.scaled, RECIPE_STATE %minimum.scaled)\nret RECIPE_STATE %result\n}\n");
 	// Q6_K: 256 values in 210 bytes, 128 low-nibble bytes, 64 high-pair bytes,
 	// sixteen int8 scales one per 16 values, then d as fp16.
@@ -1671,7 +1650,22 @@ fn precision_profiles(manifest: &str) -> BuildResult<(String, String)> {
 		let (key, value) = (key.trim(), value.trim().trim_matches('"'));
 		match section.as_deref() {
 			Some("precision") if key == "default-config" => default = Some(value.to_owned()),
-			Some(name) if name.starts_with("precision.") => profiles.last_mut().expect("a precision table is open").1.push(format!("{key}={value}")),
+			Some(name) if name.starts_with("precision.") => {
+				let (current, earlier) = profiles.split_last_mut().expect("a precision table is open");
+				if key == "extends" {
+					if !current.1.is_empty() { return Err(io::Error::other(format!("[{name}] must declare extends first")).into()); }
+					let parent = earlier.iter().find(|(base, _)| base == value)
+						.ok_or_else(|| io::Error::other(format!("[{name}] extends missing or later precision table {value}")))?;
+					current.1.clone_from(&parent.1);
+				} else {
+					let entry = format!("{key}={value}");
+					if let Some(previous) = current.1.iter_mut().find(|pair| pair.split_once('=').is_some_and(|(k, _)| k == key)) {
+						*previous = entry;
+					} else {
+						current.1.push(entry);
+					}
+				}
+			}
 			_ => {}
 		}
 	}
@@ -1736,7 +1730,6 @@ const CPU_REPLACEMENTS: &[(&str, &str)] = &[
 	("call i32 @recipe.workgroup.size.x()", "add i32 1, 0"),
 	("call void @llvm.amdgcn.s.barrier()", ""),
 	("call void @recipe.local.barrier()", ""),
-	("call void @grid_barrier(i32 %threads)", "call void @recipe.cpu.barrier()"),
 	("declare i32 @llvm.amdgcn.workitem.id.x()", ""),
 	("declare void @llvm.amdgcn.s.barrier()", ""),
 	("declare i64 @__ockl_steadyctr_u64()", ""),
@@ -1748,7 +1741,8 @@ const CPU_PARALLEL: &str = r#"@recipe.cpu.thread = internal thread_local global 
 @recipe.cpu.clock.read = internal thread_local global ptr null, align 8
 define RECIPE_CPU_ENTRY_LINKAGE void @recipe_model_thread(i32 %thread, ptr %context, ptr %wait, ptr %clock) #0 { entry: store i32 %thread, ptr @recipe.cpu.thread, align 4 store ptr %context, ptr @recipe.cpu.barrier.context, align 8 store ptr %wait, ptr @recipe.cpu.barrier.wait, align 8 store ptr %clock, ptr @recipe.cpu.clock.read, align 8 ret void }
 define internal i32 @recipe.cpu.thread.id() #1 { entry: %thread = load i32, ptr @recipe.cpu.thread, align 4 ret i32 %thread }
-define internal void @recipe.cpu.barrier() #1 { entry: %context = load ptr, ptr @recipe.cpu.barrier.context, align 8 %wait = load ptr, ptr @recipe.cpu.barrier.wait, align 8 call void %wait(ptr %context) ret void }
+define internal ptr @grid_words() #1 { entry: %words = load ptr, ptr @recipe.cpu.barrier.context, align 8 ret ptr %words }
+define internal void @grid_barrier(i32 %threads) #1 { entry: %context = load ptr, ptr @recipe.cpu.barrier.context, align 8 %wait = load ptr, ptr @recipe.cpu.barrier.wait, align 8 call void %wait(ptr %context) ret void }
 define internal i64 @recipe.cpu.clock() #1 { entry: %read = load ptr, ptr @recipe.cpu.clock.read, align 8 %now = call i64 %read() ret i64 %now }"#;
 /// Contraction shape. Reverse K partitions use `split_span`, capped at
 /// `partitions`, for a fixed summation order across devices.
@@ -1907,13 +1901,57 @@ fn backward_accumulate_variants(ir: &str) -> BuildResult<String> {
 	let a_state = swap(a_state, "%a.wide = call <RECIPE_REGISTER_M x RECIPE_STATE> @contraction_widen_m(<RECIPE_REGISTER_M x RECIPE_STATE> %a.fragment)\n", "%a.wide = select i1 true, <RECIPE_REGISTER_M x RECIPE_STATE> %a.fragment, <RECIPE_REGISTER_M x RECIPE_STATE> %a.fragment\n")?;
 	Ok(format!("{}{b_state}{a_state}{}", &ir[..end], &ir[end..]))
 }
-fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
+/// Template variants share most of their lines. Store each line once, merging
+/// consecutive ranges so reconstructing a template copies whole runs at a time.
+#[derive(Default)]
+struct Templates {
+	lines: std::collections::HashMap<String, (u32, u32)>,
+	text: String,
+	spans: Vec<u8>,
+	index: String,
+}
+impl Templates {
+	fn add(&mut self, out: &Path, backend: &str, key: &str, name: String, ir: String) -> BuildResult<()> {
+		// Keep individual files for the build-time IR checks.
+		fs::write(out.join(&name), &ir)?;
+		let first = self.spans.len();
+		let mut previous = None;
+		for line in ir.split_inclusive('\n') {
+			let (begin, end) = if let Some(&range) = self.lines.get(line) {
+				range
+			} else {
+				let begin = u32::try_from(self.text.len())?;
+				self.text.push_str(line);
+				let range = (begin, u32::try_from(self.text.len())?);
+				self.lines.insert(line.to_owned(), range);
+				range
+			};
+			if previous == Some(begin) {
+				self.spans.truncate(self.spans.len() - 4);
+			} else {
+				self.spans.extend(begin.to_le_bytes());
+			}
+			self.spans.extend(end.to_le_bytes());
+			previous = Some(end);
+		}
+		let key = if key.is_empty() { "default" } else { key };
+		let last = self.spans.len();
+		self.index.push_str(&format!("({backend:?}, {key:?}, {name:?}, {first}..{last}),\n"));
+		Ok(())
+	}
+	fn write(self, out: &Path) -> BuildResult<()> {
+		fs::write(out.join("template-lines"), self.text)?;
+		fs::write(out.join("template-spans"), self.spans)?;
+		fs::write(out.join("template-index.rs"), format!("&[\n{}]\n", self.index))?;
+		Ok(())
+	}
+}
+fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
 	let source = backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?;
 	let ir = parallel_ir(wmma_source(&source), AMD_WIDTH, AMD_GRID_BARRIER)
 		.replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers())
 		.replace("call void @llvm.amdgcn.s.barrier()", "call void @recipe.workgroup.barrier()")
 		.replace("; RECIPE_WAVE_HELPERS", &format!("{AMD_WORKGROUP_BARRIER}\n; RECIPE_WAVE_HELPERS"));
-	let mut values = Vec::new();
 	for (suffix, contents) in precision_sources(ir, schedule)? {
 		let base = suffix.split("-kv").next().unwrap_or_default();
 		let state = template_state(base);
@@ -1922,20 +1960,15 @@ fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 		let ints = int_partial_helpers(state);
 		let helpers = format!("{}\n{}{}{}{}{}{}", helpers, dot, amd_q4_slice_helper(state, int_state(state)), amd_q6_slice_helper(state, int_state(state)), amd_block32_slice_helper(state, int_state(state)), ints, rope_math_helpers(state, false));
 		let contents = with_glibc_declares(contents.replace("; RECIPE_WAVE_HELPERS", &helpers));
-		let path = out.join(format!("recipe-amd{suffix}.ll"));
-		fs::write(&path, compose_contraction(contents.clone(), false))?;
-		values.push(format!("{}={}", if suffix.is_empty() { "default" } else { suffix.as_str() }, path.display()));
+		templates.add(out, "amd", &suffix, format!("recipe-amd{suffix}.ll"), compose_contraction(contents.clone(), false))?;
 		if ["-f16", "-bf16", "-int8", "-int4"].contains(&suffix.as_str()) {
 			for architecture in ["gfx11", "gfx12"] {
 				let template = format!("{architecture}{suffix}");
 				let method = if template == "gfx12-int4" { "gfx12-int8" } else { &template };
-				let path = out.join(format!("recipe-amd-{template}.ll"));
-				fs::write(&path, compose_wmma(compose_contraction(contents.clone(), true), &source, method)?)?;
-				values.push(format!("{template}={}", path.display()));
+				templates.add(out, "amd", &template, format!("recipe-amd-{template}.ll"), compose_wmma(compose_contraction(contents.clone(), true), &source, method)?)?;
 			}
 		}
 	}
-	println!("cargo:rustc-env=RECIPE_AMD_IR={}", values.join("\x3b"));
 	for (key, environment) in [
 		("hsa-compiler", "RECIPE_HSA_COMPILER"),
 		("hsa-runtime", "RECIPE_HSA_RUNTIME"),
@@ -1950,24 +1983,23 @@ fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 	}
 	Ok(())
 }
-fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
+fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
 	let ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
-	let ir = nvidia_intrinsics(parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", NVIDIA_GRID_BARRIER).replace("amdgcn-amd-amdhsa", "nvptx64-nvidia-cuda"))
+	let ir = parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", NVIDIA_GRID_BARRIER)
+		.replace("amdgcn-amd-amdhsa", "nvptx64-nvidia-cuda")
+		.replace("llvm.amdgcn.workitem.id.x", "llvm.nvvm.read.ptx.sreg.tid.x")
+		.replace("llvm.amdgcn.workgroup.id.x", "llvm.nvvm.read.ptx.sreg.ctaid.x")
+		.replace("recipe.workgroup.size.x", "llvm.nvvm.read.ptx.sreg.ntid.x")
+		.replace("llvm.amdgcn.s.barrier", "llvm.nvvm.barrier0")
+		.replace("syncscope(\"agent\")", "syncscope(\"device\")")
 		.replace("attributes #0 = { nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { nounwind }")
 		.replace(", addrspace(5)", "")
 		.replace(" addrspace(5)", "");
-	let mut values = Vec::new();
 	for (suffix, contents) in precision_sources(ir, schedule)? {
 		let base = suffix.split("-kv").next().unwrap_or_default();
 		let contents = with_glibc_declares(contents.replace("; RECIPE_WAVE_HELPERS", &nvidia_wave_helpers(template_state(base))));
-		let path = out.join(format!("recipe-nvidia{suffix}.ll"));
-		fs::write(&path, compose_contraction(contents, false))?;
-		values.push(format!("{}={}", if suffix.is_empty() { "default" } else { suffix.as_str() }, path.display()));
+		templates.add(out, "nv", &suffix, format!("recipe-nvidia{suffix}.ll"), compose_contraction(contents, false))?;
 	}
-	let traced = out.join("recipe-nvidia-barrier-traced.ll");
-	fs::write(&traced, nvidia_traced_barrier())?;
-	values.push(format!("barrier-traced={}", traced.display()));
-	println!("cargo:rustc-env=RECIPE_NV_IR={}", values.join("\x3b"));
 	println!("cargo:rustc-env=RECIPE_NV_COMPILER={}", platform(manifest, "nvidia-compiler", os)?);
 	println!("cargo:rustc-env=RECIPE_NV_CODEGEN={}", platform(manifest, "nvidia-codegen", os)?);
 	println!("cargo:rustc-env=RECIPE_NV_RUNTIME={}", platform(manifest, "nvidia-runtime", os)?);
@@ -1977,7 +2009,7 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -
 	println!("cargo:rustc-env=RECIPE_NV_PTX_VERSION=+{}", text(manifest, "nvidia-ptx")?);
 	Ok(())
 }
-fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> BuildResult<()> {
+fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
 	let target = env::var("TARGET")?;
 	let mut ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("amdgcn-amd-amdhsa", &target).replace("; RECIPE_WAVE_HELPERS", IDENTITY_WAVE_HELPERS).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
 	for (pattern, replacement) in CPU_REPLACEMENTS {
@@ -1991,7 +2023,6 @@ fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 			return Err(io::Error::other(format!("{key} {tool:?} is not an absolute existing path")).into());
 		}
 	}
-	let mut values = Vec::new();
 	for (suffix, contents) in precision_sources(ir, schedule)? {
 		let base = suffix.split("-kv").next().unwrap_or_default();
 		let contents = (with_glibc_declares(contents + "\n" + &cpu_int8_helpers(template_state(base))))
@@ -2000,11 +2031,8 @@ fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule) -> B
 			.replace(", addrspace(5)", "")
 			.replace(" addrspace(5)", "")
 			.replace("RECIPE_CONTRACTION_CPU_SHARED_VALUES", number(manifest, "contraction-cpu-shared-values")?);
-		let path = out.join(format!("recipe-cpu{suffix}.ll"));
-		fs::write(&path, compose_contraction(contents, false))?;
-		values.push(format!("{}={}", if suffix.is_empty() { "default" } else { suffix.as_str() }, path.display()));
+		templates.add(out, "cpu", &suffix, format!("recipe-cpu{suffix}.ll"), compose_contraction(contents, false))?;
 	}
-	println!("cargo:rustc-env=RECIPE_CPU_IR={}", values.join("\x3b"));
 	println!("cargo:rustc-env=RECIPE_CPU_COMPILER={clang}");
 	println!("cargo:rustc-env=RECIPE_CPU_TARGET={target}");
 	for (key, environment) in [
@@ -2068,6 +2096,8 @@ fn main() -> BuildResult<()> {
 		("schedule-budget", "RECIPE_SCHEDULE_BUDGET"),
 		("schedule-warmups", "RECIPE_SCHEDULE_WARMUPS"),
 		("schedule-minimum-improvement", "RECIPE_SCHEDULE_MINIMUM_IMPROVEMENT"),
+		("rat-repeat-penalty", "RECIPE_RAT_REPEAT_PENALTY"),
+		("rat-repeat-window", "RECIPE_RAT_REPEAT_WINDOW"),
 		("random-seed", "RECIPE_RANDOM_SEED"),
 		("progress-refresh-hz", "RECIPE_PROGRESS_REFRESH_HZ"),
 		("normalization-epsilon", "RECIPE_NORMALIZATION_EPSILON"),
@@ -2144,7 +2174,8 @@ fn main() -> BuildResult<()> {
 	let os = env::var("CARGO_CFG_TARGET_OS")?;
 	println!("cargo:rustc-env=RECIPE_NATIVE_CONFIGURATION={:016x}", native_configuration(&manifest, &os));
 	let installed = |key: &str| -> BuildResult<bool> { Ok(configured(&manifest, key, &os)?.is_some_and(|path| Path::new(&path).exists())) };
-	compile_cpu(&manifest, &out, &os, schedule)?;
+	let mut templates = Templates::default();
+	compile_cpu(&manifest, &out, &os, schedule, &mut templates)?;
 	// GPU driver stubs and library search paths are host-arch: cross-compiled builds are CPU-only.
 	let native = env::var("TARGET")? == env::var("HOST")?;
 	let amd = native && installed("hsa-compiler")? && installed("hsa-device-library")?;
@@ -2158,12 +2189,13 @@ fn main() -> BuildResult<()> {
 	let nvidia = native && installed("nvidia-compiler")? && toolkit.as_ref().is_some_and(|toolkit| toolkit.device_library.exists());
 	if amd {
 		println!("cargo:rustc-cfg=amd");
-		compile_amd(&manifest, &out, &os, schedule)?;
+		compile_amd(&manifest, &out, &os, schedule, &mut templates)?;
 	}
 	if nvidia {
 		println!("cargo:rustc-cfg=nvidia");
-		compile_nvidia(&manifest, &out, &os, schedule)?;
+		compile_nvidia(&manifest, &out, &os, schedule, &mut templates)?;
 	}
+	templates.write(&out)?;
 	println!("cargo:rerun-if-changed=Cargo.toml");
 	println!("cargo:rerun-if-changed=build.rs");
 	println!("cargo:rerun-if-changed=amd-nv-cpu.ll");
