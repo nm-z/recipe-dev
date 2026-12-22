@@ -23091,8 +23091,13 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 		if !weight.codebook.is_empty() || weight.segments.is_empty() { return false; }
 		weight.segments.iter().all(|(span, _)| *span == storage || !convolution && format.bits == 8 && span.spec().is_some_and(|spec| matches!(spec.codec, StorageCodec::Q4K | StorageCodec::Q5K | StorageCodec::Q6K)))
 	});
+	// Mixed planes share one step, the largest block among them.
+	let block = kept.and_then(|weight| weight.segments.iter().filter_map(|(span, _)| span.spec()).map(|spec| spec.block).max()).or(storage.spec().map(|spec| spec.block));
 	let kept = kept.map(|weight| weight.format);
 	let node = &mut graph.nodes[index];
+	if node.int_step == 0 {
+		node.int_step = narrow(block.ok_or_else(|| RecipeError::new("int sum storage has no block"))?, "int step")? as u32;
+	}
 	node.storage = kept.unwrap_or(storage).0;
 	node.packed = true;
 	node.int_bits = format.bits;
@@ -24880,7 +24885,8 @@ pub(crate) struct Precisions {
 	/// an attention block too, a wide sum while the sums keep the plain `acc`.
 	kind_acc: [Option<Compute>; 7],
 	/// The inputs that share one step under an int precision unless the block
-	/// names its own: 32 by default.
+	/// names its own: 32 by default. Zero stands for `file`: each sum rounds its
+	/// inputs over the blocks of its own weights, as llama.cpp does.
 	step: u32,
 	/// How a rope reaches its angles: `direct`, each pair's frequency from an
 	/// exponential; or `chain`, llama.cpp's way, the position times the base's
@@ -25005,8 +25011,8 @@ impl Precisions {
 				continue;
 			}
 			if key == "step" {
-				let step = value.trim().parse::<u32>().ok().filter(|step| *step != 0 && step % 32 == 0);
-				precisions.step = step.ok_or_else(|| RecipeError::new(format!("[precision.{name}] step = {value}: an int step covers a multiple of 32 inputs")))?;
+				let step = if value.trim().trim_matches('"') == "file" { Some(0) } else { value.trim().parse::<u32>().ok().filter(|step| *step != 0 && step % 32 == 0) };
+				precisions.step = step.ok_or_else(|| RecipeError::new(format!("[precision.{name}] step = {value}: an int step covers a multiple of 32 inputs, or the weights' own blocks under \"file\"")))?;
 				continue;
 			}
 			let compute = precision_named(value).map_err(|error| RecipeError::new(format!("[precision.{name}] {key}: {error}")))?;
