@@ -30430,8 +30430,50 @@ unsafe fn native_cpu_value<T: Copy>(arguments: &[Ptr], index: usize) -> T {
 	unsafe { *arguments[index].cast::<T>() }
 }
 
+/// A value on a cache line of its own.
+#[repr(align(128))]
+struct OwnLine<T>(T);
+/// The barrier of a CPU kernel's workers. Most waits end sooner than a sleeping
+/// thread wakes, so a worker watches for the last arrival before it sleeps.
+struct WorkerBarrier {
+	workers: usize,
+	arrived: OwnLine<AtomicUsize>,
+	turn: OwnLine<AtomicUsize>,
+	asleep: Mutex<()>,
+	opened: std::sync::Condvar,
+}
+impl WorkerBarrier {
+	/// About the time a sleeping worker takes to run again.
+	const WATCH: Duration = Duration::from_micros(50);
+	fn new(workers: usize) -> Self {
+		Self { workers, arrived: OwnLine(AtomicUsize::new(0)), turn: OwnLine(AtomicUsize::new(0)), asleep: Mutex::new(()), opened: std::sync::Condvar::new() }
+	}
+	fn wait(&self) {
+		let turn = self.turn.0.load(Ordering::Acquire);
+		if self.arrived.0.fetch_add(1, Ordering::AcqRel) + 1 == self.workers {
+			self.arrived.0.store(0, Ordering::Relaxed);
+			// A worker checks the turn under this lock before it sleeps, so it misses no wake.
+			let guard = self.asleep.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+			self.turn.0.store(turn.wrapping_add(1), Ordering::Release);
+			drop(guard);
+			self.opened.notify_all();
+			return;
+		}
+		let started = Instant::now();
+		while started.elapsed() < Self::WATCH {
+			for _ in 0..64 {
+				if self.turn.0.load(Ordering::Acquire) != turn { return; }
+				std::hint::spin_loop();
+			}
+		}
+		let mut guard = self.asleep.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		while self.turn.0.load(Ordering::Acquire) == turn {
+			guard = self.opened.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+		}
+	}
+}
 unsafe extern "C" fn native_cpu_barrier(context: Ptr) {
-	unsafe { &*context.cast::<std::sync::Barrier>() }.wait();
+	unsafe { &*context.cast::<WorkerBarrier>() }.wait();
 }
 /// The CPU kernels' `@recipe.clock`: nanoseconds on the machine's monotonic
 /// clock, so a kernel's own start and end marks time its work in seconds.
@@ -30509,7 +30551,7 @@ unsafe fn launch_native_cpu_entry(forward: NativeForward, epoch: Option<NativeCp
 unsafe fn launch_native_cpu(cpu: &NativeCpuProgram, entry: NativeEntry, arguments: &[Ptr], threads: u32) -> Result<()> {
 	require(threads != 0, "native CPU worker count is empty")?;
 	let slots = arguments.iter().map(|argument| *argument as usize).collect::<Vec<_>>();
-	let barrier = std::sync::Barrier::new(threads as usize);
+	let barrier = WorkerBarrier::new(threads as usize);
 	let context = ptr::from_ref(&barrier) as usize;
 	let wait = native_cpu_barrier as *const () as usize;
 	let clock = native_cpu_clock as *const () as usize;
