@@ -24206,7 +24206,7 @@ fn lower_rope(graph: &mut Graph, layout: RopeLayout, dims: usize, base: u64, yar
 	};
 	let mscale = mscale * f64::from_bits(attn_factor);
 	// The seventh argument names the angle: 0 direct, 1 chained. Under the
-	// chain the second argument carries base^(-2/dims) from the host's powf
+	// chain the second argument carries base^(-2/dims) from powf in Rust
 	// (llama.cpp's theta_scale) instead of the base, so every backend chains
 	// the same bits.
 	let chain = f64::from(u8::from(graph.profile.chain_angle));
