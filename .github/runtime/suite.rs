@@ -813,6 +813,47 @@ fn check_shared_cache(report: &mut Report, work: &Path) {
 	report.record("shared_cache", whole.max(stepped) < 0.01 * range, format!("positions={} whole_worst_abs_err={whole:.9} stepped_worst_abs_err={stepped:.9} logit_range={range:.6} tolerance=0.01", ids.len()));
 }
 
+/// Four value heads over two key heads. A GGUF repeats its key heads as a whole,
+/// so a file that stores the heads 0, 1, 0, 1 means the same model, and one that
+/// stores 0, 0, 1, 1 means another.
+fn delta_key_heads(work: &Path, report: &mut Report) {
+	let mut state = 17_u32;
+	let mut fill = |count: usize| {
+		(0..count).map(|_| {
+			state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+			(state >> 8) as f32 / (1_u32 << 22) as f32 - 2.0
+		}).collect::<Vec<_>>()
+	};
+	let (embedding, output) = (fill(12), fill(12));
+	let (queries, keys, values) = ([fill(8), fill(8)], [fill(8), fill(8)], fill(32));
+	let (alpha, beta, gate, out) = (fill(16), fill(16), fill(32), fill(32));
+	let logits = |name: &str, order: &[usize]| {
+		let path = work.join(format!("{name}.gguf"));
+		let stored = |heads: &[Vec<f32>; 2]| order.iter().flat_map(|head| heads[*head].clone()).collect::<Vec<_>>();
+		let channels = 4 * order.len() + 8;
+		write_dense_checkpoint(&path, vec![
+			("token_embd.weight", vec![4, 3], embedding.clone()),
+			("blk.0.ssm_alpha.weight", vec![4, 4], alpha.clone()),
+			("blk.0.ssm_beta.weight", vec![4, 4], beta.clone()),
+			("blk.0.ssm_a", vec![4], vec![-0.5, -1.0, -1.5, -2.0]),
+			("blk.0.attn_qkv.weight", vec![4, channels as u64], [stored(&queries), stored(&keys), values.clone()].concat()),
+			("blk.0.ssm_conv1d.weight", vec![2, channels as u64], [0.25_f32, 0.75].repeat(channels)),
+			("blk.0.ssm_norm.weight", vec![2], vec![1.0, 1.0]),
+			("blk.0.attn_gate.weight", vec![4, 8], gate.clone()),
+			("blk.0.ssm_out.weight", vec![8, 4], out.clone()),
+			("output.weight", vec![4, 3], output.clone()),
+		]);
+		let delta = recipe.model().delta(4, 2).fp(32).keys(order.len(), 2).values(2).delta_norms(l2, rms)
+			.delta_activations(Activation::Silu, Activation::Sigmoid).delta_gates(Activation::Softplus, Activation::Sigmoid);
+		let model = recipe.model().no(bias).embed(3, 4).fp(32).res([Block::from(delta)]).fp(32).layer(3).fp(32);
+		Gguf::open(&path).expect("cannot open the delta checkpoint").place(&model, 5, &[]).prefill(&[0, 1, 2, 1, 0])
+	};
+	let shared = logits("delta_shared", &[0, 1]);
+	let (same, other) = (worst_absolute(&shared, &logits("delta_repeated", &[0, 1, 0, 1])), worst_absolute(&shared, &logits("delta_grouped", &[0, 0, 1, 1])));
+	report.record("delta_key_head_order", same < 1e-5 && other > 1e-2, format!("repeated_abs_err={same:.3e} grouped_abs_err={other:.3e} logits={shared:?}"));
+	assert!(same < 1e-5 && other > 1e-2, "value heads read the wrong key heads: repeated {same}, grouped {other}");
+}
+
 /// The share of attention the last of 711 positions gives to the first one,
 /// times 1000, under a rotary base of 10,000,000. Every query and key is
 /// (3, 3, 3, 3) before the rotation, so the score at distance d is
@@ -896,40 +937,6 @@ fn check_layer_norm(report: &mut Report, work: &Path) {
 		let want = [2.0 / 3.0, -4.0 / 3.0, 2.0 / 3.0].map(|value| value / denominator * gamma + beta);
 		let worst = worst_absolute(&persisted, &want);
 		report.record(name, trained.final_loss() < 1e-5 && worst < 0.01, format!("initial_loss={:.9} final_loss={:.9} persisted_worst={worst:.9}", trained.initial_loss(), trained.final_loss()));
-	}
-}
-
-/// Uniform scores make a sliding layer the mean of the values its window holds, so every logit is arithmetic.
-/// With `train` the same layer is trained over a longer sequence, which the reverse pass refuses.
-fn check_attention_window(report: &mut Report, work: &Path, train: bool) {
-	let path = work.join("attention-window.gguf");
-	write_stepper_checkpoint(&path, 8, 0.0, 1.0);
-	let path = path.to_str().expect("the window checkpoint path is not UTF-8");
-	let model = |window| recipe.model().no(bias).embed(2, 1).fp(32).res([attn(1).fp(32).kv(1).fp(16).window(window)]).fp(32).layer(2).fp(32);
-	if train {
-		let table = work.join("attention-window.csv");
-		std::fs::write(&table, "token_0,token_1,token_2,next_0,next_1\n0,1,0,1,0\n1,0,1,0,1\n").expect("cannot write the window dataset");
-		let data = recipe.data([path, table.to_str().expect("the window dataset path is not UTF-8")]).target(["next_0", "next_1"]);
-		recipe.train().seed(SEED).lr(RATE).epochs(1).run(&model(2).last().loss(mse), &data);
-		return;
-	}
-	let file = recipe.gguf(path);
-	let ids = [1_u32, 1, 1, 0, 0, 1, 0, 1];
-	for window in [0_usize, 1, 3, 8] {
-		let placed = file.place(&model(window), ids.len(), &[]);
-		// The residual adds the last value to the mean. A result that is no number orders above every error.
-		let error = |got: Vec<f64>, count: usize| {
-			let seen = &ids[if window == 0 { 0 } else { count.saturating_sub(window) }..count];
-			let output = seen.iter().map(|id| f64::from(*id) + 1.0).sum::<f64>() / seen.len() as f64 + f64::from(ids[count - 1]) + 1.0;
-			assert_eq!(got.len(), 2, "the window model has two logits");
-			[(got[0] - output).abs(), (got[1] + output).abs()].into_iter().max_by(f64::total_cmp).unwrap()
-		};
-		let mut errors = (1..=ids.len()).map(|count| error(placed.prefill(&ids[..count]), count)).collect::<Vec<_>>();
-		placed.prefill(&ids[..1]);
-		errors.extend((2..=ids.len()).map(|count| error(placed.step(ids[count - 1]), count)));
-		let worst = errors.into_iter().max_by(f64::total_cmp).unwrap();
-		report.record("attention_window", worst < 1e-6, format!("window={window} positions={} worst_abs_err={worst:.9} tolerance=0.000001", ids.len()));
-		assert!(worst < 1e-6, "a window of {window} positions gave another mean: {worst}");
 	}
 }
 
@@ -1195,6 +1202,40 @@ fn check_short_projection(report: &mut Report, work: &Path) {
 	);
 }
 
+/// Uniform scores make a sliding layer the mean of the values its window holds, so every logit is arithmetic.
+/// With `train` the same layer is trained over a longer sequence, which the reverse pass refuses.
+fn check_attention_window(report: &mut Report, work: &Path, train: bool) {
+	let path = work.join("attention-window.gguf");
+	write_stepper_checkpoint(&path, 8, 0.0, 1.0);
+	let path = path.to_str().expect("the window checkpoint path is not UTF-8");
+	let model = |window| recipe.model().no(bias).embed(2, 1).fp(32).res([attn(1).fp(32).kv(1).fp(16).window(window)]).fp(32).layer(2).fp(32);
+	if train {
+		let table = work.join("attention-window.csv");
+		std::fs::write(&table, "token_0,token_1,token_2,next_0,next_1\n0,1,0,1,0\n1,0,1,0,1\n").expect("cannot write the window dataset");
+		let data = recipe.data([path, table.to_str().expect("the window dataset path is not UTF-8")]).target(["next_0", "next_1"]);
+		recipe.train().seed(SEED).lr(RATE).epochs(1).run(&model(2).last().loss(mse), &data);
+		return;
+	}
+	let file = recipe.gguf(path);
+	let ids = [1_u32, 1, 1, 0, 0, 1, 0, 1];
+	for window in [0_usize, 1, 3, 8] {
+		let placed = file.place(&model(window), ids.len(), &[]);
+		// The residual adds the last value to the mean. A result that is no number orders above every error.
+		let error = |got: Vec<f64>, count: usize| {
+			let seen = &ids[if window == 0 { 0 } else { count.saturating_sub(window) }..count];
+			let output = seen.iter().map(|id| f64::from(*id) + 1.0).sum::<f64>() / seen.len() as f64 + f64::from(ids[count - 1]) + 1.0;
+			assert_eq!(got.len(), 2, "the window model has two logits");
+			[(got[0] - output).abs(), (got[1] + output).abs()].into_iter().max_by(f64::total_cmp).unwrap()
+		};
+		let mut errors = (1..=ids.len()).map(|count| error(placed.prefill(&ids[..count]), count)).collect::<Vec<_>>();
+		placed.prefill(&ids[..1]);
+		errors.extend((2..=ids.len()).map(|count| error(placed.step(ids[count - 1]), count)));
+		let worst = errors.into_iter().max_by(f64::total_cmp).unwrap();
+		report.record("attention_window", worst < 1e-6, format!("window={window} positions={} worst_abs_err={worst:.9} tolerance=0.000001", ids.len()));
+		assert!(worst < 1e-6, "a window of {window} positions gave another mean: {worst}");
+	}
+}
+
 /// Compare a public GPT-2 GGUF with teacher-forced CPU logits from llama.cpp b10705.
 /// The reference stores GPTNORM1, four u32 counts (prompt, sequence, vocabulary,
 /// steps), sequence u32 token IDs, then step-major fp32 logits, all little-endian.
@@ -1352,10 +1393,6 @@ fn main() {
 		println!("LAYER NORM PASS executed={}", report.checks.len());
 		return;
 	}
-	if let Some(mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention-window" | "--attention-window-train")) {
-		check_attention_window(&mut report, &work, mode == "--attention-window-train");
-		return;
-	}
 	if std::env::args().any(|argument| argument == "--split") {
 		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
 		return;
@@ -1378,6 +1415,10 @@ fn main() {
 		println!("DIES PASS executed={}", report.checks.len());
 		return;
 	}
+	if let Some(mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention-window" | "--attention-window-train")) {
+		check_attention_window(&mut report, &work, mode == "--attention-window-train");
+		return;
+	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
@@ -1389,6 +1430,7 @@ fn main() {
 		assert!(check.passed, "the shared cache differs from its reference: {}", check.detail);
 		return;
 	}
+	if std::env::args().any(|argument| argument == "--delta-key-heads") { return delta_key_heads(&work, &mut report); }
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
 		let rescaling = attention_mode == "--attention-rescale";
 		let positions = if rescaling { 2 } else { 4096 };
@@ -1438,6 +1480,7 @@ fn main() {
 		("--rotary-base", Some("check64"), "rotary_direct_fp16_base"),
 		("--indexer", None, "indexer"),
 		("--indexer", Some("llamacpp"), "indexer_online"),
+		("--delta-key-heads", None, "delta_key_head_order"),
 	] {
 		let mut attention_command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
 		attention_command.arg(mode);
@@ -1667,6 +1710,17 @@ fn main() {
 	let measured = !stamps.is_empty() && stamps.iter().all(|field| field.split_once(':').is_some_and(|(_, ticks)| ticks.parse::<u64>().is_ok()))
 		&& seconds.is_some_and(|seconds| seconds.is_finite() && seconds > 0.0) && window.is_some_and(|line| line.contains("device=")) && clocks.is_some_and(|line| line.contains("device="));
 	report.record("traced_window_and_step", unchanged && measured, format!("output_bits_equal={unchanged} node_clocks={} window_seconds={seconds:?}", stamps.len()));
+	// The same step names, for every node, the grid barriers it passed and the time from each one's first arrival to its last.
+	let barriers = trace.lines().rev().find(|line| line.starts_with("barriers window 159..160 ")).unwrap_or_default();
+	let pairs = barriers.split_whitespace().filter_map(|field| {
+		let (name, pair) = field.split_once(':')?;
+		let (count, spread) = pair.split_once('/')?;
+		Some((name, count.parse::<i64>().ok()?, spread.parse::<i64>().ok()?))
+	}).collect::<Vec<_>>();
+	let (nodes, total) = pairs.split_at(pairs.len().saturating_sub(1));
+	let summed = nodes.iter().fold((0, 0), |sum, (_, count, spread)| (sum.0 + count, sum.1 + spread));
+	let counted = summed.0 > 0 && summed.1 >= 0 && nodes.iter().all(|(_, count, spread)| *count >= 0 && *spread >= 0) && total.first().is_some_and(|(name, count, spread)| *name == "total" && (*count, *spread) == summed);
+	report.record("traced_barrier_spread", counted, format!("nodes={} barriers={} spread={}", nodes.len(), summed.0, summed.1));
 	report.record("single_device_receives_nothing", !trace.lines().any(|line| line.starts_with("received node=")), "a placement on one die has no records of received values".to_owned());
 
 	let failed: Vec<&str> = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect();

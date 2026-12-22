@@ -1782,6 +1782,11 @@ pub(crate) struct NativeLayout {
 	/// device clock per node, written by thread 0 as each node begins; a
 	/// traced forward reads them back and logs the time between nodes.
 	pub clocks: Option<usize>,
+	/// Under a traced run, the byte offset in the context arena of two i64 words
+	/// for the forward's entry and two after each node: the grid barriers the
+	/// program has passed so far, and the sum over them of the device clock from
+	/// the first workgroup's arrival to the last's.
+	pub barriers: Option<usize>,
 	/// The byte offset in the context arena of each Send and Recv node's link:
 	/// the addresses of its slot's flag and data as this device reaches them,
 	/// how many windows the node has counted, and under a trace the device
@@ -2553,6 +2558,7 @@ impl NativeLayout {
 		let clocks = if tracing() || tuned || (inference && timed) {
 			Some(context_plan.allocate(&[(checked_mul(graph.nodes.len().max(1) + 1, 8, "node clocks")?, BufferLifetime::Retained)], 8, 0, false)?)
 		} else { None };
+		let barriers = if tracing() { Some(context_plan.allocate(&[(checked_mul(graph.nodes.len() + 1, 16, "node barriers")?, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		// A new sequence keeps the links: the flags of the slots go on from their counts.
 		let links = graph.nodes.iter().map(|node| {
 			if matches!(node.op, Primitive::Send | Primitive::Recv) {
@@ -2568,7 +2574,7 @@ impl NativeLayout {
 		let split_bytes = graph.nodes.iter().filter(|node| matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut)).map(|node| node.output.channels.saturating_mul(node.input.channels.div_ceil(32)).saturating_mul(8)).max().unwrap_or(0);
 		let split_scratch = if inference && split_bytes != 0 { Some(context_plan.allocate(&[(split_bytes, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		let (dead_bytes, dead_buffers) = if inference { BufferPlan::unreused_dead_storage(&[&value_plan, &context_plan])? } else { (0, 0) };
-		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, links, last_column, split_scratch, knobs, kept })
+		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, barriers, links, last_column, split_scratch, knobs, kept })
 	}
 }
 
@@ -3093,7 +3099,7 @@ fn link_variant(module: &str, text: &str, suffix: &str) -> String {
 	// thread-local barrier state the entry initializes: one copy serves every
 	// variant, so the variant's own definitions of it go and its calls resolve
 	// to the module's.
-	let shared = |name: &str| name.starts_with("recipe.cpu.") || name == "grid_barrier" || name == "global_id" || name == "recipe.workgroup.size.x" || name == "recipe.wavefront.width";
+	let shared = |name: &str| name.starts_with("recipe.cpu.") || name.starts_with("grid_") || name == "global_id" || name == "recipe.workgroup.size.x" || name == "recipe.wavefront.width";
 	let mut renamed = text.to_owned();
 	for name in names.iter().filter(|name| shared(name)) {
 		renamed = strip_definition(renamed, name);
@@ -3475,11 +3481,15 @@ fn prune_internal_definitions(mut ir: String) -> String {
 	ir
 }
 
-fn barrier(backend: Backend) -> &'static str {
-	match backend {
-		Backend::Cpu => "call void @recipe.cpu.barrier()\n",
-		Backend::Amd | Backend::Nvidia => "call void @grid_barrier(i32 %threads)\n",
-	}
+fn barrier(_: Backend) -> &'static str {
+	"call void @grid_barrier(i32 %threads)\n"
+}
+
+/// Copies the grid's barriers and arrival spreads so far into the two i64 words
+/// at `slot`. Thread 0 has not arrived at the next barrier, so none adds to them.
+fn barrier_stamp(backend: Backend, prefix: &str, slot: usize) -> String {
+	let pointer = pointer_type(backend);
+	format!("%{prefix}.zero = icmp eq i32 %tid, 0\nbr i1 %{prefix}.zero, label %{prefix}.mark, label %{prefix}.done\n{prefix}.mark:\n%{prefix}.words = call {pointer} @grid_words()\n%{prefix}.from = getelementptr i64, {pointer} %{prefix}.words, i64 3\n%{prefix}.value = load <2 x i64>, {pointer} %{prefix}.from, align 8\n%{prefix}.ptr = getelementptr i8, {pointer} %contexts, i64 {slot}\nstore <2 x i64> %{prefix}.value, {pointer} %{prefix}.ptr, align 8\nbr label %{prefix}.done\n{prefix}.done:\n")
 }
 
 fn clock_stamp(backend: Backend, prefix: &str, slot: usize) -> String {
@@ -5073,10 +5083,9 @@ impl NativeModelIr {
 							concat!(
 								"call void @delta_live_body{v}( {pointer} {source}, {pointer} {second}, {pointer} {value}, {pointer} {context}, i64 {wide}, ",
 								"i32 {key_heads}, i32 {key_width}, i32 {heads}, i32 {width}, i32 {length}, i32 {pairs}, ",
-								"i32 %begin, i32 %end, i1 {tiled}, {ty} {scale}, i32 {origin}, {pointer} {kept}, i32 {slots} )\n"
+								"i32 %begin, i32 %end, {ty} {scale}, i32 {origin}, {pointer} {kept}, i32 {slots} )\n"
 							),
 							origin = if self.layout.window_positions < self.graph.input.length { "%begin" } else { "0" },
-							tiled = node.argument[5] == 1.0,
 							kept = kept,
 							slots = slots,
 							v = v,
@@ -5099,7 +5108,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::Delta) => {
-					require(node.argument[5] == 0.0 && (node.argument[6] == 0.0 || node.argument[6] == 1.0), "a delta block with tiled key heads or a scaled output runs at inference only")?;
+					require(node.argument[6] == 0.0 || node.argument[6] == 1.0, "a delta block with a scaled output runs at inference only")?;
 					// One row and head per element: a `[heads, 1]` shape walked whole.
 					let shape = delta_shape(node, self.rows)?;
 					let pairs = Shape { channels: shape.heads as usize, length: 1 };
@@ -5953,6 +5962,9 @@ impl NativeModelIr {
 			// work rather than the next node's entry or the prior node's tail.
 			if let Some(clocks) = self.layout.clocks.filter(|_| !reverse) {
 				ir.push_str(&clock_stamp(backend, &format!("clk.n{index}"), clocks + index * 8));
+			}
+			if let Some(barriers) = self.layout.barriers.filter(|_| !reverse) {
+				ir.push_str(&barrier_stamp(backend, &format!("met.n{index}"), barriers + (index + 1) * 16));
 			}
 			if reverse {
 				self.emit_cast_adjoints(backend, index, &mut ir)?;
@@ -8449,6 +8461,7 @@ impl NativeModelIr {
 		let (kernel, thread) = native_entry(backend)?;
 		let timing_start = |prefix: &str, slot: usize| format!("%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.write, label %{prefix}.done\n{prefix}.write:\n%{prefix}.clock = call i64 @recipe.clock()\n%{prefix}.base = getelementptr i8, {pointer} %contexts, i64 {slot}\nstore i64 %{prefix}.clock, {pointer} %{prefix}.base, align 8\nbr label %{prefix}.done\n{prefix}.done:\n");
 		let timing_end = |prefix: &str, slot: usize| format!("%{prefix}.clock = call i64 @recipe.clock()\n%{prefix}.base = getelementptr i8, {pointer} %contexts, i64 {slot}\n%{prefix}.prior = atomicrmw umax {pointer} %{prefix}.base, i64 %{prefix}.clock monotonic\n");
+		let barriers_start = self.layout.barriers.map(|slot| barrier_stamp(backend, "met.start", slot)).unwrap_or_default();
 		let inference_forward = self.emit_fixed_primitives(backend, matrix.is_some(), false, false)?;
 		let mut body = String::new();
 		let forward_args = format!("{pointer} %samples, {pointer} %weights, {pointer} %values, {pointer} %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end");
@@ -8456,6 +8469,7 @@ impl NativeModelIr {
 		body.push_str(&blocks.definitions);
 		body.push_str(&format!("define internal void @recipe_model_inference_forward_body({forward_args}) #1 {{\nentry:\n%tid = {thread}\n"));
 		body.push_str(&timing_start("timing.inference.start", self.layout.timing));
+		body.push_str(&barriers_start);
 		body.push_str(&prelude);
 		body.push_str(&blocks.calls);
 		body.push_str(&self.emit_last_column(backend)?);
@@ -8465,6 +8479,7 @@ impl NativeModelIr {
 			let training_forward = self.emit_fixed_primitives(backend, matrix.is_some(), false, true)?;
 			body.push_str(&format!("define internal void @recipe_model_training_forward_body({forward_args}) #3 {{\nentry:\n%tid = {thread}\n"));
 			body.push_str(&timing_start("timing.training.start", self.layout.timing));
+			body.push_str(&barriers_start);
 			body.push_str(&training_forward);
 			body.push_str(&timing_end("timing.training.end", self.layout.timing + 8));
 			body.push_str("ret void\n}\n");
@@ -8523,6 +8538,10 @@ impl NativeModelIr {
 			body.push_str("ret void\n}\n");
 		}
 		ir.push_str(&body);
+		if self.layout.barriers.is_some() {
+			// The measured barrier passes the plain one under its own argument's name, so that call stays.
+			ir = ir.replace("call void @grid_barrier(i32 %threads)", "call void @grid_barrier_measured(i32 %threads)");
+		}
 		let ir = self.specialize_lane_bodies(ir)?;
 		// A value table several decoders read is defined once.
 		let mut defined = BTreeSet::new();
@@ -15197,7 +15216,8 @@ impl Model {
 		self.head(width)
 	}
 	/// Key and query heads of the preceding `delta` block, at `width` each. Every
-	/// key head serves `heads / count` value heads.
+	/// key head serves `heads / count` value heads: value head `h` reads key head
+	/// `h % count`, as GGUF files store them.
 	pub fn keys(&self, count: usize, width: usize) -> Self {
 		self.delta_block("keys", |delta| (delta.key_heads, delta.key_width) = (count, width))
 	}
@@ -21957,7 +21977,7 @@ fn split_regions(graph: &Graph, dies: usize) -> Result<Vec<SplitRegion>> {
 			match producer.op {
 				Primitive::Elementwise | Primitive::Dconv => {}
 				Primitive::Normalize if normalize_mode(producer.argument[0]).is_ok_and(|mode| mode.per_row()) && normalize_width(producer) < producer.output.channels => widths.push(normalize_width(producer)),
-				Primitive::Delta if producer.argument[5] == 1.0 => {
+				Primitive::Delta => {
 					let (key_heads, key_width, _, width) = delta_extent(producer)?;
 					if key_width != width {
 						whole = false;
@@ -26434,7 +26454,7 @@ impl NativeTape {
 				tuner.observe(&stamps);
 			}
 			if tracing() {
-				let unit = match self.program.backend { NativeBackend::Cpu(_) => "cycles", _ => "ticks" };
+				let unit = match self.program.gpu.backend { Backend::Amd => "ticks", Backend::Cpu | Backend::Nvidia => "ns" };
 				let mut line = format!("clocks window {begin}..{end} {unit}");
 				for index in 0..count {
 					let prior = if index == 0 { ticks[0] } else { node_ticks[index - 1] };
@@ -26442,6 +26462,18 @@ impl NativeTape {
 				}
 				line.push_str(&format!(" device={}", self.device_label()?));
 				trace(&line)?;
+				if let Some(slot) = self.program.artifact.layout.barriers {
+					let words = self.contexts.download_range::<i64>(slot / 8, (count + 1) * 2)?;
+					let measured = self.timing.lock().map_err(|_| RecipeError::new("node timing is poisoned"))?.measured.clone();
+					let mut line = format!("barriers window {begin}..{end} {unit}");
+					let mut prior = 0;
+					for at in measured.into_iter().map(|index| index + 1) {
+						line.push_str(&format!(" n{}:{}/{}", at - 1, words[at * 2] - words[prior * 2], words[at * 2 + 1] - words[prior * 2 + 1]));
+						prior = at;
+					}
+					line.push_str(&format!(" total:{}/{} device={}", words[prior * 2] - words[0], words[prior * 2 + 1] - words[1], self.device_label()?));
+					trace(&line)?;
+				}
 				for (index, link) in self.program.artifact.layout.links.iter().enumerate().filter_map(|(index, link)| link.map(|link| (index, link))) {
 					let node = &self.nodes[index];
 					if node.op != Primitive::Recv { continue; }
@@ -30503,8 +30535,15 @@ unsafe fn native_cpu_value<T: Copy>(arguments: &[Ptr], index: usize) -> T {
 	unsafe { *arguments[index].cast::<T>() }
 }
 
+/// The barrier of one CPU launch, and before it the words that `@grid_words`
+/// names: a traced kernel measures its arrivals there, as on a GPU.
+#[repr(C)]
+struct NativeCpuBarrier {
+	_words: [std::sync::atomic::AtomicI64; 5],
+	barrier: std::sync::Barrier,
+}
 unsafe extern "C" fn native_cpu_barrier(context: Ptr) {
-	unsafe { &*context.cast::<std::sync::Barrier>() }.wait();
+	unsafe { &*context.cast::<NativeCpuBarrier>() }.barrier.wait();
 }
 /// The CPU kernels' `@recipe.clock`: nanoseconds on the machine's monotonic
 /// clock, so a kernel's own start and end marks time its work in seconds.
@@ -30582,7 +30621,7 @@ unsafe fn launch_native_cpu_entry(forward: NativeForward, epoch: Option<NativeCp
 unsafe fn launch_native_cpu(cpu: &NativeCpuProgram, entry: NativeEntry, arguments: &[Ptr], threads: u32) -> Result<()> {
 	require(threads != 0, "native CPU worker count is empty")?;
 	let slots = arguments.iter().map(|argument| *argument as usize).collect::<Vec<_>>();
-	let barrier = std::sync::Barrier::new(threads as usize);
+	let barrier = NativeCpuBarrier { _words: [0, -1, 0, 0, 0].map(std::sync::atomic::AtomicI64::new), barrier: std::sync::Barrier::new(threads as usize) };
 	let context = ptr::from_ref(&barrier) as usize;
 	let wait = native_cpu_barrier as *const () as usize;
 	let clock = native_cpu_clock as *const () as usize;

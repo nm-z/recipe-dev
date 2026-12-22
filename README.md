@@ -438,7 +438,7 @@ recipe keys model.gguf
 recipe conventions model.gguf
 ```
 
-GGUF tensor pairing, feed-forward and expert activations, expert routing, delta math, and per-layer embedding math come from the named `[architecture.<name>]` section in `Cargo.toml`. A new architecture needs an explicit `rope-pairs` value (`halves` or `neighbours`). Models with feed-forward or expert blocks name `feed-forward-activation` or `expert-activation`. An expert model also names `expert-scoring` (`softmax` or `sigmoid`) and `expert-renormalize`; declared GGUF metadata overrides those two manifest choices. Gated-delta models name `delta-convolution`, `delta-output`, `delta-qk-norm`, and `delta-value-norm`; per-layer embedding models name their three `ple-*-norm` fields, convolution activation, gate, floor, and width scaling. Unknown names fail instead of taking another architecture's defaults.
+GGUF tensor pairing, feed-forward and expert activations, expert routing, delta math, and per-layer embedding math come from the named `[architecture.<name>]` section in `Cargo.toml`. A new architecture needs an explicit `rope-pairs` value (`halves` or `neighbours`). Models with feed-forward or expert blocks name `feed-forward-activation` or `expert-activation`. An expert model also names `expert-scoring` (`softmax` or `sigmoid`) and `expert-renormalize`; declared GGUF metadata overrides those two manifest choices. Gated-delta models name `delta-convolution`, `delta-output`, `delta-qk-norm`, and `delta-value-norm`; per-layer embedding models name their three `ple-*-norm` fields, convolution activation, gate, floor, and width scaling. Sliding-window models whose files omit them name `global-attention-period` and `sliding-rope-base`. Unknown names fail instead of taking another architecture's defaults.
 
 A row also switches on steps that the file does not name: `embedding-scaled` multiplies the embedding by the root of its width, `attention-unscaled` takes the raw attention scores, and `attention-values-normalized` divides the attention values by their root mean square. Each takes `true` or `false`, and a silent row has none of them. Head counts, head widths and feed-forward widths may be one number or a list with one for each layer.
 
@@ -608,7 +608,7 @@ model.memory(&data, positions).*|place().memory()[].*
 .yarn(factor, og_ctx, b_fast, b_slow).scale(direct|chain)       // .yarn(factor, og_ctx, b_fast, b_slow)
 
 delta(heads, kernel)
-	.keys(count, width, tiled)                                  // .keys(count, width)
+	.keys(count, width)
 	.qk(l2|rms)
 	.delta_gates(softplus, sigmoid)
 
