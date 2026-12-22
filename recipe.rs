@@ -19446,6 +19446,10 @@ fn adapt_file_branch(file: &Gguf, parts: &mut Vec<Block>, layer: usize, part: &s
 	for block in parts.iter_mut() {
 		if let Operation::Attention(attention) = &mut block.operation {
 			if block.qk.is_none() && (file.tensor(&name("attn_q_norm.weight")).is_some() || file.tensor(&name("attn_k_norm.weight")).is_some()) { block.qk = Some(BlockNormalization::Rms); }
+			// A full layer whose definition spells no scaling takes the scaling of the file; a sliding layer rotates unscaled.
+			if attention.rope.is_some() && attention.yarn.is_none() && attention.window == 0 && let Ok(RopeScaling::Yarn { factor, context, fast, slow }) = rope_scaling(file, architecture) {
+				attention.yarn = Some((factor.to_bits(), context, fast.to_bits(), slow.to_bits()));
+			}
 			attention.factors |= attention.rope.is_some() && (file.tensor("rope_factors_short.weight").is_some() || (attention.window == 0 && (file.tensor("rope_freqs.weight").is_some() || (attention.yarn.is_none() && matches!(rope_scaling(file, architecture), Ok(RopeScaling::Linear(_)))))));
 			attention.attn_factor = rope_attn_factor(file, architecture);
 			if let Some(index) = &mut attention.index {
@@ -19778,7 +19782,7 @@ impl Builder<'_> {
 			scales.extend(self.scale(k_norm, &role, head, kv, &order)?);
 			self.slot(scales);
 		}
-		// A definition that spells no scaling takes the file's, so a type Recipe does not know is refused here.
+		// The scaling of the file, where the definition spells none. A type Recipe does not know is refused here.
 		let scaling = if attention.rope.is_some() && attention.yarn.is_none() { rope_scaling(self.file, self.architecture)? } else { RopeScaling::None };
 		if attention.factors {
 			let factors_name = named.factors.as_deref().unwrap_or("rope_freqs.weight");
