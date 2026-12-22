@@ -2680,6 +2680,10 @@ panel.step:
 %panel.whole = icmp ugt i32 %panel.left, 32
 %columns = select i1 %panel.whole, i32 32, i32 %panel.left
 %columns.four = and i32 %columns, -4
+; Few positions gain nothing from rows beside each other: one row at a time
+; reads the weights in the order they lie in.
+%columns.few = icmp ult i32 %columns, 8
+%group.span = select i1 %columns.few, i32 1, i32 4
 %chunk.room = udiv i32 16384, %columns
 %chunk.span = and i32 %chunk.room, -512
 %pitch = add i32 %chunk.span, 16
@@ -2753,10 +2757,10 @@ group.loop:
 %group.more = icmp ult i32 %group, %block.rows
 br i1 %group.more, label %group.step, label %group.end
 group.step:
-%group.next = add i32 %group, 4
+%group.next = add i32 %group, %group.span
 %group.left = sub i32 %block.rows, %group
-%group.whole = icmp ugt i32 %group.left, 4
-%group.rows = select i1 %group.whole, i32 4, i32 %group.left
+%group.whole = icmp ugt i32 %group.left, %group.span
+%group.rows = select i1 %group.whole, i32 %group.span, i32 %group.left
 %group.row = add i32 %block.row, %group
 br label %piece.loop
 piece.loop:
