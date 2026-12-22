@@ -545,9 +545,9 @@ fn stopped(output: &std::process::Output) -> String {
 	format!("{said} ({})", output.status)
 }
 
-/// The processor plays two and three dies, each with the program of its own graph,
-/// and decodes the ids one die decodes. An export writes the programs of two.
-fn check_dies(report: &mut Report, root: &Path, work: &Path) {
+/// Two and three of the named dies, each with the program of its own graph, decode
+/// the ids the first of them decodes. An export writes the programs of two.
+fn check_dies(report: &mut Report, root: &Path, work: &Path, dies: &[&str]) {
 	write_die_checkpoint(&work.join("dies.gguf"));
 	let run = |devices: &str, int8: bool| {
 		let path = work.join(format!("dies-{devices}-{int8}.txt"));
@@ -562,22 +562,37 @@ fn check_dies(report: &mut Report, root: &Path, work: &Path) {
 		let logits = lines.flat_map(str::split_whitespace).map(|bits| f64::from_bits(u64::from_str_radix(bits, 16).expect("a logit is not hexadecimal"))).collect::<Vec<_>>();
 		(ids, logits, if output.status.success() { "ended".to_owned() } else { stopped(&output) })
 	};
-	let whole = [run("cpu", false), run("cpu", true)];
-	for (name, devices, int8) in [("two_dies_decode_alike", "cpu.cpu", false), ("three_dies_decode_alike", "cpu.cpu.cpu", false), ("two_dies_decode_int8_alike", "cpu.cpu", true)] {
+	let whole = [run(dies[0], false), run(dies[0], true)];
+	for (name, count, int8) in [("two_dies_decode_alike", 2, false), ("three_dies_decode_alike", 3, false), ("two_dies_decode_int8_alike", 2, true)].into_iter().filter(|(_, count, _)| *count <= dies.len()) {
 		let one = &whole[usize::from(int8)];
 		let range = one.1.iter().copied().fold(f64::NEG_INFINITY, f64::max) - one.1.iter().copied().fold(f64::INFINITY, f64::min);
-		let split = run(devices, int8);
+		let split = run(&dies[..count].join("."), int8);
 		let complete = one.1.len() == DIE_STEPS * DIE_VOCABULARY && one.1.len() == split.1.len();
 		let worst = if complete { worst_absolute(&split.1, &one.1) } else { f64::INFINITY };
 		report.record(name, complete && one.0 == split.0 && worst <= range * 1e-3,
 			format!("steps={DIE_STEPS} worst_abs_err={worst:.3e} logit_range={range:.3} one=[{}] {} split=[{}] {}", one.0, one.2, split.0, split.2));
 	}
 
-	let script = work.join("dies.rs");
-	std::fs::copy(root.join("suite.rs"), &script).expect("cannot copy the suite");
-	let output = std::process::Command::new(environment("RECIPE_BINARY")).arg(&script).args(["--device", "cpu.cpu", "export"]).env("RECIPE_SUITE_GROUP", "decode-dies").output().expect("cannot export the dies");
-	let tables = [0, 1].map(|die| std::fs::read_to_string(work.join(format!("dies.die{die}.cpu.tsv"))).unwrap_or_default());
-	let programs = [0, 1].iter().all(|die| std::fs::read_to_string(work.join(format!("dies.die{die}.cpu.ll"))).is_ok_and(|ir| ir.contains("@recipe_model_forward")));
+	if dies.len() < 2 { return; }
+	let devices = dies[..2].join(".");
+	// The launcher sets the path beside the script; a suite that runs without one names it itself.
+	let mut command = match std::env::var_os("RECIPE_BINARY") {
+		Some(binary) => {
+			let script = work.join("dies.rs");
+			std::fs::copy(root.join("suite.rs"), &script).expect("cannot copy the suite");
+			let mut command = std::process::Command::new(binary);
+			command.arg(&script).args(["--device", &devices, "export"]);
+			command
+		}
+		None => {
+			let mut command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
+			command.env("RECIPE_EXPORT", work.join("dies")).env("RECIPE_DEVICE", &devices);
+			command
+		}
+	};
+	let output = command.env("RECIPE_SUITE_GROUP", "decode-dies").output().expect("cannot export the dies");
+	let tables = [0, 1].map(|die: usize| std::fs::read_to_string(work.join(format!("dies.die{die}.{}.tsv", dies[die]))).unwrap_or_default());
+	let programs = [0, 1].iter().all(|die: &usize| std::fs::read_to_string(work.join(format!("dies.die{die}.{}.ll", dies[*die]))).is_ok_and(|ir| ir.contains("@recipe_model_forward")));
 	let count = |table: &str, operation: &str| table.lines().filter(|line| line.split('\t').nth(1) == Some(operation)).count();
 	// The parts one die computes a share of: rows of a matrix, or its inputs.
 	let shares = tables[0].lines().skip(1).filter_map(|line| {
@@ -920,6 +935,7 @@ fn main() {
 		let named = dies.split('.').collect::<Vec<_>>();
 		check_split(&mut report, &work, &named);
 		check_wide(&mut report, &work, named[0], &[("wide_dies", dies.as_str())]);
+		check_dies(&mut report, &root, &work, &named);
 		assert!(report.checks.iter().all(|check| check.passed), "the dies {dies} do not give the logits of one");
 		println!("DIES PASS executed={}", report.checks.len());
 		return;
@@ -1178,7 +1194,7 @@ fn main() {
 	if device.ends_with(":cpu") {
 		check_split(&mut report, &work, &["cpu"; 4]);
 		check_wide(&mut report, &work, "cpu", &[("wide_two_dies", "cpu.cpu"), ("wide_four_dies", "cpu.cpu.cpu.cpu")]);
-		check_dies(&mut report, &root, &work);
+		check_dies(&mut report, &root, &work, &["cpu"; 3]);
 	}
 
 	// The shared device-clock writer must preserve full-window and step outputs.
