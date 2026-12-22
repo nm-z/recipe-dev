@@ -537,7 +537,312 @@ fn check_gpt2_layer_norm(report: &mut Report) {
 		format!("steps={steps} logits={} worst_error_of_range={worst:.9} tensors={} defaulted={:?} unread={unread:?}", steps * vocabulary, used.len(), plan.defaulted()));
 }
 
+const HELD_ROWS: usize = 4;
+/// Two tables of 64 MiB each: large enough that a call can be stopped while it loads them.
+const HELD_WIDTH: usize = 1 << 22;
+
+/// `factor` scales the second table, so every factor is another content with another output.
+#[cfg(target_os = "linux")]
+fn write_held_checkpoint(path: &Path, factor: f32) {
+	let table = |step: usize, factor: f32| (0..HELD_ROWS).flat_map(|row| {
+		let pattern = (0..64).map(|column| (((column * 5 + row * step) % 13) as f32 - 5.0) / 8.0 * factor).collect::<Vec<_>>();
+		pattern.repeat(HELD_WIDTH / 64)
+	}).collect::<Vec<f32>>();
+	let shape = vec![HELD_WIDTH as u64, HELD_ROWS as u64];
+	write_dense_checkpoint(path, vec![("token_embd.weight", shape.clone(), table(11, 1.0)), ("output.weight", shape, table(3, factor))]);
+}
+
+/// One call of the weight holder check, `--weights PATH VARIANT [hold]`: it prints its
+/// process, what its weights cost, and the bits of its output. With `hold` it keeps its
+/// placement until a line arrives, and computes once more.
+#[cfg(target_os = "linux")]
+fn place_held_weights() {
+	let arguments = std::env::args().collect::<Vec<_>>();
+	println!("process {}", std::process::id());
+	let model = recipe.model().no(bias).embed(HELD_ROWS, HELD_WIDTH).fp(32);
+	let model = match arguments[3].as_str() {
+		"scaled" => model.layer(HELD_ROWS).fp(32).scale(2.0).fp(32),
+		"narrow" => model.layer(HELD_ROWS).fp(16),
+		_ => model.layer(HELD_ROWS).fp(32),
+	};
+	let placed = recipe.gguf(&arguments[2]).place(&model, 1, &[]);
+	let compute = || {
+		let output = (0..HELD_ROWS).flat_map(|row| placed.infer(&[row as f64])).collect::<Vec<_>>();
+		println!("output {}", prediction_bits(&output).iter().map(|bits| format!("{bits:016x}")).collect::<Vec<_>>().join(","));
+	};
+	for weights in placed.residency() {
+		println!("weights {} {} {} {} {}", weights.outcome, weights.identity, weights.holder_pid, weights.read_bytes + weights.converted_bytes + weights.uploaded_bytes, weights.released);
+	}
+	compute();
+	if arguments.get(4).is_some() {
+		std::io::stdin().read_line(&mut String::new()).expect("cannot read the line that ends the hold");
+		compute();
+	}
+}
+
+/// What one ended call printed. The weights of several devices count as one: their
+/// identities are joined, and their bytes added.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default, PartialEq)]
+struct HeldResult {
+	outcome: String,
+	identity: String,
+	holder: i32,
+	moved: usize,
+	released: usize,
+	outputs: Vec<String>,
+	succeeded: bool,
+	errors: String,
+}
+#[cfg(target_os = "linux")]
+impl HeldResult {
+	fn of(output: &std::process::Output) -> Self {
+		let mut result = Self { succeeded: output.status.success(), errors: String::from_utf8_lossy(&output.stderr).trim().to_owned(), ..Self::default() };
+		for line in String::from_utf8_lossy(&output.stdout).lines() {
+			match line.split(' ').collect::<Vec<_>>().as_slice() {
+				["weights", outcome, identity, holder, moved, released] => {
+					if !result.outcome.is_empty() { result.identity.push('+'); }
+					result.outcome = if result.outcome.is_empty() || result.outcome == *outcome { (*outcome).to_owned() } else { "mixed".to_owned() };
+					result.identity.push_str(identity);
+					result.holder = holder.parse().unwrap();
+					result.moved += moved.parse::<usize>().unwrap();
+					result.released += released.parse::<usize>().unwrap();
+				}
+				["output", bits] => result.outputs.push((*bits).to_owned()),
+				_ => {}
+			}
+		}
+		result
+	}
+	/// The call took the buffer `identity` and moved no byte of the weights.
+	fn reused(&self, identity: &str, output: &str) -> bool {
+		self.succeeded && self.outcome == "reused" && self.identity == identity && self.moved == 0 && self.outputs.iter().all(|bits| bits == output) && !self.outputs.is_empty()
+	}
+	fn created(&self, output: &str) -> bool {
+		self.succeeded && self.outcome == "created" && self.moved != 0 && self.outputs.iter().all(|bits| bits == output) && !self.outputs.is_empty()
+	}
+	fn summary(&self) -> String {
+		format!("{} {} moved_bytes={} outputs={}{}{}", self.outcome, self.identity, self.moved, self.outputs.len(), if self.errors.is_empty() { "" } else { " errors=" }, self.errors.lines().filter(|line| line.contains("holder") || !self.succeeded).collect::<Vec<_>>().join(" "))
+	}
+}
+
+/// The calls of one user directory. Each has a weight holder of its own, so the check
+/// touches no weights that are resident for anyone else.
+#[cfg(target_os = "linux")]
+struct HeldHome(PathBuf);
+#[cfg(target_os = "linux")]
+impl HeldHome {
+	fn new(path: PathBuf) -> Self {
+		std::fs::create_dir_all(&path).expect("cannot create the directory of the weight holder check");
+		Self(path)
+	}
+	fn command(&self, program: &Path, ttl: Option<u64>) -> std::process::Command {
+		let mut command = std::process::Command::new(program);
+		command.env("HOME", &self.0).env_remove("RECIPE_TTL").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+		if let Some(ttl) = ttl { command.env("RECIPE_TTL", ttl.to_string()); }
+		command
+	}
+	fn start(&self, ttl: Option<u64>, path: &Path, variant: &str, hold: bool) -> std::process::Child {
+		let mut command = self.command(&std::env::current_exe().expect("cannot locate the suite"), ttl);
+		command.arg("--weights").arg(path).arg(variant).args(hold.then_some("hold"));
+		command.spawn().expect("cannot start a call of the weight holder check")
+	}
+	fn call(&self, ttl: Option<u64>, path: &Path, variant: &str) -> HeldResult {
+		held_result(self.start(ttl, path, variant, false))
+	}
+	/// One request to the holder of this directory, or nothing when none runs.
+	fn ask(&self, request: &str) -> Option<String> {
+		use std::io::{BufRead, Write};
+		let mut stream = std::os::unix::net::UnixStream::connect(self.socket()?).ok()?;
+		stream.write_all(format!("{request}\n").as_bytes()).ok()?;
+		let mut answer = String::new();
+		std::io::BufReader::new(stream).read_line(&mut answer).ok()?;
+		Some(answer.trim_end().to_owned())
+	}
+	fn socket(&self) -> Option<PathBuf> {
+		std::fs::read_dir(self.0.join(".cache/recipe/retained")).ok()?.flatten().map(|entry| entry.path()).find(|path| path.extension().is_some_and(|extension| extension == "sock"))
+	}
+	/// The bytes the holder keeps in all.
+	fn resident(&self) -> u64 {
+		self.ask("recipe-weights-1 resident -").and_then(|answer| answer.split(' ').nth(1)?.parse().ok()).unwrap_or(0)
+	}
+	/// The connections the holder has open.
+	fn connections(&self) -> usize {
+		let Some(socket) = self.socket() else { return 0 };
+		let socket = socket.display().to_string();
+		std::fs::read_to_string("/proc/net/unix").unwrap_or_default().lines().filter(|line| line.ends_with(&socket) && line.split_whitespace().nth(5) == Some("03")).count()
+	}
+}
+#[cfg(target_os = "linux")]
+fn held_result(call: std::process::Child) -> HeldResult {
+	HeldResult::of(&call.wait_with_output().expect("cannot read a call of the weight holder check"))
+}
+/// Reads what a call prints until it has computed once.
+#[cfg(target_os = "linux")]
+fn held_first_output(call: &mut std::process::Child) -> String {
+	use std::io::Read;
+	let (mut text, mut byte) = (String::new(), [0]);
+	let output = call.stdout.as_mut().expect("the output of the call is piped");
+	while !(text.ends_with('\n') && text.lines().last().is_some_and(|line| line.starts_with("output "))) && output.read(&mut byte).expect("cannot read the call") == 1 {
+		text.push(char::from(byte[0]));
+	}
+	text
+}
+#[cfg(target_os = "linux")]
+fn held_signal(process: i32, signal: i32) {
+	unsafe extern "C" { fn kill(process: i32, signal: i32) -> i32; }
+	assert_eq!(unsafe { kill(process, signal) }, 0, "cannot signal process {process}");
+}
+/// Waits until `condition` holds, for at most `seconds`.
+#[cfg(target_os = "linux")]
+fn held_until(seconds: f64, mut condition: impl FnMut() -> bool) -> bool {
+	let started = std::time::Instant::now();
+	while started.elapsed().as_secs_f64() < seconds {
+		if condition() { return true; }
+		std::thread::sleep(std::time::Duration::from_millis(1));
+	}
+	false
+}
+
+/// Weights that stay between calls with `--ttl`. Every call is a process of its own, and
+/// its output is compared with that of a call without a TTL, which loads for itself.
+#[cfg(target_os = "linux")]
+fn check_weight_holder(report: &mut Report, work: &Path, suite: &Path) {
+	const KILL: i32 = 9;
+	const STOP: i32 = 19;
+	let home = HeldHome::new(work.join("held"));
+	let checkpoint = |factor: f32| {
+		let path = work.join(format!("held-{factor}.gguf"));
+		write_held_checkpoint(&path, factor);
+		path
+	};
+	let alone = |path: &Path, variant: &str| {
+		let result = home.call(None, path, variant);
+		assert!(result.succeeded && result.outcome == "private" && result.outputs.len() == 1, "a call without a TTL failed: {result:?}");
+		result.outputs[0].clone()
+	};
+
+	// The lease of a minute runs beside the other cases.
+	let first = checkpoint(1.0);
+	let (plain, scaled, narrow) = (alone(&first, "plain"), alone(&first, "scaled"), alone(&first, "narrow"));
+	let minute = HeldHome::new(work.join("held-minute"));
+	let expiring = minute.call(Some(1), &first, "plain");
+	let ended = std::time::Instant::now();
+	let kept = minute.resident();
+
+	// Two calls through the installed launcher, one after the other.
+	let launched = || {
+		let mut command = home.command(Path::new(&environment("RECIPE_BINARY")), None);
+		// Another home directory must not hide the toolchain that builds the script.
+		for (name, directory) in [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")] {
+			if std::env::var_os(name).is_none() && let Some(home) = std::env::var_os("HOME") { command.env(name, PathBuf::from(home).join(directory)); }
+		}
+		command.arg("run").arg(suite).args(["--ttl", "30", "--", "--weights"]).arg(&first).arg("plain");
+		held_result(command.spawn().expect("cannot start the launcher"))
+	};
+	let (created, reused) = (launched(), launched());
+	report.record("weights_stay_between_calls", created.created(&plain) && reused.reused(&created.identity, &plain), format!("first: {}; second: {}", created.summary(), reused.summary()));
+
+	let other = home.call(Some(30), &first, "scaled");
+	report.record("weights_stay_for_another_kernel", scaled != plain && other.reused(&created.identity, &scaled), other.summary());
+	let layout = home.call(Some(30), &first, "narrow");
+	report.record("another_layout_loads_its_own_weights", layout.created(&narrow) && layout.identity != created.identity, layout.summary());
+
+	// A runner that is killed leaves the weights to the next one.
+	let mut killed = home.start(Some(30), &first, "plain", true);
+	held_first_output(&mut killed);
+	held_signal(killed.id() as i32, KILL);
+	killed.wait().expect("cannot collect the killed call");
+	let after = home.call(Some(30), &first, "plain");
+	report.record("weights_survive_a_killed_call", after.reused(&created.identity, &plain), after.summary());
+
+	// The same path with other content: the earlier weights go, and the new ones are loaded.
+	write_held_checkpoint(&first, 2.0);
+	let changed = alone(&first, "plain");
+	let content = home.call(Some(30), &first, "plain");
+	report.record("changed_content_replaces_the_weights", changed != plain && content.created(&changed) && content.released == 2, format!("{} released={}", content.summary(), content.released));
+
+	// Two calls at once: one loads, the other waits for it.
+	let second = checkpoint(3.0);
+	let output = alone(&second, "plain");
+	let pair = [home.start(Some(30), &second, "plain", false), home.start(Some(30), &second, "plain", false)].map(held_result);
+	let loader = pair.iter().position(|result| result.outcome == "created").unwrap_or(0);
+	report.record("two_calls_at_once_load_once", pair[loader].created(&output) && pair[1 - loader].reused(&pair[loader].identity, &output), format!("one: {}; other: {}", pair[0].summary(), pair[1].summary()));
+	let shared = pair[loader].identity.clone();
+
+	// The call that loads is stopped halfway and killed while another waits for it.
+	let third = checkpoint(4.0);
+	let output_third = alone(&third, "plain");
+	let before = home.resident();
+	let mut loading = home.start(Some(30), &third, "plain", false);
+	let taken = held_until(60.0, || home.resident() > before);
+	held_signal(loading.id() as i32, STOP);
+	let waiting = home.start(Some(30), &third, "plain", false);
+	let waited = held_until(60.0, || home.connections() >= 2);
+	held_signal(loading.id() as i32, KILL);
+	loading.wait().expect("cannot collect the killed loader");
+	let heir = held_result(waiting);
+	let next = home.call(Some(30), &third, "plain");
+	report.record("a_killed_loader_leaves_its_place", taken && waited && heir.created(&output_third) && next.reused(&heir.identity, &output_third), format!("waiting: {}; next: {}", heir.summary(), next.summary()));
+
+	// Two devices keep their shares, and a later call divides the model as they do.
+	if std::env::var("RECIPE_DEVICE").map_or(std::env::var_os("RECIPE_FORCE_CPU").is_some(), |device| device.ends_with("cpu")) {
+		let divided = |ttl: Option<u64>| {
+			let mut command = home.command(&std::env::current_exe().expect("cannot locate the suite"), ttl);
+			held_result(command.env("RECIPE_DEVICE", "cpu.cpu").arg("--weights").arg(&third).arg("plain").spawn().expect("cannot start the divided call"))
+		};
+		let (alone, created, reused) = (divided(None), divided(Some(30)), divided(Some(30)));
+		let output = alone.outputs.first().cloned().unwrap_or_default();
+		report.record("a_divided_model_keeps_its_shares", created.created(&output) && reused.reused(&created.identity, &output) && created.identity.split('+').count() == 2, format!("first: {}; second: {}", created.summary(), reused.summary()));
+	}
+
+	// A lease of zero minutes is over at once, but not for the request that runs.
+	let fourth = checkpoint(5.0);
+	let output_fourth = alone(&fourth, "plain");
+	let before = home.resident();
+	let mut running = home.start(Some(0), &fourth, "plain", true);
+	held_first_output(&mut running);
+	let beside = home.call(Some(0), &fourth, "plain");
+	let during = home.resident();
+	// `wait_with_output` closes the input, which ends the hold.
+	let running = held_result(running);
+	let gone = held_until(10.0, || home.resident() == before);
+	let again = home.call(Some(0), &fourth, "plain");
+	report.record("a_request_outlives_its_lease", beside.outcome == "reused" && beside.outputs == [output_fourth.clone()] && during > before && running.succeeded && running.outputs == [output_fourth.clone()] && gone && again.created(&output_fourth) && again.identity != beside.identity,
+		format!("beside: {}; resident_before={before} during={during} released_after={gone}; again: {}", beside.summary(), again.summary()));
+
+	// Weights that do not fit are refused, and nothing that is held goes for them.
+	let before = home.resident();
+	let refused = home.ask(&format!("recipe-weights-1 acquire {:064} {} 0 source content - -", 0, 1_u64 << 60)).unwrap_or_default();
+	let kept_beside = home.call(Some(30), &second, "plain");
+	report.record("weights_that_do_not_fit_are_refused", refused.starts_with("error ") && refused.contains("bytes free") && home.resident() == before && kept_beside.reused(&shared, &output), refused);
+	let foreign = home.ask("recipe-weights-0 resident -").unwrap_or_default();
+	report.record("another_protocol_is_refused", foreign.starts_with("error ") && foreign.contains("recipe-weights-1"), foreign);
+
+	// Without its holder a request ends with an error, and the next call loads again.
+	let mut orphan = home.start(Some(30), &second, "plain", true);
+	held_first_output(&mut orphan);
+	held_signal(kept_beside.holder, KILL);
+	held_until(10.0, || !Path::new(&format!("/proc/{}/fd/0", kept_beside.holder)).exists());
+	let orphan = held_result(orphan);
+	let restarted = home.call(Some(30), &second, "plain");
+	report.record("a_killed_holder_ends_the_request", !orphan.succeeded && orphan.outputs.is_empty() && orphan.errors.contains("weight holder") && restarted.created(&output) && restarted.holder != kept_beside.holder,
+		format!("request: {}; next: {}", orphan.summary(), restarted.summary()));
+	held_signal(restarted.holder, KILL);
+
+	// After its minute the weights are given back, and the holder without work ends.
+	let left = 61.0 - ended.elapsed().as_secs_f64();
+	let early = left < 11.0 || minute.resident() == kept;
+	std::thread::sleep(std::time::Duration::from_secs_f64(left.max(0.0)));
+	let expired = minute.resident() == 0;
+	let exited = held_until(20.0, || minute.socket().is_none());
+	report.record("weights_expire_after_their_lease", expiring.created(&plain) && kept > 0 && early && expired && exited, format!("resident_bytes={kept} given_back={expired} holder_ended={exited}"));
+	for path in [first, second, third, fourth] { std::fs::remove_file(path).ok(); }
+}
+
 fn main() {
+	#[cfg(target_os = "linux")]
+	if std::env::args().nth(1).as_deref() == Some("--weights") { return place_held_weights(); }
 	let root = PathBuf::from(environment("RECIPE_SUITE_ROOT"));
 	let work = PathBuf::from(environment("RECIPE_SUITE_WORK"));
 	let evidence = PathBuf::from(environment("RECIPE_EVIDENCE"));
@@ -548,6 +853,16 @@ fn main() {
 	let linear_source = root.join("data/linear.csv");
 	let multi_source = root.join("data/multi.csv");
 	let mut report = Report { checks: Vec::new() };
+	// The weight holder alone, for a device whose other checks have run.
+	#[cfg(target_os = "linux")]
+	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "weights") {
+		check_weight_holder(&mut report, &work, &root.join("suite.rs"));
+		let failed = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect::<Vec<_>>();
+		write_document(&evidence, &format!("{{\"schema\":\"recipe-weights/1\",\"executed\":{},\"failed\":{}}}", report.checks.len(), failed.len()));
+		assert!(failed.is_empty(), "weight holder checks failed: {failed:?}");
+		println!("WEIGHTS PASS executed={}", report.checks.len());
+		return;
+	}
 	// Select the LayerNorm group while keeping the checks on the public API.
 	if let Ok(group) = std::env::var("RECIPE_SUITE_GROUP") && matches!(group.as_str(), "layer-norm" | "gpt2") {
 		if group == "layer-norm" { check_layer_norm(&mut report, &work); }
@@ -818,6 +1133,8 @@ fn main() {
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
 	if device.ends_with(":cpu") { check_split(&mut report, &work); }
+	#[cfg(target_os = "linux")]
+	check_weight_holder(&mut report, &work, &root.join("suite.rs"));
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
