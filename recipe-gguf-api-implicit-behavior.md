@@ -157,7 +157,7 @@ Items 1, 3, 4, 5, 6, 7, 8, 11, 14 and 15 share one cause: the builder reads the 
 
 	- `.kv(n)` is the key/value head count: 24 query heads share 2 K/V heads, 12 per group. `.head(n)` is each head's width.
 	- `.qk(rms, …)` normalizes each query and key head with its trained scale before rope.
-	- `.index(heads, width, block, top_k)` is sparse attention: a small indexer (4 heads, 128 wide) scores the keys in blocks of `compress_ratios[a]`, keeps the best ⌈top_k / block⌉ blocks per query, and attention runs only over those. Recipe computes the division; the definition states the file's `top_k`.
+	- `.index(heads, width, block, top_k)` is sparse attention: a small indexer (4 heads, 128 wide) scores the keys in blocks of `compress_ratios[a]`, keeps the best ⌊top_k / block⌋ completed blocks per query, and attention runs only over those and the keys after the last completed block. Recipe computes the division; the definition states the file's `top_k`.
 	- `.score(rms, dims)` normalizes the indexer's query and key heads with trained scales and rotates their first `dims` channels before scoring.
 	- A file without `attn_v` writes `.v(blk.a.attn.k.weight)`.
 	- The block's wrapping (residual or hyper) is items 8, 12 and 14.
