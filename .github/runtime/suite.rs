@@ -685,6 +685,23 @@ fn rotary_base(work: &Path, report: &mut Report) {
 	assert!(worst < 0.03, "fp16 storage changed the rotary base: relative error {worst}");
 }
 
+/// An int8 sum over 64 inputs, 127 in the first block of 32 and 0.25 in every
+/// lane of the second. Q8_0 weights of one round each block on its own scale, so
+/// the sum is 135; one scale for both blocks rounds the second to zero and gives 127.
+fn int8_block(work: &Path, report: &mut Report) {
+	let path = work.join("int8-block.gguf");
+	let inputs = (0..64).map(|lane| if lane == 0 { 127.0 } else if lane < 32 { 0.0 } else { 0.25 });
+	write_dense_checkpoint(&path, vec![
+		("token_embd.weight", vec![64, 2], inputs.chain([0.0; 64]).collect()),
+		("output.weight", vec![64, 2], (0..128).map(|cell| if cell < 64 { 1.0 } else { -1.0 }).collect()),
+	]);
+	let model = recipe.model().no(bias).embed(2, 64).layer(2);
+	let got = recipe.gguf(path.to_str().expect("the int8 checkpoint path is not UTF-8")).place(&model, 1, &[]).prefill(&[0]);
+	let worst = worst_absolute(&got, &[135.0, -135.0]);
+	report.record("int8_block", worst < 0.5, format!("produced={got:?} expected=135 worst_abs_err={worst:.6} tolerance=0.5"));
+	assert!(worst < 0.5, "an int8 sum over Q8_0 weights does not round each block of 32 inputs: {got:?}");
+}
+
 fn check_layer_norm(report: &mut Report, work: &Path) {
 	for (name, scale, shift) in [
 		("layer_norm_affine", true, true),
@@ -1374,6 +1391,7 @@ fn main() {
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
 	if std::env::args().any(|argument| argument == "--delta-key-heads") { return delta_key_heads(&work, &mut report); }
+	if std::env::args().any(|argument| argument == "--int8-block") { return int8_block(&work, &mut report); }
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
 		let rescaling = attention_mode == "--attention-rescale";
 		let positions = if rescaling { 2 } else { 4096 };
@@ -1421,6 +1439,7 @@ fn main() {
 		("--rotary-base", None, "rotary_chain_fp16_base"),
 		("--rotary-base", Some("check64"), "rotary_direct_fp16_base"),
 		("--delta-key-heads", None, "delta_key_head_order"),
+		("--int8-block", Some("llamacpp"), "int8_block_of_the_weights"),
 	] {
 		let mut attention_command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
 		attention_command.arg(mode);
