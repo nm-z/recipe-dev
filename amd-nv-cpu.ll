@@ -7260,6 +7260,771 @@ br label %job.loop
 exit:
 ret void
 }
+; TURBOQUANT BEGIN
+; A key-value cache of TurboQuant records in place of numbers. A head vector is scaled to unit
+; length and turned by a randomized orthonormal transform, which leaves each coordinate close to a
+; Gaussian, and each coordinate takes a code of the Gaussian's Lloyd-Max codebook. A record holds
+; the vector's length as fp16, in a key the length of what its codes miss as fp16, and one group of
+; bytes for every eight coordinates: one byte for each bit of their codes and, in a key, one byte of
+; signs. The signs are those of what the codes miss under a second transform. They make the product
+; of a query with a key unbiased. `turboquant_record` in recipe.rs sizes the records.
+define internal RECIPE_STATE @tq.sign(i32 %seed, i32 %i, RECIPE_STATE %value) #1 {
+entry:
+%spread = mul i32 %i, -1640531535
+%x0 = add i32 %spread, %seed
+%x1 = lshr i32 %x0, 15
+%x2 = xor i32 %x0, %x1
+%x3 = mul i32 %x2, -2048144777
+%x4 = lshr i32 %x3, 13
+%x5 = xor i32 %x3, %x4
+%x6 = mul i32 %x5, -1028477379
+%x7 = lshr i32 %x6, 16
+%x8 = xor i32 %x6, %x7
+%minus = trunc i32 %x8 to i1
+%mirrored = fneg RECIPE_STATE %value
+%result = select i1 %minus, RECIPE_STATE %mirrored, RECIPE_STATE %value
+ret RECIPE_STATE %result
+}
+define internal void @tq.signs(ptr addrspace(5) %v, i32 %n, i32 %seed) #1 {
+entry:
+br label %loop
+loop:
+%i = phi i32 [ 0, %entry ], [ %i.next, %step ]
+%more = icmp ult i32 %i, %n
+br i1 %more, label %step, label %done
+step:
+%at = getelementptr RECIPE_STATE, ptr addrspace(5) %v, i32 %i
+%value = load RECIPE_STATE, ptr addrspace(5) %at, align RECIPE_STATE_ALIGN
+%signed = call RECIPE_STATE @tq.sign(i32 %seed, i32 %i, RECIPE_STATE %value)
+store RECIPE_STATE %signed, ptr addrspace(5) %at, align RECIPE_STATE_ALIGN
+%i.next = add i32 %i, 1
+br label %loop
+done:
+ret void
+}
+define internal void @tq.scale(ptr addrspace(5) %v, i32 %n, RECIPE_STATE %factor) #1 {
+entry:
+br label %loop
+loop:
+%i = phi i32 [ 0, %entry ], [ %i.next, %step ]
+%more = icmp ult i32 %i, %n
+br i1 %more, label %step, label %done
+step:
+%at = getelementptr RECIPE_STATE, ptr addrspace(5) %v, i32 %i
+%value = load RECIPE_STATE, ptr addrspace(5) %at, align RECIPE_STATE_ALIGN
+%scaled = fmul RECIPE_STATE %value, %factor
+store RECIPE_STATE %scaled, ptr addrspace(5) %at, align RECIPE_STATE_ALIGN
+%i.next = add i32 %i, 1
+br label %loop
+done:
+ret void
+}
+define internal RECIPE_STATE @tq.length(ptr addrspace(5) %v, i32 %n) #1 {
+entry:
+br label %loop
+loop:
+%i = phi i32 [ 0, %entry ], [ %i.next, %step ]
+%sum = phi RECIPE_STATE [ 0x0000000000000000, %entry ], [ %sum.next, %step ]
+%more = icmp ult i32 %i, %n
+br i1 %more, label %step, label %done
+step:
+%at = getelementptr RECIPE_STATE, ptr addrspace(5) %v, i32 %i
+%value = load RECIPE_STATE, ptr addrspace(5) %at, align RECIPE_STATE_ALIGN
+%square = fmul RECIPE_STATE %value, %value
+%sum.next = fadd RECIPE_STATE %sum, %square
+%i.next = add i32 %i, 1
+br label %loop
+done:
+%length = call RECIPE_STATE @recipe.state.sqrt(RECIPE_STATE %sum)
+ret RECIPE_STATE %length
+}
+; The square root of a count and its inverse.
+define internal RECIPE_STATE @tq.root(i32 %n) #1 {
+entry:
+%count = call RECIPE_STATE @recipe.state.from.u32(i32 %n)
+%root = call RECIPE_STATE @recipe.state.sqrt(RECIPE_STATE %count)
+ret RECIPE_STATE %root
+}
+define internal RECIPE_STATE @tq.inverse.root(i32 %n) #1 {
+entry:
+%root = call RECIPE_STATE @tq.root(i32 %n)
+%inverse = fdiv RECIPE_STATE 0x3FF0000000000000, %root
+ret RECIPE_STATE %inverse
+}
+; The orthonormal Walsh-Hadamard transform of `span` values, a power of two.
+define internal void @tq.walsh(ptr addrspace(5) %v, i32 %span) #1 {
+entry:
+%pairs = lshr i32 %span, 1
+br label %stride.loop
+stride.loop:
+%stride = phi i32 [ 1, %entry ], [ %stride.next, %stride.done ]
+%stride.more = icmp ult i32 %stride, %span
+br i1 %stride.more, label %pair.loop, label %finish
+pair.loop:
+%pair = phi i32 [ 0, %stride.loop ], [ %pair.next, %pair.step ]
+%pair.more = icmp ult i32 %pair, %pairs
+br i1 %pair.more, label %pair.step, label %stride.done
+pair.step:
+%mask = sub i32 %stride, 1
+%low = and i32 %pair, %mask
+%high = sub i32 %pair, %low
+%high.twice = shl i32 %high, 1
+%first = add i32 %high.twice, %low
+%second = add i32 %first, %stride
+%first.at = getelementptr RECIPE_STATE, ptr addrspace(5) %v, i32 %first
+%second.at = getelementptr RECIPE_STATE, ptr addrspace(5) %v, i32 %second
+%a = load RECIPE_STATE, ptr addrspace(5) %first.at, align RECIPE_STATE_ALIGN
+%b = load RECIPE_STATE, ptr addrspace(5) %second.at, align RECIPE_STATE_ALIGN
+%sum = fadd RECIPE_STATE %a, %b
+%difference = fsub RECIPE_STATE %a, %b
+store RECIPE_STATE %sum, ptr addrspace(5) %first.at, align RECIPE_STATE_ALIGN
+store RECIPE_STATE %difference, ptr addrspace(5) %second.at, align RECIPE_STATE_ALIGN
+%pair.next = add i32 %pair, 1
+br label %pair.loop
+stride.done:
+%stride.next = shl i32 %stride, 1
+br label %stride.loop
+finish:
+%factor = call RECIPE_STATE @tq.inverse.root(i32 %span)
+call void @tq.scale(ptr addrspace(5) %v, i32 %span, RECIPE_STATE %factor)
+ret void
+}
+; An orthonormal transform of n values that undoes itself. For n that is no power of two it is a
+; palindrome of the transforms of the first and the last `span` values, the largest power of two
+; within n, with random signs in between.
+define internal void @tq.mix(ptr addrspace(5) %v, i32 %n) #1 {
+entry:
+%n1 = lshr i32 %n, 1
+%s1 = or i32 %n, %n1
+%n2 = lshr i32 %s1, 2
+%s2 = or i32 %s1, %n2
+%n4 = lshr i32 %s2, 4
+%s4 = or i32 %s2, %n4
+%n8 = lshr i32 %s4, 8
+%s8 = or i32 %s4, %n8
+%s8.half = lshr i32 %s8, 1
+%span = sub i32 %s8, %s8.half
+%rest = sub i32 %n, %span
+%whole = icmp eq i32 %rest, 0
+call void @tq.walsh(ptr addrspace(5) %v, i32 %span)
+br i1 %whole, label %done, label %overlap
+overlap:
+%last = getelementptr RECIPE_STATE, ptr addrspace(5) %v, i32 %rest
+call void @tq.signs(ptr addrspace(5) %v, i32 %n, i32 404)
+call void @tq.walsh(ptr addrspace(5) %last, i32 %span)
+call void @tq.signs(ptr addrspace(5) %v, i32 %n, i32 505)
+call void @tq.walsh(ptr addrspace(5) %last, i32 %span)
+call void @tq.signs(ptr addrspace(5) %v, i32 %n, i32 404)
+call void @tq.walsh(ptr addrspace(5) %v, i32 %span)
+br label %done
+done:
+ret void
+}
+define internal <8 x RECIPE_STATE> @tq.splat(RECIPE_STATE %value) #1 {
+entry:
+%one = insertelement <8 x RECIPE_STATE> poison, RECIPE_STATE %value, i32 0
+%all = shufflevector <8 x RECIPE_STATE> %one, <8 x RECIPE_STATE> poison, <8 x i32> zeroinitializer
+ret <8 x RECIPE_STATE> %all
+}
+define internal RECIPE_STATE @tq.sum(<8 x RECIPE_STATE> %values) #1 {
+entry:
+%low4 = shufflevector <8 x RECIPE_STATE> %values, <8 x RECIPE_STATE> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+%high4 = shufflevector <8 x RECIPE_STATE> %values, <8 x RECIPE_STATE> poison, <4 x i32> <i32 4, i32 5, i32 6, i32 7>
+%four = fadd <4 x RECIPE_STATE> %low4, %high4
+%low2 = shufflevector <4 x RECIPE_STATE> %four, <4 x RECIPE_STATE> poison, <2 x i32> <i32 0, i32 1>
+%high2 = shufflevector <4 x RECIPE_STATE> %four, <4 x RECIPE_STATE> poison, <2 x i32> <i32 2, i32 3>
+%two = fadd <2 x RECIPE_STATE> %low2, %high2
+%a = extractelement <2 x RECIPE_STATE> %two, i32 0
+%b = extractelement <2 x RECIPE_STATE> %two, i32 1
+%sum = fadd RECIPE_STATE %a, %b
+ret RECIPE_STATE %sum
+}
+; The bits a group's coordinates take: `width`, and one more in the second half of the groups when
+; the format has half a bit.
+define internal i32 @tq.bits(i32 %group, i32 %groups, i32 %width, i1 %half.bit) #1 {
+entry:
+%middle = lshr i32 %groups, 1
+%second = icmp uge i32 %group, %middle
+%wider = and i1 %half.bit, %second
+%more = zext i1 %wider to i32
+%bits = add i32 %width, %more
+ret i32 %bits
+}
+; One bit of each of a group's eight coordinates.
+define internal <8 x i1> @tq.plane(ptr addrspace(1) %group, i32 %plane) #1 {
+entry:
+%at = getelementptr i8, ptr addrspace(1) %group, i32 %plane
+%byte = load i8, ptr addrspace(1) %at, align 1
+%bits = bitcast i8 %byte to <8 x i1>
+ret <8 x i1> %bits
+}
+define internal <8 x RECIPE_STATE> @tq.pick(<8 x i1> %bits, RECIPE_STATE %clear, RECIPE_STATE %set) #1 {
+entry:
+%clears = call <8 x RECIPE_STATE> @tq.splat(RECIPE_STATE %clear)
+%sets = call <8 x RECIPE_STATE> @tq.splat(RECIPE_STATE %set)
+%values = select <8 x i1> %bits, <8 x RECIPE_STATE> %sets, <8 x RECIPE_STATE> %clears
+ret <8 x RECIPE_STATE> %values
+}
+define internal <8 x RECIPE_STATE> @tq.signed(<8 x i1> %positive, <8 x RECIPE_STATE> %values) #1 {
+entry:
+%mirrored = fneg <8 x RECIPE_STATE> %values
+%signed = select <8 x i1> %positive, <8 x RECIPE_STATE> %values, <8 x RECIPE_STATE> %mirrored
+ret <8 x RECIPE_STATE> %signed
+}
+; The codebook levels of a group. Plane 0 holds the signs, and the next planes the index of the
+; magnitude from its lowest bit on.
+define internal <8 x RECIPE_STATE> @tq.levels(ptr addrspace(1) %group, i32 %bits) #1 {
+entry:
+%positive = call <8 x i1> @tq.plane(ptr addrspace(1) %group, i32 0)
+%b0 = call <8 x i1> @tq.plane(ptr addrspace(1) %group, i32 1)
+%is.two = icmp eq i32 %bits, 2
+br i1 %is.two, label %two, label %more
+two:
+%two.size = call <8 x RECIPE_STATE> @tq.pick(<8 x i1> %b0, RECIPE_STATE 0x3FDCFA5920000000, RECIPE_STATE 0x3FF82AABA0000000)
+br label %done
+more:
+%b1 = call <8 x i1> @tq.plane(ptr addrspace(1) %group, i32 2)
+%is.three = icmp eq i32 %bits, 3
+br i1 %is.three, label %three, label %four
+three:
+%three.low = call <8 x RECIPE_STATE> @tq.pick(<8 x i1> %b0, RECIPE_STATE 0x3FCF5F3F00000000, RECIPE_STATE 0x3FE8313200000000)
+%three.high = call <8 x RECIPE_STATE> @tq.pick(<8 x i1> %b0, RECIPE_STATE 0x3FF580A700000000, RECIPE_STATE 0x4001372F40000000)
+%three.size = select <8 x i1> %b1, <8 x RECIPE_STATE> %three.high, <8 x RECIPE_STATE> %three.low
+br label %done
+four:
+%b2 = call <8 x i1> @tq.plane(ptr addrspace(1) %group, i32 3)
+%four.01 = call <8 x RECIPE_STATE> @tq.pick(<8 x i1> %b0, RECIPE_STATE 0x3FC06F3FA0000000, RECIPE_STATE 0x3FD8D5C880000000)
+%four.23 = call <8 x RECIPE_STATE> @tq.pick(<8 x i1> %b0, RECIPE_STATE 0x3FE5042BC0000000, RECIPE_STATE 0x3FEE27A720000000)
+%four.45 = call <8 x RECIPE_STATE> @tq.pick(<8 x i1> %b0, RECIPE_STATE 0x3FF41985E0000000, RECIPE_STATE 0x3FF9E384A0000000)
+%four.67 = call <8 x RECIPE_STATE> @tq.pick(<8 x i1> %b0, RECIPE_STATE 0x40008D58E0000000, RECIPE_STATE 0x4005DC57E0000000)
+%four.low = select <8 x i1> %b1, <8 x RECIPE_STATE> %four.23, <8 x RECIPE_STATE> %four.01
+%four.high = select <8 x i1> %b1, <8 x RECIPE_STATE> %four.67, <8 x RECIPE_STATE> %four.45
+%four.size = select <8 x i1> %b2, <8 x RECIPE_STATE> %four.high, <8 x RECIPE_STATE> %four.low
+br label %done
+done:
+%size = phi <8 x RECIPE_STATE> [ %two.size, %two ], [ %three.size, %three ], [ %four.size, %four ]
+%levels = call <8 x RECIPE_STATE> @tq.signed(<8 x i1> %positive, <8 x RECIPE_STATE> %size)
+ret <8 x RECIPE_STATE> %levels
+}
+define internal i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE %threshold, i32 %count) #1 {
+entry:
+%over = fcmp oge RECIPE_STATE %size, %threshold
+%one = zext i1 %over to i32
+%next = add i32 %count, %one
+ret i32 %next
+}
+; The index of the codebook magnitude nearest to %size: the thresholds that lie within it.
+define internal i32 @tq.index(RECIPE_STATE %size, i32 %bits) #1 {
+entry:
+%is.two = icmp eq i32 %bits, 2
+%is.three = icmp eq i32 %bits, 3
+%two = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FEF6941E0000000, i32 0)
+%three.1 = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FE00480E0000000, i32 0)
+%three.2 = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FF0CCA000000000, i32 %three.1)
+%three = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FFBF782E0000000, i32 %three.2)
+%four.1 = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FD086B420000000, i32 0)
+%four.2 = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FE0B78800000000, i32 %four.1)
+%four.3 = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FE995E960000000, i32 %four.2)
+%four.4 = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FF196ACC0000000, i32 %four.3)
+%four.5 = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FF6FE8540000000, i32 %four.4)
+%four.6 = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x3FFD7F1B40000000, i32 %four.5)
+%four = call i32 @tq.reached(RECIPE_STATE %size, RECIPE_STATE 0x400334D860000000, i32 %four.6)
+%wide = select i1 %is.three, i32 %three, i32 %four
+%index = select i1 %is.two, i32 %two, i32 %wide
+ret i32 %index
+}
+; Lengths are fp16, saturated at its largest finite value.
+define internal void @tq.length.store(ptr addrspace(1) %record, i32 %slot, RECIPE_STATE %length) #1 {
+entry:
+%over = fcmp ogt RECIPE_STATE %length, 0x40EFFC0000000000
+%kept = select i1 %over, RECIPE_STATE 0x40EFFC0000000000, RECIPE_STATE %length
+%half = fptrunc RECIPE_STATE %kept to half
+%at = getelementptr half, ptr addrspace(1) %record, i32 %slot
+store half %half, ptr addrspace(1) %at, align 2
+ret void
+}
+define internal RECIPE_STATE @tq.length.load(ptr addrspace(1) %record, i32 %slot) #1 {
+entry:
+%at = getelementptr half, ptr addrspace(1) %record, i32 %slot
+%half = load half, ptr addrspace(1) %at, align 2
+%length = call RECIPE_STATE @recipe.state.from.f16(half %half)
+ret RECIPE_STATE %length
+}
+; Scales x to unit length, turns it, writes its codes from %codes on with %gap bytes left free after
+; each group, and leaves in x what the codes miss. Returns the length x had.
+define internal RECIPE_STATE @tq.encode(ptr addrspace(1) %codes, ptr addrspace(5) %x, i32 %n, i32 %seed, i32 %width, i1 %half.bit, i32 %gap) #1 {
+entry:
+%rounded = add i32 %n, 7
+%groups = lshr i32 %rounded, 3
+%root = call RECIPE_STATE @tq.root(i32 %n)
+%inverse.root = call RECIPE_STATE @tq.inverse.root(i32 %n)
+%unit = call <8 x RECIPE_STATE> @tq.splat(RECIPE_STATE %inverse.root)
+%length = call RECIPE_STATE @tq.length(ptr addrspace(5) %x, i32 %n)
+%nonzero = fcmp ogt RECIPE_STATE %length, 0x0000000000000000
+%divisor = select i1 %nonzero, RECIPE_STATE %length, RECIPE_STATE 0x3FF0000000000000
+%inverse = fdiv RECIPE_STATE 0x3FF0000000000000, %divisor
+call void @tq.scale(ptr addrspace(5) %x, i32 %n, RECIPE_STATE %inverse)
+call void @tq.signs(ptr addrspace(5) %x, i32 %n, i32 %seed)
+call void @tq.mix(ptr addrspace(5) %x, i32 %n)
+br label %group.loop
+group.loop:
+%g = phi i32 [ 0, %entry ], [ %g.next, %group.done ]
+%offset = phi i32 [ 0, %entry ], [ %offset.next, %group.done ]
+%g.more = icmp ult i32 %g, %groups
+br i1 %g.more, label %group.step, label %done
+group.step:
+%bits = call i32 @tq.bits(i32 %g, i32 %groups, i32 %width, i1 %half.bit)
+%group = getelementptr i8, ptr addrspace(1) %codes, i32 %offset
+%first = shl i32 %g, 3
+%x.at = getelementptr RECIPE_STATE, ptr addrspace(5) %x, i32 %first
+br label %lane.loop
+lane.loop:
+%lane = phi i32 [ 0, %group.step ], [ %lane.next, %lane.step ]
+%planes = phi i32 [ 0, %group.step ], [ %planes.next, %lane.step ]
+%lane.more = icmp ult i32 %lane, 8
+br i1 %lane.more, label %lane.step, label %plane.loop
+lane.step:
+%lane.at = getelementptr RECIPE_STATE, ptr addrspace(5) %x.at, i32 %lane
+%value = load RECIPE_STATE, ptr addrspace(5) %lane.at, align RECIPE_STATE_ALIGN
+%z = fmul RECIPE_STATE %value, %root
+%positive = fcmp oge RECIPE_STATE %z, 0x0000000000000000
+%z.mirrored = fneg RECIPE_STATE %z
+%size = select i1 %positive, RECIPE_STATE %z, RECIPE_STATE %z.mirrored
+%index = call i32 @tq.index(RECIPE_STATE %size, i32 %bits)
+%c0 = and i32 %index, 1
+%c1 = and i32 %index, 2
+%c2 = and i32 %index, 4
+%p0 = zext i1 %positive to i32
+%p1 = shl i32 %c0, 8
+%p2 = shl i32 %c1, 15
+%p3 = shl i32 %c2, 22
+%p01 = or i32 %p0, %p1
+%p23 = or i32 %p2, %p3
+%column = or i32 %p01, %p23
+%placed = shl i32 %column, %lane
+%planes.next = or i32 %planes, %placed
+%lane.next = add i32 %lane, 1
+br label %lane.loop
+plane.loop:
+%plane = phi i32 [ 0, %lane.loop ], [ %plane.next, %plane.step ]
+%plane.more = icmp ult i32 %plane, %bits
+br i1 %plane.more, label %plane.step, label %group.done
+plane.step:
+%shift = shl i32 %plane, 3
+%moved = lshr i32 %planes, %shift
+%byte = trunc i32 %moved to i8
+%plane.at = getelementptr i8, ptr addrspace(1) %group, i32 %plane
+store i8 %byte, ptr addrspace(1) %plane.at, align 1
+%plane.next = add i32 %plane, 1
+br label %plane.loop
+group.done:
+%levels = call <8 x RECIPE_STATE> @tq.levels(ptr addrspace(1) %group, i32 %bits)
+%coded = fmul <8 x RECIPE_STATE> %levels, %unit
+%turned = load <8 x RECIPE_STATE>, ptr addrspace(5) %x.at, align RECIPE_STATE_ALIGN
+%missed = fsub <8 x RECIPE_STATE> %turned, %coded
+store <8 x RECIPE_STATE> %missed, ptr addrspace(5) %x.at, align RECIPE_STATE_ALIGN
+%taken = add i32 %bits, %gap
+%offset.next = add i32 %offset, %taken
+%g.next = add i32 %g, 1
+br label %group.loop
+done:
+ret RECIPE_STATE %length
+}
+define internal void @tq.encode.key(ptr addrspace(1) %record, ptr addrspace(5) %x, i32 %n, i32 %width, i1 %half.bit) #1 {
+entry:
+%rounded = add i32 %n, 7
+%groups = lshr i32 %rounded, 3
+%codes = getelementptr i8, ptr addrspace(1) %record, i32 4
+%length = call RECIPE_STATE @tq.encode(ptr addrspace(1) %codes, ptr addrspace(5) %x, i32 %n, i32 101, i32 %width, i1 %half.bit, i32 1)
+%missed = call RECIPE_STATE @tq.length(ptr addrspace(5) %x, i32 %n)
+call void @tq.length.store(ptr addrspace(1) %record, i32 0, RECIPE_STATE %length)
+call void @tq.length.store(ptr addrspace(1) %record, i32 1, RECIPE_STATE %missed)
+call void @tq.signs(ptr addrspace(5) %x, i32 %n, i32 303)
+call void @tq.mix(ptr addrspace(5) %x, i32 %n)
+br label %loop
+loop:
+%g = phi i32 [ 0, %entry ], [ %g.next, %step ]
+%offset = phi i32 [ 0, %entry ], [ %offset.next, %step ]
+%more = icmp ult i32 %g, %groups
+br i1 %more, label %step, label %done
+step:
+%bits = call i32 @tq.bits(i32 %g, i32 %groups, i32 %width, i1 %half.bit)
+%first = shl i32 %g, 3
+%x.at = getelementptr RECIPE_STATE, ptr addrspace(5) %x, i32 %first
+%values = load <8 x RECIPE_STATE>, ptr addrspace(5) %x.at, align RECIPE_STATE_ALIGN
+%positive = fcmp oge <8 x RECIPE_STATE> %values, zeroinitializer
+%byte = bitcast <8 x i1> %positive to i8
+%sign.offset = add i32 %offset, %bits
+%sign.at = getelementptr i8, ptr addrspace(1) %codes, i32 %sign.offset
+store i8 %byte, ptr addrspace(1) %sign.at, align 1
+%offset.next = add i32 %sign.offset, 1
+%g.next = add i32 %g, 1
+br label %loop
+done:
+ret void
+}
+define internal void @tq.encode.value(ptr addrspace(1) %record, ptr addrspace(5) %x, i32 %n, i32 %width, i1 %half.bit) #1 {
+entry:
+%codes = getelementptr i8, ptr addrspace(1) %record, i32 2
+%length = call RECIPE_STATE @tq.encode(ptr addrspace(1) %codes, ptr addrspace(5) %x, i32 %n, i32 202, i32 %width, i1 %half.bit, i32 0)
+call void @tq.length.store(ptr addrspace(1) %record, i32 0, RECIPE_STATE %length)
+ret void
+}
+; The product of a query with a key record. q holds the turned query over the root of n, and r the
+; same query under the second transform with the factor that makes the sum of signs unbiased.
+define internal RECIPE_STATE @tq.product(ptr addrspace(1) %record, ptr addrspace(5) %q, ptr addrspace(5) %r, i32 %groups, i32 %width, i1 %half.bit) #1 {
+entry:
+%length = call RECIPE_STATE @tq.length.load(ptr addrspace(1) %record, i32 0)
+%missed = call RECIPE_STATE @tq.length.load(ptr addrspace(1) %record, i32 1)
+%codes = getelementptr i8, ptr addrspace(1) %record, i32 4
+br label %loop
+loop:
+%g = phi i32 [ 0, %entry ], [ %g.next, %step ]
+%offset = phi i32 [ 0, %entry ], [ %offset.next, %step ]
+%coded = phi <8 x RECIPE_STATE> [ zeroinitializer, %entry ], [ %coded.next, %step ]
+%rest = phi <8 x RECIPE_STATE> [ zeroinitializer, %entry ], [ %rest.next, %step ]
+%more = icmp ult i32 %g, %groups
+br i1 %more, label %step, label %done
+step:
+%bits = call i32 @tq.bits(i32 %g, i32 %groups, i32 %width, i1 %half.bit)
+%group = getelementptr i8, ptr addrspace(1) %codes, i32 %offset
+%levels = call <8 x RECIPE_STATE> @tq.levels(ptr addrspace(1) %group, i32 %bits)
+%first = shl i32 %g, 3
+%q.at = getelementptr RECIPE_STATE, ptr addrspace(5) %q, i32 %first
+%q.values = load <8 x RECIPE_STATE>, ptr addrspace(5) %q.at, align RECIPE_STATE_ALIGN
+%products = fmul contract <8 x RECIPE_STATE> %q.values, %levels
+%coded.next = fadd contract <8 x RECIPE_STATE> %coded, %products
+%positive = call <8 x i1> @tq.plane(ptr addrspace(1) %group, i32 %bits)
+%r.at = getelementptr RECIPE_STATE, ptr addrspace(5) %r, i32 %first
+%r.values = load <8 x RECIPE_STATE>, ptr addrspace(5) %r.at, align RECIPE_STATE_ALIGN
+%r.signed = call <8 x RECIPE_STATE> @tq.signed(<8 x i1> %positive, <8 x RECIPE_STATE> %r.values)
+%rest.next = fadd <8 x RECIPE_STATE> %rest, %r.signed
+%taken = add i32 %bits, 1
+%offset.next = add i32 %offset, %taken
+%g.next = add i32 %g, 1
+br label %loop
+done:
+%coded.sum = call RECIPE_STATE @tq.sum(<8 x RECIPE_STATE> %coded)
+%rest.sum = call RECIPE_STATE @tq.sum(<8 x RECIPE_STATE> %rest)
+%rest.scaled = fmul RECIPE_STATE %rest.sum, %missed
+%unit = fadd RECIPE_STATE %coded.sum, %rest.scaled
+%product = fmul RECIPE_STATE %unit, %length
+ret RECIPE_STATE %product
+}
+; a = a * keep + weight * value, in the turned basis of the value record.
+define internal void @tq.accumulate(ptr addrspace(5) %a, ptr addrspace(1) %record, RECIPE_STATE %keep, RECIPE_STATE %weight, i32 %groups, i32 %width, i1 %half.bit) #1 {
+entry:
+%length = call RECIPE_STATE @tq.length.load(ptr addrspace(1) %record, i32 0)
+%scale = fmul RECIPE_STATE %weight, %length
+%scales = call <8 x RECIPE_STATE> @tq.splat(RECIPE_STATE %scale)
+%keeps = call <8 x RECIPE_STATE> @tq.splat(RECIPE_STATE %keep)
+%codes = getelementptr i8, ptr addrspace(1) %record, i32 2
+br label %loop
+loop:
+%g = phi i32 [ 0, %entry ], [ %g.next, %step ]
+%offset = phi i32 [ 0, %entry ], [ %offset.next, %step ]
+%more = icmp ult i32 %g, %groups
+br i1 %more, label %step, label %done
+step:
+%bits = call i32 @tq.bits(i32 %g, i32 %groups, i32 %width, i1 %half.bit)
+%group = getelementptr i8, ptr addrspace(1) %codes, i32 %offset
+%levels = call <8 x RECIPE_STATE> @tq.levels(ptr addrspace(1) %group, i32 %bits)
+%first = shl i32 %g, 3
+%a.at = getelementptr RECIPE_STATE, ptr addrspace(5) %a, i32 %first
+%old = load <8 x RECIPE_STATE>, ptr addrspace(5) %a.at, align RECIPE_STATE_ALIGN
+%kept = fmul <8 x RECIPE_STATE> %old, %keeps
+%added = fmul contract <8 x RECIPE_STATE> %scales, %levels
+%new = fadd contract <8 x RECIPE_STATE> %kept, %added
+store <8 x RECIPE_STATE> %new, ptr addrspace(5) %a.at, align RECIPE_STATE_ALIGN
+%offset.next = add i32 %offset, %bits
+%g.next = add i32 %g, 1
+br label %loop
+done:
+ret void
+}
+; Fills the groups of v with the n channels from %start on of one position, each times %scale, and
+; with zeros after them.
+define internal void @tq.gather(ptr addrspace(5) %v, ptr addrspace(1) %input, i64 %start, i32 %n, RECIPE_STATE %scale, i32 %length, i32 %buffer.length, i32 %buffer.origin) #1 {
+entry:
+%length.wide = zext i32 %length to i64
+%rounded = add i32 %n, 7
+%filled = and i32 %rounded, -8
+br label %zero.loop
+zero.loop:
+%z = phi i32 [ 0, %entry ], [ %z.next, %zero.step ]
+%z.more = icmp ult i32 %z, %filled
+br i1 %z.more, label %zero.step, label %loop
+zero.step:
+%z.at = getelementptr RECIPE_STATE, ptr addrspace(5) %v, i32 %z
+store RECIPE_STATE 0x0000000000000000, ptr addrspace(5) %z.at, align RECIPE_STATE_ALIGN
+%z.next = add i32 %z, 1
+br label %zero.loop
+loop:
+%i = phi i32 [ 0, %zero.loop ], [ %i.next, %step ]
+%more = icmp ult i32 %i, %n
+br i1 %more, label %step, label %done
+step:
+%i.wide = zext i32 %i to i64
+%row = mul i64 %i.wide, %length.wide
+%index = add i64 %start, %row
+%slot = call i64 @recipe.window.index(i64 %index, i32 %length, i32 %buffer.length, i32 %buffer.origin)
+%from = getelementptr inbounds double, ptr addrspace(1) %input, i64 %slot
+%model = load double, ptr addrspace(1) %from, align 8
+%value = call RECIPE_STATE @recipe.state.from.model(double %model)
+%scaled = fmul RECIPE_STATE %value, %scale
+%to = getelementptr RECIPE_STATE, ptr addrspace(5) %v, i32 %i
+store RECIPE_STATE %scaled, ptr addrspace(5) %to, align RECIPE_STATE_ALIGN
+%i.next = add i32 %i, 1
+br label %loop
+done:
+ret void
+}
+; Inference attention over a cache of records. The window's keys and values enter the cache first,
+; and then one thread for each row, head and query walks the records under an online softmax. The
+; values add up in their turned basis and turn back once.
+define internal void @attention_turboquant_body(
+ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly %weights,
+ptr addrspace(1) nocapture writeonly %output, ptr addrspace(1) %context, ptr addrspace(1) %kv.context, i1 %carry,
+i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %query.begin, i32 %query.span, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
+i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width, i32 %select.block, double %epsilon,
+i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1 %online, i1 %round.values, i32 %buffer.length, i32 %buffer.origin,
+i32 %key.width, i32 %value.width, i1 %half.bit, i32 %key.bytes, i32 %value.bytes ) #3 { entry:
+%x = alloca [256 x RECIPE_STATE], align 16, addrspace(5)
+%r = alloca [256 x RECIPE_STATE], align 16, addrspace(5)
+%a = alloca [256 x RECIPE_STATE], align 16, addrspace(5)
+%lid = call i32 @recipe.local.id.x()
+%group = call i32 @recipe.group.id.x()
+%block = call i32 @recipe.workgroup.size.x()
+%group.first = mul i32 %group, %block
+%id = add i32 %group.first, %lid
+%length = udiv i32 %from, %channels
+%n = udiv i32 %channels, %heads
+%n.rounded = add i32 %n, 7
+%groups = lshr i32 %n.rounded, 3
+%inverse.root = call RECIPE_STATE @tq.inverse.root(i32 %n)
+%model.zero = call double @recipe.from.u32(i32 0)
+%unscaled = call i1 @recipe.ogt(double %model.zero, double %epsilon)
+%score.scale = select i1 %unscaled, RECIPE_STATE 0x3FF0000000000000, RECIPE_STATE %inverse.root
+%sign.scale = fmul RECIPE_STATE %inverse.root, 0x3FF40D9320000000
+%rows.wide = zext i32 %rows to i64
+%from.wide = zext i32 %from to i64
+%length.wide = zext i32 %length to i64
+%n.wide = zext i32 %n to i64
+%heads.wide = zext i32 %heads to i64
+%kv.heads.wide = zext i32 %kv.heads to i64
+%value.heads.wide = zext i32 %value.heads to i64
+%head.plane = mul i64 %n.wide, %length.wide
+%key.plane = mul i64 %kv.heads.wide, %head.plane
+%value.plane = mul i64 %value.heads.wide, %head.plane
+%key.end = add i64 %from.wide, %key.plane
+%row.stride = add i64 %key.end, %value.plane
+%key.bytes.wide = zext i32 %key.bytes to i64
+%value.bytes.wide = zext i32 %value.bytes to i64
+%key.records = mul i64 %kv.heads.wide, %length.wide
+%value.records = mul i64 %value.heads.wide, %length.wide
+%key.area = mul i64 %key.records, %key.bytes.wide
+%value.area = mul i64 %value.records, %value.bytes.wide
+%cache.stride = add i64 %key.area, %value.area
+; A sparse attention keeps a score and a flag for each block of keys behind the statistics and the
+; block representatives of its context.
+%select = icmp ne i32 %select.block, 0
+%divisor = select i1 %select, i32 %select.block, i32 1
+%blocks.over = add i32 %length, %divisor
+%blocks.last = sub i32 %blocks.over, 1
+%blocks.all = udiv i32 %blocks.last, %divisor
+%blocks = select i1 %select, i32 %blocks.all, i32 0
+%blocks.wide = zext i32 %blocks to i64
+%index.width.wide = zext i32 %index.width to i64
+%statistics.heads = mul i64 %rows.wide, %heads.wide
+%statistics.plane = mul i64 %statistics.heads, %length.wide
+%statistics = mul i64 %statistics.plane, 2
+%representative.row = mul i64 %blocks.wide, %index.width.wide
+%representatives = mul i64 %representative.row, %rows.wide
+%score.base = add i64 %statistics, %representatives
+%score.query = mul i64 %blocks.wide, 2
+%score.stride = mul i64 %score.query, %length.wide
+%planes = add i32 %kv.heads, %value.heads
+%vectors.per.row = mul i32 %planes, %query.span
+%vectors = mul i32 %vectors.per.row, %rows
+br label %cache.loop
+cache.loop:
+%c = phi i32 [ %id, %entry ], [ %c.next, %cache.next ]
+%c.more = icmp ult i32 %c, %vectors
+br i1 %c.more, label %cache.step, label %cache.done
+cache.step:
+%c.query = urem i32 %c, %query.span
+%c.rest = udiv i32 %c, %query.span
+%c.plane = urem i32 %c.rest, %planes
+%c.row = udiv i32 %c.rest, %planes
+%c.position = add i32 %query.begin, %c.query
+%c.plane.wide = zext i32 %c.plane to i64
+%c.row.wide = zext i32 %c.row to i64
+%c.position.wide = zext i32 %c.position to i64
+%c.source.row = mul i64 %c.row.wide, %row.stride
+%c.source.keys = add i64 %c.source.row, %from.wide
+%c.source.plane = mul i64 %c.plane.wide, %head.plane
+%c.source.head = add i64 %c.source.keys, %c.source.plane
+%c.source = add i64 %c.source.head, %c.position.wide
+call void @tq.gather(ptr addrspace(5) %x, ptr addrspace(1) %input, i64 %c.source, i32 %n, RECIPE_STATE 0x3FF0000000000000, i32 %length, i32 %buffer.length, i32 %buffer.origin)
+%c.cache.row = mul i64 %c.row.wide, %cache.stride
+%c.value = icmp uge i32 %c.plane, %kv.heads
+br i1 %c.value, label %cache.value, label %cache.key
+cache.key:
+%ck.head = mul i64 %c.plane.wide, %length.wide
+%ck.slot = add i64 %ck.head, %c.position.wide
+%ck.offset = mul i64 %ck.slot, %key.bytes.wide
+%ck.index = add i64 %c.cache.row, %ck.offset
+%ck.at = getelementptr i8, ptr addrspace(1) %kv.context, i64 %ck.index
+call void @tq.encode.key(ptr addrspace(1) %ck.at, ptr addrspace(5) %x, i32 %n, i32 %key.width, i1 %half.bit)
+br label %cache.next
+cache.value:
+%cv.plane = sub i64 %c.plane.wide, %kv.heads.wide
+%cv.head = mul i64 %cv.plane, %length.wide
+%cv.slot = add i64 %cv.head, %c.position.wide
+%cv.offset = mul i64 %cv.slot, %value.bytes.wide
+%cv.area = add i64 %c.cache.row, %key.area
+%cv.index = add i64 %cv.area, %cv.offset
+%cv.at = getelementptr i8, ptr addrspace(1) %kv.context, i64 %cv.index
+call void @tq.encode.value(ptr addrspace(1) %cv.at, ptr addrspace(5) %x, i32 %n, i32 %value.width, i1 %half.bit)
+br label %cache.next
+cache.next:
+%c.next = add i32 %c, %threads
+br label %cache.loop
+cache.done:
+call void @grid_barrier(i32 %threads)
+%kv.group = udiv i32 %heads, %kv.heads
+%value.group = udiv i32 %heads, %value.heads
+%queries.per.row = mul i32 %heads, %query.span
+%queries = mul i32 %queries.per.row, %rows
+br label %query.loop
+query.loop:
+%q = phi i32 [ %id, %cache.done ], [ %q.next, %query.done ]
+%q.more = icmp ult i32 %q, %queries
+br i1 %q.more, label %query.step, label %exit
+query.step:
+%q.query = urem i32 %q, %query.span
+%q.rest = udiv i32 %q, %query.span
+%q.head = urem i32 %q.rest, %heads
+%q.row = udiv i32 %q.rest, %heads
+%q.position = add i32 %query.begin, %q.query
+%q.kv.head = udiv i32 %q.head, %kv.group
+%q.value.head = udiv i32 %q.head, %value.group
+%q.row.wide = zext i32 %q.row to i64
+%q.head.wide = zext i32 %q.head to i64
+%q.position.wide = zext i32 %q.position to i64
+%q.kv.head.wide = zext i32 %q.kv.head to i64
+%q.value.head.wide = zext i32 %q.value.head to i64
+%q.head.start = mul i64 %q.head.wide, %head.plane
+%q.local = add i64 %q.head.start, %q.position.wide
+%q.source.row = mul i64 %q.row.wide, %row.stride
+%q.source = add i64 %q.source.row, %q.local
+call void @tq.gather(ptr addrspace(5) %x, ptr addrspace(1) %input, i64 %q.source, i32 %n, RECIPE_STATE %score.scale, i32 %length, i32 %buffer.length, i32 %buffer.origin)
+call void @tq.signs(ptr addrspace(5) %x, i32 %n, i32 101)
+call void @tq.mix(ptr addrspace(5) %x, i32 %n)
+br label %copy.loop
+copy.loop:
+%g = phi i32 [ 0, %query.step ], [ %g.next, %copy.step ]
+%g.more = icmp ult i32 %g, %groups
+br i1 %g.more, label %copy.step, label %copy.done
+copy.step:
+%g.first = shl i32 %g, 3
+%g.x = getelementptr RECIPE_STATE, ptr addrspace(5) %x, i32 %g.first
+%g.r = getelementptr RECIPE_STATE, ptr addrspace(5) %r, i32 %g.first
+%g.a = getelementptr RECIPE_STATE, ptr addrspace(5) %a, i32 %g.first
+%g.values = load <8 x RECIPE_STATE>, ptr addrspace(5) %g.x, align RECIPE_STATE_ALIGN
+store <8 x RECIPE_STATE> %g.values, ptr addrspace(5) %g.r, align RECIPE_STATE_ALIGN
+store <8 x RECIPE_STATE> zeroinitializer, ptr addrspace(5) %g.a, align RECIPE_STATE_ALIGN
+%g.next = add i32 %g, 1
+br label %copy.loop
+copy.done:
+call void @tq.signs(ptr addrspace(5) %r, i32 %n, i32 303)
+call void @tq.mix(ptr addrspace(5) %r, i32 %n)
+call void @tq.scale(ptr addrspace(5) %x, i32 %n, RECIPE_STATE %inverse.root)
+call void @tq.scale(ptr addrspace(5) %r, i32 %n, RECIPE_STATE %sign.scale)
+%q.cache.row = mul i64 %q.row.wide, %cache.stride
+%q.key.slot = mul i64 %q.kv.head.wide, %length.wide
+%q.key.offset = mul i64 %q.key.slot, %key.bytes.wide
+%q.keys = add i64 %q.cache.row, %q.key.offset
+%q.value.slot = mul i64 %q.value.head.wide, %length.wide
+%q.value.offset = mul i64 %q.value.slot, %value.bytes.wide
+%q.value.area = add i64 %q.cache.row, %key.area
+%q.values = add i64 %q.value.area, %q.value.offset
+%q.score.row = mul i64 %q.row.wide, %score.stride
+%q.scores = add i64 %score.base, %q.score.row
+br label %key.loop
+key.loop:
+%k = phi i32 [ 0, %copy.done ], [ %k.next, %key.done ]
+%peak = phi RECIPE_STATE [ 0x0000000000000000, %copy.done ], [ %peak.kept, %key.done ]
+%total = phi RECIPE_STATE [ 0x0000000000000000, %copy.done ], [ %total.kept, %key.done ]
+%k.more = icmp ule i32 %k, %q.position
+br i1 %k.more, label %key.step, label %key.end.loop
+key.step:
+br i1 %select, label %key.check, label %key.score
+key.check:
+%k.kept = call i1 @attention_selected(ptr addrspace(1) %context, i64 %q.scores, i32 %blocks, i32 %divisor, i32 %q.position, i32 %k)
+br i1 %k.kept, label %key.score, label %key.done
+key.score:
+%k.wide = zext i32 %k to i64
+%k.offset = mul i64 %k.wide, %key.bytes.wide
+%k.index = add i64 %q.keys, %k.offset
+%k.at = getelementptr i8, ptr addrspace(1) %kv.context, i64 %k.index
+%score = call RECIPE_STATE @tq.product(ptr addrspace(1) %k.at, ptr addrspace(5) %x, ptr addrspace(5) %r, i32 %groups, i32 %key.width, i1 %half.bit)
+; The first key sets the peak. A score over the peak shrinks what came before it, and any other
+; score enters with its own share.
+%first = fcmp oeq RECIPE_STATE %total, 0x0000000000000000
+%above = fcmp ogt RECIPE_STATE %score, %peak
+%rise = or i1 %first, %above
+%over = fsub RECIPE_STATE %peak, %score
+%under = fsub RECIPE_STATE %score, %peak
+%drop = select i1 %above, RECIPE_STATE %over, RECIPE_STATE %under
+%drop.share = call RECIPE_STATE @recipe.state.exp(RECIPE_STATE %drop)
+%keep = select i1 %rise, RECIPE_STATE %drop.share, RECIPE_STATE 0x3FF0000000000000
+%share = select i1 %rise, RECIPE_STATE 0x3FF0000000000000, RECIPE_STATE %drop.share
+%peak.next = select i1 %rise, RECIPE_STATE %score, RECIPE_STATE %peak
+%total.old = fmul RECIPE_STATE %total, %keep
+%total.next = fadd RECIPE_STATE %total.old, %share
+%v.weight = fmul RECIPE_STATE %share, %inverse.root
+%v.offset = mul i64 %k.wide, %value.bytes.wide
+%v.index = add i64 %q.values, %v.offset
+%v.at = getelementptr i8, ptr addrspace(1) %kv.context, i64 %v.index
+call void @tq.accumulate(ptr addrspace(5) %a, ptr addrspace(1) %v.at, RECIPE_STATE %keep, RECIPE_STATE %v.weight, i32 %groups, i32 %value.width, i1 %half.bit)
+br label %key.done
+key.done:
+%peak.kept = phi RECIPE_STATE [ %peak, %key.check ], [ %peak.next, %key.score ]
+%total.kept = phi RECIPE_STATE [ %total, %key.check ], [ %total.next, %key.score ]
+%k.next = add i32 %k, 1
+br label %key.loop
+key.end.loop:
+%inverse = fdiv RECIPE_STATE 0x3FF0000000000000, %total
+call void @tq.scale(ptr addrspace(5) %a, i32 %n, RECIPE_STATE %inverse)
+call void @tq.mix(ptr addrspace(5) %a, i32 %n)
+call void @tq.signs(ptr addrspace(5) %a, i32 %n, i32 202)
+%q.output.row = mul i64 %q.row.wide, %from.wide
+%q.output = add i64 %q.output.row, %q.local
+br label %out.loop
+out.loop:
+%o = phi i32 [ 0, %key.end.loop ], [ %o.next, %out.step ]
+%o.more = icmp ult i32 %o, %n
+br i1 %o.more, label %out.step, label %query.done
+out.step:
+%o.wide = zext i32 %o to i64
+%o.row = mul i64 %o.wide, %length.wide
+%o.index = add i64 %q.output, %o.row
+%o.slot = call i64 @recipe.window.index(i64 %o.index, i32 %length, i32 %buffer.length, i32 %buffer.origin)
+%o.from = getelementptr RECIPE_STATE, ptr addrspace(5) %a, i32 %o
+%o.value = load RECIPE_STATE, ptr addrspace(5) %o.from, align RECIPE_STATE_ALIGN
+%o.model = call double @recipe.model.from.state(RECIPE_STATE %o.value)
+%o.to = getelementptr inbounds double, ptr addrspace(1) %output, i64 %o.slot
+store double %o.model, ptr addrspace(1) %o.to, align 8
+%o.next = add i32 %o, 1
+br label %out.loop
+query.done:
+%q.next = add i32 %q, %threads
+br label %query.loop
+exit:
+ret void
+}
+; TURBOQUANT END
 define internal void @attention_cache_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) %kv.context,
 i32 %rows, i32 %from, i32 %heads, i32 %kv.heads, i32 %value.heads, i32 %length, i32 %threads ) #3 { entry:

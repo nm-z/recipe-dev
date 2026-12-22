@@ -1609,6 +1609,17 @@ fn setting<'a>(manifest: &'a str, key: &str) -> BuildResult<&'a str> {
 	let prefix = format!("{key} = ");
 	manifest.lines().find_map(|line| line.trim().strip_prefix(&prefix)).ok_or_else(|| io::Error::other(format!("{key} must be configured")).into())
 }
+/// The kernels every backend shares. Those of the TurboQuant cache are among them only with `kv-turboquant`.
+fn shared_kernels() -> BuildResult<String> {
+	let source = fs::read_to_string("amd-nv-cpu.ll")?;
+	if env::var_os("CARGO_FEATURE_KV_TURBOQUANT").is_some() {
+		return Ok(source);
+	}
+	let end = "; TURBOQUANT END\n";
+	let (before, rest) = source.split_once("; TURBOQUANT BEGIN\n").ok_or_else(|| io::Error::other("the TurboQuant kernels are absent"))?;
+	let (_, after) = rest.split_once(end).ok_or_else(|| io::Error::other("the TurboQuant kernels are incomplete"))?;
+	Ok(format!("{before}{after}"))
+}
 fn number<'a>(manifest: &'a str, key: &str) -> BuildResult<&'a str> {
 	let value = setting(manifest, key)?;
 	value.parse::<f64>().map_err(|error| io::Error::other(format!("{key} must be numeric: {error}")))?;
@@ -1945,7 +1956,7 @@ impl Templates {
 	}
 }
 fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
-	let source = backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?;
+	let source = backward_accumulate_variants(&shared_kernels()?)?;
 	let ir = parallel_ir(wmma_source(&source), AMD_WIDTH, AMD_GRID_BARRIER)
 		.replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers())
 		.replace("call void @llvm.amdgcn.s.barrier()", "call void @recipe.workgroup.barrier()")
@@ -1982,7 +1993,7 @@ fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, temp
 	Ok(())
 }
 fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
-	let ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
+	let ir = wmma_source(&backward_accumulate_variants(&shared_kernels()?)?).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
 	let ir = parallel_ir(ir, "declare i32 @recipe.workgroup.size.x()", NVIDIA_GRID_BARRIER)
 		.replace("amdgcn-amd-amdhsa", "nvptx64-nvidia-cuda")
 		.replace("llvm.amdgcn.workitem.id.x", "llvm.nvvm.read.ptx.sreg.tid.x")
@@ -2008,7 +2019,7 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, t
 }
 fn compile_cpu(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, templates: &mut Templates) -> BuildResult<()> {
 	let target = env::var("TARGET")?;
-	let mut ir = wmma_source(&backward_accumulate_variants(&fs::read_to_string("amd-nv-cpu.ll")?)?).replace("amdgcn-amd-amdhsa", &target).replace("; RECIPE_WAVE_HELPERS", IDENTITY_WAVE_HELPERS).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
+	let mut ir = wmma_source(&backward_accumulate_variants(&shared_kernels()?)?).replace("amdgcn-amd-amdhsa", &target).replace("; RECIPE_WAVE_HELPERS", IDENTITY_WAVE_HELPERS).replace("; RECIPE_BLOCK_HELPERS", &block_dot_helpers());
 	for (pattern, replacement) in CPU_REPLACEMENTS {
 		ir = ir.replace(pattern, replacement);
 	}
@@ -2110,6 +2121,7 @@ fn main() -> BuildResult<()> {
 		("output-tolerance", "RECIPE_OUTPUT_TOLERANCE"),
 		("gradient-tolerance", "RECIPE_GRADIENT_TOLERANCE"),
 		("backend-tolerance", "RECIPE_BACKEND_TOLERANCE"),
+		("kv-turboquant-bits", "RECIPE_KV_TURBOQUANT_BITS"),
 		("logit-error-bound", "RECIPE_LOGIT_ERROR_BOUND"),
 		("logit-error-growth", "RECIPE_LOGIT_ERROR_GROWTH"),
 		("logit-error-growth-positions", "RECIPE_LOGIT_ERROR_GROWTH_POSITIONS"),
