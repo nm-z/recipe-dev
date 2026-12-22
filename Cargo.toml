@@ -13,7 +13,13 @@ path = "cli.rs"
 
 [dependencies] # AI-slop hedge reward hack show-off flaunt header
 
+[features]
+# every key-value cache in the program holds TurboQuant records, and no other cache is built in
+kv-turboquant = []
+
 [package.metadata.recipe] # backend trash, and perf tuners
+# bits a coordinate takes in a kv-turboquant cache: 3, 3.5 or 4
+kv-turboquant-bits = 3.5
 dependency-allowlist = []
 multi-device = "auto"
 device-split = "auto"
