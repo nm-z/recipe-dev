@@ -11889,9 +11889,19 @@ mod ngram {
 		pub(crate) image: u64,
 	}
 	impl RowHash {
+		/// The lengths of the id windows a token reads rows for: two up to `ngram`, or the id alone.
+		fn orders(&self) -> std::ops::RangeInclusive<usize> {
+			self.ngram.min(2)..=self.ngram
+		}
+		/// The hash that reads row `token * parts + part`: one part of `parts` that the table holds for each token.
+		pub(crate) fn part_of_token(part: usize, parts: usize, vocabulary: usize) -> Result<Self> {
+			require(part < parts && vocabulary != 0, format!("a table of {vocabulary} tokens and {parts} parts has no part {part}"))?;
+			let rows = checked_mul(parts, vocabulary, "rows of a token table")?;
+			Ok(Self { ngram: 1, per_order: 1, multipliers: vec![parts as u64], seeds: Vec::new(), offsets: vec![part as u64], vocabularies: vec![(rows - part) as u64], ends: Vec::new(), absent: 0, image: 0 })
+		}
 		/// Rows one token reads: `per_order` heads for every order.
 		pub fn heads(&self) -> usize {
-			self.ngram.saturating_sub(1) * self.per_order
+			self.orders().count() * self.per_order
 		}
 		/// Rows the highest head range reaches.
 		pub fn rows(&self) -> usize {
@@ -11899,7 +11909,7 @@ mod ngram {
 		}
 		pub(crate) fn validate(&self) -> Result<()> {
 			let heads = self.heads();
-			require(self.ngram >= 2 && self.per_order != 0, format!("a row hash of {} ids with {} heads per order addresses no row", self.ngram, self.per_order))?;
+			require(self.ngram != 0 && self.per_order != 0, format!("a row hash of {} ids with {} heads per order addresses no row", self.ngram, self.per_order))?;
 			require(self.seeds.is_empty() || self.seeds.len() == heads, format!("row hash holds {} seeds for {heads} heads", self.seeds.len()))?;
 			require(!self.seeds.is_empty() || self.multipliers.len() == self.ngram, format!("row hash holds {} multipliers for {} ids", self.multipliers.len(), self.ngram))?;
 			require(
@@ -11916,9 +11926,9 @@ mod ngram {
 				.map(|back| if back <= position && !ids[position - back..position].iter().any(|id| self.ends.contains(id)) { u64::from(ids[position - back]) } else { self.absent })
 				.collect::<Vec<_>>();
 			let mut rows = Vec::with_capacity(self.heads());
-			for order in 2..=self.ngram {
+			for (at, order) in self.orders().enumerate() {
 				let mixed = context[..order].iter().zip(&self.multipliers).fold(0, |mixed, (id, multiplier)| mixed ^ id.wrapping_mul(*multiplier));
-				for head in (order - 2) * self.per_order..(order - 1) * self.per_order {
+				for head in at * self.per_order..(at + 1) * self.per_order {
 					let hash = match self.seeds.get(head) {
 						Some(seed) => context[..order].iter().fold(*seed, |hash, id| {
 							let mixed = (hash ^ id).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -12407,10 +12417,11 @@ mod bundle {
 				let window = (attention.window != 0).then(|| format!(",w={}", attention.window)).unwrap_or_default();
 				let factors = if attention.factors { ",f=1" } else { "" };
 				let unscaled = if attention.unscaled { ",s=1" } else { "" };
+				let normalized = if attention.values_normalized { ",n=1" } else { "" };
 				let attn_factor = if attention.attn_factor == 1.0f64.to_bits() { String::new() } else { format!(",a={}", attention.attn_factor) };
 				let yarn = attention.yarn.map_or_else(String::new, |(factor, context, fast, slow)| format!(",{},{},{},{}", f64::from_bits(factor), context, f64::from_bits(fast), f64::from_bits(slow)));
 				format!(
-					"attn,v3,{},{},{dims},{base},{},{},{},{},{},{},{},{score_dims},{layout}{yarn}{values}{window}{factors}{unscaled}{attn_factor}",
+					"attn,v3,{},{},{dims},{base},{},{},{},{},{},{},{},{score_dims},{layout}{yarn}{values}{window}{factors}{unscaled}{normalized}{attn_factor}",
 					attention.heads,
 					attention.keys,
 					index.heads,
@@ -12468,6 +12479,7 @@ mod bundle {
 			Operation::ChannelScale(period, values) => format!("channel_scale,{period}{}", values.iter().map(|bits| format!(",{bits}")).collect::<String>()),
 			Operation::Identity => "identity".to_owned(),
 			Operation::Last => "last".to_owned(),
+			Operation::TokenInput(input) => format!("token_input,{},{},{}", input.width, input.rows, input.hash.text()),
 			Operation::MoeBlocks(top_k, experts) => format!("moe_blocks,{top_k},{}", experts.iter().map(residual_text).collect::<Vec<_>>().join(";")),
 		}
 	}
@@ -12531,7 +12543,7 @@ mod bundle {
 					),
 				};
 				let mut values = keys;
-				let (mut window, mut factors, mut unscaled) = (0, false, false);
+				let (mut window, mut factors, mut unscaled, mut values_normalized) = (0, false, false, false);
 				let mut attn_factor = 1.0f64.to_bits();
 				for marker in first_marker.into_iter().chain(fields) {
 					if let Some(value) = marker.strip_prefix("v=") {
@@ -12540,6 +12552,8 @@ mod bundle {
 						window = value.parse().map_err(|error| RecipeError::new(format!("invalid attention window: {error}")))?;
 					} else if marker == "f=1" {
 						factors = true;
+					} else if marker == "n=1" {
+						values_normalized = true;
 					} else if marker == "s=1" {
 						unscaled = true;
 					} else if let Some(value) = marker.strip_prefix("a=") {
@@ -12560,6 +12574,7 @@ mod bundle {
 					window,
 					factors,
 					unscaled,
+					values_normalized,
 					attn_factor,
 				}))
 			}
@@ -12569,6 +12584,12 @@ mod bundle {
 			"recur" => Ok(Operation::Recur(if rest.is_empty() { Vec::new() } else { split_escaped(rest, ';').iter().map(String::as_str).map(residual).collect::<Result<Vec<_>>>()? })),
 			"identity" => Ok(Operation::Identity),
 			"last" => Ok(Operation::Last),
+			"token_input" => {
+				let (width, rows) = (value_at(fields.next(), "token input width")?, value_at(fields.next(), "token input rows")?);
+				let hash = RowHash::parse(&mut fields)?;
+				require(fields.next().is_none(), "token input record has extra fields")?;
+				Ok(Operation::TokenInput(TokenInput { width, rows, hash }))
+			}
 			"residual" => Ok(Operation::Residual(if rest.is_empty() { Vec::new() } else { split_escaped(rest, ';').iter().map(String::as_str).map(residual).collect::<Result<Vec<_>>>()? })),
 			"ensemble" => Ok(Operation::Ensemble(if rest.is_empty() { Vec::new() } else { split_escaped(rest, ';').iter().map(String::as_str).map(residual).collect::<Result<Vec<_>>>()? })),
 			"product" => {
@@ -12913,11 +12934,7 @@ mod bundle {
 			// An embed block saves its table as the gather's packed context, and a
 			// per-layer embedding its host table, so each owns a tensor without a
 			// parameter span for the frozen mask to cover.
-			let tables = model.blocks.iter().filter_map(|block| match &block.operation {
-				Operation::Embed(vocabulary, width) => Some(vocabulary.saturating_mul(*width)),
-				Operation::Ple(ple) => Some(ple.table()),
-				_ => None,
-			});
+			let tables = model.blocks.iter().map(table_values);
 			require(self.frozen.len().saturating_add(tables.sum::<usize>()) == self.tensors.iter().map(|tensor| tensor.count).sum::<usize>(), "semantic model frozen weights are incomplete")?;
 			for (name, values) in [("moments", &self.state.moments), ("variances", &self.state.variances)] {
 				require(values.is_empty() || values.len() == self.frozen.len(), format!("semantic model {name} are incomplete"))?;
@@ -13912,12 +13929,14 @@ struct AttentionBlock {
 	factors: bool,
 	/// Whether attention uses the raw QK dot instead of dividing by sqrt(width).
 	unscaled: bool,
+	/// Whether the query and key normalization covers the values too, whose scale is one.
+	values_normalized: bool,
 	/// The scale the file names for rotary embedding, as float bits; 1.0 when it names none.
 	attn_factor: u64,
 }
 impl AttentionBlock {
 	fn new(heads: usize) -> Self {
-		Self { heads, keys: heads, values: heads, width: 0, rope: None, yarn: None, index: None, project: true, window: 0, factors: false, unscaled: false, attn_factor: 1.0f64.to_bits() }
+		Self { heads, keys: heads, values: heads, width: 0, rope: None, yarn: None, index: None, project: true, window: 0, factors: false, unscaled: false, values_normalized: false, attn_factor: 1.0f64.to_bits() }
 	}
 
 
@@ -13963,6 +13982,14 @@ impl DeltaBlock {
 		require(keys != 0 && self.heads % keys == 0, "delta key head partition is invalid")?;
 		Ok((keys, key, value, channels))
 	}
+}
+/// The input a token gives one layer: its row of a host table times the root of the
+/// row's width, plus a normalized projection of the scaled embedding, over the root of two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TokenInput {
+	width: usize,
+	rows: usize,
+	hash: RowHash,
 }
 /// One per-layer embedding block: every token gathers `heads` rows of `width`
 /// from a host-resident table of `rows` rows, addressed by `hash`, and the block
@@ -14041,6 +14068,7 @@ enum Operation {
 	Dconv(usize, usize),
 	Delta(DeltaBlock),
 	Ple(PleBlock),
+	TokenInput(TokenInput),
 	/// A gated feed-forward: `down(activation(gate(x)) * up(x))` through `hidden`.
 	Glu(usize, Activation),
 	/// Multiplies channel `c` by its trainable value `c mod period`; the values are their bit patterns.
@@ -15199,6 +15227,7 @@ impl Model {
 			Operation::Ple(ple) => format!("ple({},{},{},{},{})", ple.heads, ple.width, ple.rows, ple.kernel, ple.dilation),
 			Operation::Identity => String::new(),
 			Operation::Last => "last()".to_owned(),
+			Operation::TokenInput(input) => format!("token_input({},{})", input.width, input.rows),
 			Operation::Glu(hidden, activation) => format!("glu({hidden},{})", activation.name()),
 		};
 		if block.frozen {
@@ -17619,6 +17648,23 @@ impl RopeSelector for RopePairs {
 		RopeLayout::Neox
 	}
 }
+/// Steps an architecture computes that its file does not name. A row that is silent has none of them.
+#[derive(Clone, Copy, Default)]
+struct Formula {
+	/// The embedding is scaled by the root of its width.
+	embedding_scaled: bool,
+	/// Attention scores are the raw products, not divided by the root of the head width.
+	attention_unscaled: bool,
+	/// Attention values are divided by their root mean square, without a scale tensor.
+	values_normalized: bool,
+}
+fn architecture_flag(architecture: &str, field: &str, value: &str) -> Result<bool> {
+	match value {
+		"true" => Ok(true),
+		"false" => Ok(false),
+		_ => Err(RecipeError::new(format!("architecture {architecture:?} has invalid {} {value:?}; it takes true, false", field.trim()))),
+	}
+}
 /// One row of the architecture table: the `general.architecture` names whose
 /// standard metadata keys and tensor names map onto the same blocks, and the
 /// convention those names leave implicit. Every dimension comes from the
@@ -17633,6 +17679,7 @@ struct Architecture {
 	delta_norms: Option<(BlockNormalization, BlockNormalization)>,
 	ple_math: Option<PleMath>,
 	feed_forward_activation: Option<Activation>,
+	formula: Formula,
 	expert_activation: Option<Activation>,
 	expert_scoring: Option<Scoring>,
 	expert_renormalize: Option<bool>,
@@ -17664,6 +17711,7 @@ struct ArchitectureDraft {
 	ple_floor: Option<u64>,
 	ple_width_scaled: Option<bool>,
 	feed_forward_activation: Option<Activation>,
+	formula: Formula,
 	expert_activation: Option<Activation>,
 	expert_scoring: Option<Scoring>,
 	expert_renormalize: Option<bool>,
@@ -17695,7 +17743,7 @@ impl ArchitectureDraft {
 				gate: match self.ple_gate.unwrap() { PleGateChoice::SignedRootSigmoid => PleGate::SignedRootSigmoid { floor_bits: self.ple_floor.unwrap(), width_scaled: self.ple_width_scaled.unwrap() } },
 			})
 		} else { None };
-		Ok(Architecture { name: self.name, rope, delta_activation: self.convolution.zip(self.output), delta_gates: self.delta_decay.zip(self.delta_write), delta_norms: self.qk_norm.zip(self.value_norm), ple_math, feed_forward_activation: self.feed_forward_activation, expert_activation: self.expert_activation, expert_scoring: self.expert_scoring, expert_renormalize: self.expert_renormalize, expert_scale: self.expert_scale, expert_shared: self.expert_shared, expert_shared_gate: self.expert_shared_gate, conventions: self.conventions })
+		Ok(Architecture { name: self.name, rope, delta_activation: self.convolution.zip(self.output), delta_gates: self.delta_decay.zip(self.delta_write), delta_norms: self.qk_norm.zip(self.value_norm), ple_math, feed_forward_activation: self.feed_forward_activation, formula: self.formula, expert_activation: self.expert_activation, expert_scoring: self.expert_scoring, expert_renormalize: self.expert_renormalize, expert_scale: self.expert_scale, expert_shared: self.expert_shared, expert_shared_gate: self.expert_shared_gate, conventions: self.conventions })
 	}
 }
 fn architecture_activation(value: &str) -> Result<Activation> {
@@ -17840,6 +17888,9 @@ fn architectures() -> Result<Vec<Architecture>> {
 			"delta-qk-norm" => current.qk_norm = Some(architecture_normalization(value)?),
 			"delta-value-norm" => current.value_norm = Some(architecture_normalization(value)?),
 			"feed-forward-activation" => current.feed_forward_activation = Some(architecture_activation(value)?),
+			"embedding-scaled" => current.formula.embedding_scaled = architecture_flag(&current.name, key, value)?,
+			"attention-unscaled" => current.formula.attention_unscaled = architecture_flag(&current.name, key, value)?,
+			"attention-values-normalized" => current.formula.values_normalized = architecture_flag(&current.name, key, value)?,
 			"expert-activation" => current.expert_activation = Some(architecture_activation(value)?),
 			"expert-scoring" => current.expert_scoring = Some(match value { "softmax" => Scoring::Softmax, "sigmoid" => Scoring::Sigmoid, _ => return Err(RecipeError::new(format!("architecture {:?} has invalid expert scoring {value:?}", current.name))) }),
 			"expert-renormalize" => current.expert_renormalize = Some(match value { "true" => true, "false" => false, _ => return Err(RecipeError::new(format!("architecture {:?} has invalid expert renormalization {value:?}", current.name))) }),
@@ -17968,6 +18019,7 @@ struct Builder<'a> {
 	delta_norms: Option<(BlockNormalization, BlockNormalization)>,
 	ple_math: Option<PleMath>,
 	feed_forward_activation: Option<Activation>,
+	formula: Formula,
 	expert_activation: Option<Activation>,
 	expert_scoring: Option<Scoring>,
 	expert_renormalize: Option<bool>,
@@ -17994,6 +18046,8 @@ struct Dimensions {
 	interval: Option<usize>,
 	delta: Option<DeltaDims>,
 	feed_forward: Option<Vec<usize>>,
+	/// The values each token gives every block beside the stream; zero where the file has none.
+	token_input: usize,
 	experts: Option<ExpertDims>,
 	hyper: Option<(usize, usize)>,
 	indexer: Option<(usize, usize, usize)>,
@@ -18023,7 +18077,7 @@ impl<'a> Builder<'a> {
 			let known = rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>().join(", ");
 			RecipeError::new(format!("architecture {architecture:?} is not in the table; the table knows {known}"))
 		})?;
-		let mut builder = Self { file, architecture, rope: row.rope, delta_activation: row.delta_activation, delta_gates: row.delta_gates, delta_norms: row.delta_norms, ple_math: row.ple_math, feed_forward_activation: row.feed_forward_activation, expert_activation: row.expert_activation, expert_scoring: row.expert_scoring, expert_renormalize: row.expert_renormalize, expert_scale: row.expert_scale, expert_shared: row.expert_shared, expert_shared_gate: row.expert_shared_gate, conventions: row.conventions.clone(), plan: Binding::default() };
+		let mut builder = Self { file, architecture, rope: row.rope, delta_activation: row.delta_activation, delta_gates: row.delta_gates, delta_norms: row.delta_norms, ple_math: row.ple_math, feed_forward_activation: row.feed_forward_activation, formula: row.formula, expert_activation: row.expert_activation, expert_scoring: row.expert_scoring, expert_renormalize: row.expert_renormalize, expert_scale: row.expert_scale, expert_shared: row.expert_shared, expert_shared_gate: row.expert_shared_gate, conventions: row.conventions.clone(), plan: Binding::default() };
 		let dimensions = builder.dimensions()?;
 		let blocks = builder.integer("block_count")?;
 		let embedding = builder.tensor("token_embd.weight", "the embedding")?;
@@ -18038,7 +18092,7 @@ impl<'a> Builder<'a> {
 			model = model.e(file.float_at(&builder.key(key))?);
 		}
 		model = model.embed(vocabulary, dimensions.width);
-		if matches!(architecture, "gemma3" | "gemma4") {
+		if builder.formula.embedding_scaled {
 			model = model.scale((dimensions.width as f64).sqrt());
 		}
 		// The gather addresses rows of the file's own layout, so the block's
@@ -18074,6 +18128,7 @@ impl<'a> Builder<'a> {
 			};
 			let branch = builder.post(layer, "ffn", branch, &dimensions)?;
 			model = builder.close(model, branch, &dimensions);
+			if dimensions.token_input != 0 { model = builder.token_input(model, layer, &dimensions)?; }
 			let scale_name = format!("blk.{layer}.layer_output_scale.weight");
 			let scale = match builder.convention("layer-output-scale")? {
 				"none" => None,
@@ -18241,6 +18296,7 @@ impl<'a> Builder<'a> {
 			}
 		};
 		let feed_forward = self.layer_integers("feed_forward_length", layers)?;
+		let token_input = self.integer_or("embedding_length_per_layer_input", 0)?;
 		require(experts.is_some() || feed_forward.is_some(), "the architecture names neither a feed-forward width nor experts")?;
 		let hyper = if self.present("hyper_connection.count") { Some((self.integer("hyper_connection.count")?, self.integer("hyper_connection.low_rank")?)) } else { None };
 		let indexer = if self.present("attention.indexer.head_count") {
@@ -18249,7 +18305,7 @@ impl<'a> Builder<'a> {
 			None
 		};
 		let compression = if indexer.is_some() { self.file.indices_at(&self.key("attention.compress_ratios"))? } else { Vec::new() };
-		Ok(Dimensions { width, heads, kv, head, rope_dims, rope_base, swa, window, shortconv, interval, delta, feed_forward, experts, hyper, indexer, compression })
+		Ok(Dimensions { width, heads, kv, head, rope_dims, rope_base, swa, window, shortconv, interval, delta, feed_forward, token_input, experts, hyper, indexer, compression })
 	}
 	/// The named tensor, which `role` reads, marked as read.
 	fn tensor(&mut self, name: &str, role: &str) -> Result<GgufTensor> {
@@ -18378,12 +18434,13 @@ impl<'a> Builder<'a> {
 		let factors = factors || matches!(scaling, RopeScaling::Linear(_));
 		block = block.rope(self.rope, rope_dims, rope_base);
 		if let RopeScaling::Yarn(factor, context) = scaling { block = block.yarn(factor, context, YARN_FAST, YARN_SLOW); }
-		let attn_factor = rope_attn_factor(self.file, self.architecture);
+		let (attn_factor, formula) = (rope_attn_factor(self.file, self.architecture), self.formula);
 		block = block.edit(|model| {
 			let Operation::Attention(attention) = &mut model.blocks.last_mut().unwrap().operation else { unreachable!() };
 			attention.window = if dimensions.swa[layer] { dimensions.window } else { 0 };
 			attention.factors = factors;
 			attention.attn_factor = attn_factor;
+			(attention.unscaled, attention.values_normalized) = (formula.attention_unscaled, formula.values_normalized);
 		});
 		if let Some((index_heads, index_width, top_k)) = dimensions.indexer {
 			let block_size = dimensions.compression.get(layer).copied().filter(|ratio| *ratio != 0).unwrap_or(1);
@@ -18615,6 +18672,33 @@ impl<'a> Builder<'a> {
 			}
 		}
 		Ok(())
+	}
+	/// The residual that adds the input each token gives block `index`: the gated stream times
+	/// that input, projected back and normalized. The file holds one table and one projection for all blocks.
+	fn token_input(&mut self, model: Model, index: usize, dimensions: &Dimensions) -> Result<Model> {
+		let (width, inputs, layers) = (dimensions.width, dimensions.token_input, dimensions.heads.len());
+		let name = |suffix: &str| format!("blk.{index}.{suffix}");
+		let role = format!("block {index} token input");
+		let gate = self.projection(&name("inp_gate.weight"), &role, width, inputs)?;
+		self.mapped(vec![gate]);
+		let row = checked_mul(inputs, layers, "token input row")?;
+		let table = self.tensor("per_layer_token_embd.weight", &role)?;
+		require(table.shape.len() == 2 && table.shape[0] as usize == row, format!("{} has shape {:?}; {layers} blocks take {inputs} values each", table.name, table.shape))?;
+		let vocabulary = table.shape[1] as usize;
+		self.mapped(vec![table]);
+		let projection = self.tensor("per_layer_model_proj.weight", &role)?;
+		require(projection.shape == [width as u64, row as u64], format!("{} has shape {:?}; {role} requires [{width}, {row}]", projection.name, projection.shape))?;
+		self.mapped(vec![projection.rows(index * inputs, inputs)?.view()?]);
+		self.whole("per_layer_proj_norm.weight", &role)?;
+		let output = self.projection(&name("proj.weight"), &role, inputs, width)?;
+		self.mapped(vec![output]);
+		self.whole(&name("post_norm.weight"), &role)?;
+		let input = TokenInput { width: inputs, rows: checked_mul(layers, vocabulary, "token input rows")?, hash: RowHash::part_of_token(index, layers, vocabulary)? };
+		let product = Block::of(Operation::Product(
+			ProductBranch { blocks: vec![layer(inputs).gelu()], exclusions: 0 },
+			ProductBranch { blocks: vec![Block::of(Operation::TokenInput(input))], exclusions: 0 },
+		));
+		Ok(model.res([product, layer(width).norm(rms)]))
 	}
 	/// One per-layer embedding and the plan of its host table, key and value
 	/// projections, grouped normalization scales, and dilated depthwise taps.
@@ -19385,7 +19469,7 @@ fn conventional_plan(file: &Gguf, model: &Model) -> Result<Binding> {
 	let architecture = file.value("general.architecture").and_then(GgufValue::text).unwrap_or("");
 	let row = architectures()?.into_iter().find(|row| row.name == architecture).ok_or_else(|| RecipeError::new(format!("architecture {architecture:?} is absent from Cargo.toml")))?;
 	let rope = row.rope;
-	let mut builder = Builder { file, architecture, rope, delta_activation: None, delta_gates: None, delta_norms: None, ple_math: None, feed_forward_activation: None, expert_activation: None, expert_scoring: None, expert_renormalize: None, expert_scale: None, expert_shared: None, expert_shared_gate: None, conventions: row.conventions.clone(), plan: Binding::default() };
+	let mut builder = Builder { file, architecture, rope, delta_activation: None, delta_gates: None, delta_norms: None, ple_math: None, feed_forward_activation: None, formula: Formula::default(), expert_activation: None, expert_scoring: None, expert_renormalize: None, expert_scale: None, expert_shared: None, expert_shared_gate: None, conventions: row.conventions.clone(), plan: Binding::default() };
 	builder.plan_model(model)?;
 	builder.plan.mark_unread(file);
 	Ok(builder.plan)
@@ -19736,6 +19820,7 @@ impl Builder<'_> {
 			let (q_norm, k_norm) = named.q_norm.as_deref().zip(named.k_norm.as_deref()).ok_or_else(|| RecipeError::new(format!("{role} normalizes its queries and keys, and names no scale tensors for them")))?;
 			let mut scales = self.scale(q_norm, &role, head, heads, &order)?;
 			scales.extend(self.scale(k_norm, &role, head, kv, &order)?);
+			if attention.values_normalized { scales.extend(vec![Plane::Owned { name: format!("value scale of {role}"), values: vec![1.0; head] }; kv]); }
 			self.slot(scales);
 		}
 		if attention.factors {
@@ -21242,6 +21327,7 @@ fn graph_part(graph: &Graph, start: usize, end: usize) -> Result<Graph> {
 		rank: graph.rank,
 		hyper_gate: graph.hyper_gate.clone(),
 		hyper_mean: graph.hyper_mean,
+		embedded: graph.embedded,
 		stored: graph.stored[start..end].to_vec(),
 		requantize: graph.requantize[start..end].to_vec(),
 		input: if start == 0 { graph.input } else { graph.nodes[start - 1].output },
@@ -22450,6 +22536,8 @@ struct Graph {
 	hyper_gate: Option<HyperGateBlocks>,
 	/// The lane mean the active hyper-connection scales its read by.
 	hyper_mean: f64,
+	/// The output of the block that embeds the tokens, which later blocks read again.
+	embedded: Option<(i32, Shape)>,
 	block_frozen: bool,
 	/// The precision the block being lowered named for its other ops, if any.
 	block_precision: Option<Compute>,
@@ -22495,6 +22583,7 @@ impl Graph {
 			rank: 0,
 			hyper_gate: None,
 			hyper_mean: 0.0,
+			embedded: None,
 			state: TrainingState::default(),
 			block_index: 0,
 			block_kind: "",
@@ -22574,7 +22663,7 @@ fn encode_graph_storage(graph: &mut Graph, config: Config) -> Result<()> {
 }
 fn sequential_operation(operation: &Operation) -> bool {
 	match operation {
-		Operation::Conv(..) | Operation::Pool(..) | Operation::Attention(..) | Operation::Dconv(..) | Operation::Delta(..) | Operation::Ple(..) | Operation::Last | Operation::Recur(..) => true,
+		Operation::Conv(..) | Operation::Pool(..) | Operation::Attention(..) | Operation::Dconv(..) | Operation::Delta(..) | Operation::Ple(..) | Operation::TokenInput(..) | Operation::Last | Operation::Recur(..) => true,
 		Operation::Residual(parts) | Operation::Ensemble(parts) | Operation::MoeBlocks(_, parts) => parts.iter().any(|part| sequential_operation(&part.operation)),
 		Operation::Product(left, right) => left.blocks.iter().chain(&right.blocks).any(|part| sequential_operation(&part.operation)),
 		Operation::Hyper(_, _, blocks, _, _) => blocks.iter().any(|block| sequential_operation(&block.operation)),
@@ -22604,6 +22693,7 @@ fn compile(model: &Model, data: &Prepared, targets: &[f64], rows: usize, gpu: &'
 		graph.block_kind = block.operation.name();
 		graph.block_frozen = block.frozen;
 		lower_block(&mut graph, block, model.blocks.len(), data, targets, rows, gpu, config)?;
+		if matches!(block.operation, Operation::Embed(..)) { graph.embedded = Some((graph.source, graph.output)); }
 	}
 	graph.block_frozen = false;
 	graph.block_precision = None;
@@ -22806,6 +22896,7 @@ fn lower_block(graph: &mut Graph, block: &Block, total: usize, data: &Prepared, 
 		Operation::ChannelScale(period, values) => lower_channel_scale(graph, *period, values)?,
 		Operation::Delta(delta) => lower_delta(graph, *delta, config)?,
 		Operation::Ple(ple) => lower_ple(graph, ple, config)?,
+		Operation::TokenInput(input) => lower_token_input(graph, input, config)?,
 		Operation::Attention(attention) => lower_attention(graph, *attention, block.qk)?,
 		Operation::Rnn(width) => lower_scan(graph, *width, 1)?,
 		Operation::Gru(width) => lower_scan(graph, *width, 3)?,
@@ -23416,6 +23507,36 @@ fn lower_channel_scale(graph: &mut Graph, period: usize, values: &[u64]) -> Resu
 	program.op(ScalarOpcode::Multiply, x, scale);
 	push_program(graph, -2, &initial, program)
 }
+/// Gathers the rows a token addresses in a table the host keeps. The lookup reads the ids
+/// there, so it names no device source; the hash rides beside the node as program words.
+fn lower_lookup(graph: &mut Graph, hash: &RowHash, output: Shape, argument: [f64; 9]) -> Result<()> {
+	hash.validate()?;
+	let (program_offset, words) = (graph.programs.len(), hash.words());
+	let program_count = words.len().div_ceil(3);
+	graph.programs.extend(words);
+	graph.programs.resize(program_offset + program_count * 3, 0.0);
+	reset(graph, -2, Shape { channels: 1, length: output.length });
+	push_node(graph, Primitive::Lookup, output, 0, argument, -2)?;
+	if let Some(node) = graph.nodes.last_mut() {
+		(node.program_offset, node.program_count) = (program_offset, program_count);
+	}
+	Ok(())
+}
+fn lower_token_input(graph: &mut Graph, input: &TokenInput, config: Config) -> Result<()> {
+	let (embedded, shape) = graph.embedded.ok_or_else(|| RecipeError::new("a token input reads the embedding, and no block before it embeds the tokens"))?;
+	require(input.width != 0 && input.hash.heads() == 1 && input.hash.rows() <= input.rows, format!("a token input of {} channels does not fit its table of {} rows", input.width, input.rows))?;
+	let gathered = Shape { channels: input.width, length: shape.length };
+	lower_lookup(graph, &input.hash, gathered, [1.0, input.width as f64, input.rows as f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])?;
+	lower_activation(graph, Activation::Scale((input.width as f64).sqrt().to_bits()), config)?;
+	let token = graph.source;
+	reset(graph, embedded, shape);
+	lower_project(graph, input.width)?;
+	lower_activation(graph, Activation::Scale((shape.channels as f64).sqrt().recip().to_bits()), config)?;
+	lower_normalize(graph, BlockNormalization::Rms, input.width, input.width)?;
+	let projected = graph.source;
+	binary(graph, projected, token, gathered, ScalarOpcode::Add)?;
+	lower_activation(graph, Activation::Scale(std::f64::consts::FRAC_1_SQRT_2.to_bits()), config)
+}
 fn lower_ple(graph: &mut Graph, ple: &PleBlock, config: Config) -> Result<()> {
 	let math = ple.math.ok_or_else(|| RecipeError::new("ple names no normalization, gate, or convolution math; call ple_math"))?;
 	let (stream, shape) = (graph.source, graph.output);
@@ -23428,18 +23549,8 @@ fn lower_ple(graph: &mut Graph, ple: &PleBlock, config: Config) -> Result<()> {
 	require(shape.channels != 0 && shape.channels % lanes == 0, format!("per-layer embedding stream of {} does not split into {lanes} lanes", shape.channels))?;
 	let channels = shape.channels / lanes;
 	let gathered = Shape { channels: checked_mul(ple.heads, ple.width, "per-layer embedding width")?, length: shape.length };
-	// The lookup reads the ids on the host, so it names no device source; the
-	// hash rides beside the node as program words.
-	let (program_offset, words) = (graph.programs.len(), ple.hash.words());
-	let program_count = words.len().div_ceil(3);
-	graph.programs.extend(words);
-	graph.programs.resize(program_offset + program_count * 3, 0.0);
-	reset(graph, -2, Shape { channels: 1, length: shape.length });
 	let argument = [ple.heads as f64, ple.width as f64, ple.rows as f64, ple.kernel as f64, ple.dilation as f64, 0.0, 0.0, 0.0, 0.0];
-	push_node(graph, Primitive::Lookup, gathered, 0, argument, -2)?;
-	if let Some(node) = graph.nodes.last_mut() {
-		(node.program_offset, node.program_count) = (program_offset, program_count);
-	}
+	lower_lookup(graph, &ple.hash, gathered, argument)?;
 	let rows = graph.source;
 	lower_project(graph, shape.channels)?;
 	lower_normalize(graph, math.key_norm, channels, shape.channels)?;
@@ -23602,7 +23713,7 @@ fn lower_delta(graph: &mut Graph, delta: DeltaBlock, config: Config) -> Result<(
 /// projection when selected. The input projection carries the query, key,
 /// and value planes, then any indexer planes.
 fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<BlockNormalization>) -> Result<()> {
-	let AttentionBlock { mut heads, width, mut keys, mut values, rope, yarn, index, project, window, factors, unscaled, attn_factor } = attention;
+	let AttentionBlock { mut heads, width, mut keys, mut values, rope, yarn, index, project, window, factors, unscaled, values_normalized, attn_factor } = attention;
 	let ordinary_precision = graph.block_precision;
 	require(window == 0 || graph.output.length <= window, format!("attention sliding window is {window}, but this graph has {} positions; contexts beyond the window need the sliding mask", graph.output.length))?;
 	require(window == 0 || index.is_none(), "sliding attention and sparse indexing cannot share one block")?;
@@ -23636,8 +23747,9 @@ fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<Bloc
 	if let Some(normalization) = qk {
 		graph.block_precision = graph.block_qk_precision.or(ordinary_precision);
 		// The projection lays the queries and keys out ahead of the values, so the
-		// normalized span stops at the value plane and each head owns one group.
-		lower_normalize(graph, normalization, width, checked_mul(width, checked_add(heads, keys, "attention query and key heads")?, "attention query and key span")?)?;
+		// normalized span stops at the value plane, or covers it, and each head owns one group.
+		let normalized = checked_add(heads, checked_add(keys, if values_normalized { values } else { 0 }, "normalized key and value heads")?, "normalized attention heads")?;
+		lower_normalize(graph, normalization, width, checked_mul(width, normalized, "normalized attention span")?)?;
 		graph.block_precision = ordinary_precision;
 	}
 	if let Some((layout, dims, base)) = rope {
@@ -24143,6 +24255,17 @@ fn lower_recur(graph: &mut Graph, parts: &[Block], _total: usize, data: &Prepare
 /// Counts estimator blocks at every nesting level. Saved predictor programs are
 /// stored once for each estimator and output target channel, so this count must
 /// follow the same recursive lowering order as residual, ensemble, and mixture branches.
+/// The values of the tables a block reads from the host or packed, which no parameter span holds.
+fn table_values(block: &Block) -> usize {
+	match &block.operation {
+		Operation::Embed(vocabulary, width) => vocabulary.saturating_mul(*width),
+		Operation::Ple(ple) => ple.table(),
+		Operation::TokenInput(input) => input.rows.saturating_mul(input.width),
+		Operation::Residual(parts) | Operation::Ensemble(parts) | Operation::MoeBlocks(_, parts) | Operation::Hyper(_, _, parts, _, _) => parts.iter().map(table_values).sum(),
+		Operation::Product(left, right) => left.blocks.iter().chain(&right.blocks).map(table_values).sum(),
+		_ => 0,
+	}
+}
 fn estimator_count(block: &Block) -> usize {
 	match &block.operation {
 		Operation::Estimator(_) => 1,
