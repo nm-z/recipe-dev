@@ -371,7 +371,8 @@ fn main() {
 
 /// A sum over every stored weight format, one position alone and a window of 39
 /// (a whole panel of 32, a group of four and three single positions), against the
-/// decoded weights summed in f64. The scales are 2^-10; every other bit is random.
+/// decoded weights summed in f64. A filter one position wide is the projection that keeps
+/// the positions of a bare input. The scales are 2^-10; every other bit is random.
 fn check_packed_windows(report: &mut Report, work: &Path) {
 	const TERMS: usize = 1024;
 	const ROWS: usize = 37;
@@ -431,7 +432,7 @@ fn check_packed_windows(report: &mut Report, work: &Path) {
 		let weights = file.values(tensor).expect("cannot decode a packed tensor");
 		let plan = file.plan().node(&[tensor.clone()]);
 		// A narrow model rounds each weight and result to 11 bits.
-		let (model, unit) = if name == "q4k narrow" { (recipe.model().no(bias).layer(ROWS).fp(16), 1e-3) } else { (recipe.model().no(bias).layer(ROWS).fp(32), 1e-6) };
+		let (model, unit) = if name == "q4k narrow" { (recipe.model().no(bias).conv(ROWS, 1).fp(16), 1e-3) } else { (recipe.model().no(bias).conv(ROWS, 1).fp(32), 1e-6) };
 		for length in [1, 39] {
 			let input = (0..TERMS * length).map(|_| (random() % 129) as f64 / 64.0 - 1.0).collect::<Vec<_>>();
 			let got = file.infer(&model, &plan, &input, TERMS);
