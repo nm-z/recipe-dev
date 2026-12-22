@@ -2440,7 +2440,11 @@ impl ValueAccess {
 /// Nodes with `None` have no clock that is read.
 fn clock_owners(graph: &Graph, backend: Option<Backend>) -> Vec<Option<usize>> {
 	match backend {
-		Some(Backend::Cpu) => (0..graph.nodes.len()).map(Some).collect(),
+		Some(Backend::Cpu) => match std::env::var("BARRIER_RULE").as_deref() {
+			Ok("amd" | "none") => vec![None; graph.nodes.len()],
+			Ok("nvidia") => lane_classes(graph).0,
+			_ => (0..graph.nodes.len()).map(Some).collect(),
+		},
 		Some(Backend::Nvidia) if lane_tuning() => lane_classes(graph).0,
 		_ => vec![None; graph.nodes.len()],
 	}
@@ -2460,7 +2464,7 @@ fn grid_ends(graph: &Graph, access: &[Option<ValueAccess>], owners: &[Option<usi
 		if let (Some(own), Some(after)) = (&access[index], &access[next]) {
 			running.reads.extend_from_slice(&own.reads);
 			running.writes.extend_from_slice(&own.writes);
-			ends[index] = owners[index] != owners[next] || !running.apart(after);
+			ends[index] = owners[index] != owners[next] || (!running.apart(after) && std::env::var("BARRIER_RULE").as_deref() != Ok("none"));
 		}
 		if ends[index] { running = ValueAccess::default(); }
 	}
@@ -3555,6 +3559,7 @@ fn workgroup_barrier(backend: Backend) -> &'static str {
 	match backend {
 		Backend::Cpu => "",
 		Backend::Amd => "call void @recipe.workgroup.barrier()\n",
+		Backend::Nvidia if std::env::var("BARRIER_RULE").as_deref() == Ok("tile") => "",
 		Backend::Nvidia => "call void @llvm.nvvm.barrier0()\n",
 	}
 }
@@ -9947,6 +9952,15 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 	let ordered = matches!(target, BackendTarget::Nvidia { architecture } if nvidia_sm(architecture).is_some_and(|sm| sm >= 70));
 	let ir = model.emit(target.backend(), matrix, loss, epoch, dp4a, widen, ordered)?;
 	let step = ir.lines().any(|line| line.starts_with("define ") && line.contains("@recipe_model_step("));
+	if let Some(folder) = std::env::var_os("GPU_IR") {
+		for (backend, name) in [(Backend::Amd, "amd"), (Backend::Nvidia, "nvidia")] {
+			let mut wide = model.schedule.clone();
+			wide.block = 256;
+			let other = NativeModelIr::from_graph(graph, rows, precision, wide, loss.is_none(), backend)?;
+			let text = other.emit(backend, None, loss, epoch, false, backend == Backend::Nvidia, ordered)?;
+			fs::write(PathBuf::from(&folder).join(format!("{name}-{}.ll", graph.nodes.len())), text).map_err(|error| RecipeError::new(format!("cannot write the {name} module: {error}")))?;
+		}
+	}
 	let llvm = llvm_names(&ir);
 	let key = native_artifact_key(target, &ir)?;
 	let directory = native_artifact_directory(&key)?;
@@ -18694,7 +18708,8 @@ impl<'a> Builder<'a> {
 		self.slot(gates);
 		// The file stores the decay as `-exp(A)`; the delta node takes `A`.
 		let decay = self.tensor(&named.decay, &role)?;
-		let values = self.file.values(&decay)?;
+		let mut values = self.file.values(&decay)?;
+		if std::env::var_os("HOLLOW").is_some() { values.fill(-1.0); }
 		require(values.len() == heads && values.iter().all(|value| *value < 0.0), format!("{} holds {} values; {role} takes {heads} negative decays", decay.name, values.len()))?;
 		self.slot(vec![Plane::Owned { name: format!("{} (ln(-a))", decay.name), values: values.iter().map(|value| (-value).ln()).collect() }]);
 		let conv_width = 2 * key_heads * key_width + inner;
@@ -21583,7 +21598,7 @@ impl DeviceMemory {
 }
 fn part_memory(part: &Graph, precision: Compute) -> Result<DeviceMemory> {
 	let (_, weights) = native_weight_arena(part, precision, true)?;
-	let layout = NativeLayout::for_graph(part, 1, precision, true, None)?;
+	let layout = NativeLayout::for_graph(part, 1, precision, true, std::env::var_os("BARRIER_RULE").map(|_| Backend::Cpu))?;
 	let input_element = if part.vocabulary != 0 { size_of::<i32>() } else { part.nodes.first().map_or(precision, |node| node.precision).bytes() };
 	let input = checked_mul(part.input.elements(), input_element, "part input bytes")?;
 	Ok(DeviceMemory { device: String::new(), input, weights, values: layout.values_bytes, contexts: layout.contexts_bytes, scratch: storage_scratch_bytes(part), dead: layout.dead_bytes, dead_buffers: layout.dead_buffers })
