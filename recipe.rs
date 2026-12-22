@@ -12155,7 +12155,6 @@ mod ngram {
 	pub struct Ngram<'a> {
 		model: &'a Gguf,
 		table: GgufTensor,
-		taps: Vec<f64>,
 		hash: RowHash,
 		layer: usize,
 		kernel: usize,
@@ -12164,14 +12163,8 @@ mod ngram {
 	}
 
 	impl<'a> Ngram<'a> {
-		pub(super) fn new(model: &'a Gguf) -> Result<Self> {
-			let mut table = Self::layout(model)?;
-			let name = model.value("ngram.conv").and_then(GgufValue::text).unwrap_or("ngram.conv");
-			table.taps = model.tensor(name).map(|tensor| model.values(tensor)).transpose()?.unwrap_or_default();
-			Ok(table)
-		}
 		/// Read the table and hash description without decoding any tensor values.
-		fn layout(model: &'a Gguf) -> Result<Self> {
+		pub(super) fn new(model: &'a Gguf) -> Result<Self> {
 			let integer = |key: &str| model.value(key).and_then(GgufValue::integer);
 			let named = |key: &str, fallback| model.value(key).and_then(GgufValue::text).unwrap_or(fallback);
 			let architecture = model.value("general.architecture").and_then(GgufValue::text).unwrap_or("");
@@ -12233,12 +12226,12 @@ mod ngram {
 			let (width, rows) = (table.shape[0] as usize, table.shape[1] as usize);
 			require(width != 0 && hash.rows() <= rows, format!("n-gram table {name:?} holds {rows} rows of {width}, the hash reaches row {}", hash.rows()))?;
 			require(kernel != 0, "n-gram convolution kernel must be positive")?;
-			Ok(Self { model, table, taps: Vec::new(), hash, layer, kernel, width, rows })
+			Ok(Self { model, table, hash, layer, kernel, width, rows })
 		}
 		pub(super) fn report(model: &'a Gguf) -> Result<Option<NgramReport>> {
 			let architecture = model.value("general.architecture").and_then(GgufValue::text).unwrap_or("");
 			if model.value("ngram.heads").is_none() && model.value(&format!("{architecture}.ple.ngram_size")).is_none() { return Ok(None); }
-			let table = Self::layout(model)?;
+			let table = Self::new(model)?;
 			Ok(Some(NgramReport {
 				table: table.table, ngram_size: table.hash.ngram, heads_per_ngram: table.hash.per_order,
 				layer: table.layer, kernel: table.kernel, head_offsets: table.hash.offsets, head_vocab_sizes: table.hash.vocabularies,
@@ -12252,8 +12245,7 @@ mod ngram {
 		pub fn width(&self) -> usize {
 			self.hash.heads() * self.width
 		}
-		/// The block the gathered vector is added to the stream before, or the layer
-		/// a per-layer embedding block sits at.
+		/// The layer the per-layer embedding block sits at.
 		pub fn layer(&self) -> usize {
 			self.layer
 		}
@@ -12265,27 +12257,9 @@ mod ngram {
 		pub fn hash(&self) -> &RowHash {
 			&self.hash
 		}
-		/// The mapped table bytes one token reads, over every convolved position.
+		/// The mapped table bytes one token reads.
 		pub fn bytes(&self) -> usize {
-			self.hash.heads() * (self.table.bytes / self.rows) * self.taps.len().max(1)
-		}
-		/// The devices for the blocks before `ngram.layer` and from that layer on.
-		/// One selected device runs both ranges; two selected devices place the
-		/// table-consuming range on the second device.
-		fn placed(&self) -> Result<(&'static Gpu, &'static Gpu)> {
-			let devices = selected_gpus()?;
-			let named = match std::env::var("RECIPE_DEVICE") {
-				Ok(selection) => device_names(&selection)?.len(),
-				Err(_) => 1,
-			};
-			require(named <= 2, format!("an n-gram placement names the device before block {} and the device from it on, so at most two; {named} are selected", self.layer))?;
-			require(devices.len() == named, format!("an n-gram placement of {named} devices needs multi-device; the selection resolved to {}", devices.len()))?;
-			Ok((devices[0], devices[devices.len() - 1]))
-		}
-		/// The resolved devices for the two n-gram inference ranges, in order.
-		pub fn placement(&self) -> Vec<String> {
-			let (before, from) = self.placed().unwrap_or_else(|error| panic!("{error}"));
-			vec![before.name.clone(), from.name.clone()]
+			self.hash.heads() * (self.table.bytes / self.rows)
 		}
 		/// The mapped table: its name, its rows, and the bytes of one row.
 		pub fn table(&self) -> (&str, usize, usize) {
@@ -12316,46 +12290,6 @@ mod ngram {
 			(0..ids.len()).try_fold(Vec::with_capacity(ids.len() * self.width()), |mut values, position| {
 				values.extend(self.gather(ids, position)?);
 				Ok(values)
-			})
-		}
-		/// The vector the last token of `ids` adds to the stream: its gathered rows,
-		/// or the `ngram.conv` taps applied across the positions ending at it.
-		pub fn inject(&self, ids: &[u32]) -> Result<Vec<f64>> {
-			let last = ids.len().checked_sub(1).ok_or_else(|| RecipeError::new("an n-gram injection reads at least one token"))?;
-			if self.taps.is_empty() {
-				return self.gather(ids, last);
-			}
-			let mut injected = vec![0.0; self.width()];
-			for (tap, position) in self.taps.iter().rev().zip((0..=last).rev()) {
-				for (value, row) in injected.iter_mut().zip(self.gather(ids, position)?) {
-					*value += tap * row;
-				}
-			}
-			Ok(injected)
-		}
-		/// Inference with the gathered vector added to the stream: the blocks before
-		/// `ngram.layer` run on the first selected device, the gather and the addition
-		/// stay on the host that holds the table, and the remaining blocks run on the last.
-		pub fn infer(&self, path: impl AsRef<Path>, input: &[f64], ids: &[u32]) -> Vec<f64> {
-			self.decode(path.as_ref(), input, ids).unwrap_or_else(|error| panic!("{error}"))
-		}
-		fn decode(&self, path: &Path, input: &[f64], ids: &[u32]) -> Result<Vec<f64>> {
-			let path = resolve_path(path)?;
-			let (before, from) = self.placed()?;
-			let injected = self.inject(ids)?;
-			bundle::run_infer(&path, input, |stored, samples| {
-				let graph = materialize_saved_graph(stored, samples, before, Config::load()?)?;
-				let (head, tail) = split_at_block(&graph, self.layer)?;
-				let mut statistics = 0;
-				let mut stream = match &head {
-					Some(head) => forward_part(head, samples, samples, before, stored, &mut statistics)?,
-					None => samples.to_vec(),
-				};
-				require(stream.len() == injected.len(), format!("block {} takes {} values, the n-gram table gathers {}", self.layer, stream.len(), injected.len()))?;
-				for (value, added) in stream.iter_mut().zip(&injected) {
-					*value += added;
-				}
-				forward_part(&tail, &stream, samples, from, stored, &mut statistics)
 			})
 		}
 	}
@@ -17201,10 +17135,13 @@ pub const all: Metric = Metric(16);
 pub const dev: Metric = Metric(17);
 /// Capture actual Hyper mixer value buffers in `report.tensors`.
 pub const hc_values: Metric = Metric(18);
+/// Capture actual per-layer embedding value buffers in `report.tensors`.
+pub const ple_values: Metric = Metric(22);
 const GGUF_METADATA: u8 = 19;
 const GGUF_TENSORS: u8 = 20;
 const GGUF_NGRAM: u8 = 21;
 const TENSOR_HYPER: u8 = 1;
+const TENSOR_PLE: u8 = 2;
 /// Lowercase field selectors for `.log(...)`; groups and the uncommon `blck`
 /// and `tile` selectors remain available from the crate root.
 pub mod log {
@@ -17241,7 +17178,7 @@ impl<const N: usize> IntoMetrics for [Metric; N] {
 fn normalize_metrics(metrics: impl IntoIterator<Item = Metric>) -> Vec<Metric> {
 	const ALL: [Metric; 9] = [Run, Time, Epoch, R2, Loss, blck, Score, Choices, Window];
 	const DEV: [Metric; 10] = [Run, Time, Epoch, R2, Loss, blck, tile, Score, Choices, Window];
-	const ORDER: [Metric; 16] = [Run, Time, Epoch, R2, Loss, blck, tile, Score, Choices, Window, chat, debug, hc_values, log::metadata, log::tensors, log::ngram];
+	const ORDER: [Metric; 17] = [Run, Time, Epoch, R2, Loss, blck, tile, Score, Choices, Window, chat, debug, hc_values, ple_values, log::metadata, log::tensors, log::ngram];
 	let mut selected = Vec::new();
 	for metric in metrics {
 		match metric {
@@ -17255,7 +17192,7 @@ fn normalize_metrics(metrics: impl IntoIterator<Item = Metric>) -> Vec<Metric> {
 	metrics
 }
 fn tensor_observation_mask(metrics: &[Metric]) -> u8 {
-	if metrics.iter().any(|metric| metric.0 == hc_values.0) { TENSOR_HYPER } else { 0 }
+	[(hc_values, TENSOR_HYPER), (ple_values, TENSOR_PLE)].iter().filter(|(selector, _)| metrics.iter().any(|metric| metric.0 == selector.0)).fold(0, |mask, (_, family)| mask | family)
 }
 pub const z_score: ZScore = ZScore;
 pub const batch: Batch = Batch;
@@ -23181,44 +23118,6 @@ fn materialize_saved_graph(saved: &bundle::SemanticGraph, samples: &[f64], gpu: 
 	graph.state = saved.state.clone();
 	Ok(graph)
 }
-/// The graph either side of a block boundary: the nodes before `block`, when it
-/// is not the first, and the nodes from it on, whose reads of the boundary node
-/// become reads of the stream the host hands back.
-fn split_at_block(graph: &Graph, block: usize) -> Result<(Option<Graph>, Graph)> {
-	let at = graph.nodes.iter().position(|node| node.block_index >= block).unwrap_or(graph.nodes.len());
-	require(at < graph.nodes.len(), format!("the model has no block {block} to inject before"))?;
-	let boundary = at as i32 - 1;
-	let rebase = |reference: i32| match reference {
-		_ if reference == boundary => Ok(-1),
-		-2 => Ok(-2),
-		_ if reference > boundary => Ok(reference - at as i32),
-		_ => Err(RecipeError::new(format!("block {block} reads node {reference}, which an earlier block holds"))),
-	};
-	let mut tail = graph.clone();
-	tail.nodes = graph.nodes[at..].to_vec();
-	tail.stored = graph.stored[at..].to_vec();
-	tail.requantize = graph.requantize[at..].to_vec();
-	for node in &mut tail.nodes {
-		node.source = rebase(node.source)?;
-		node.second = rebase(node.second)?;
-		if let Some(body) = node.body_start() {
-			*body -= at as f64;
-		}
-	}
-	tail.input = tail.nodes[0].input;
-	if at != 0 { tail.vocabulary = 0; }
-	tail.source = tail.nodes.len() as i32 - 1;
-	let head = (at != 0).then(|| {
-		let mut head = graph.clone();
-		head.nodes.truncate(at);
-		head.stored.truncate(at);
-		head.requantize.truncate(at);
-		head.output = graph.nodes[at - 1].output;
-		head.source = boundary;
-		head
-	});
-	Ok((head, tail))
-}
 /// The tape of one part of a split graph on its device, holding the batch
 /// normalization statistics that follow the parts already made.
 fn range_tape(graph: &Graph, samples: &[f64], tokens: &[f64], gpu: &'static Gpu, precision: Compute, bn_stats: &[f64], statistics: &mut usize, source: Option<&RetainedSource>) -> Result<NativeTape> {
@@ -23227,11 +23126,6 @@ fn range_tape(graph: &Graph, samples: &[f64], tokens: &[f64], gpu: &'static Gpu,
 	tape.inject_bn_stats(bn_stats.get(*statistics..*statistics + count).ok_or_else(|| RecipeError::new("saved batch normalization statistics are incomplete"))?)?;
 	*statistics += count;
 	Ok(tape)
-}
-/// One part of a split graph run forward on its device.
-fn forward_part(graph: &Graph, samples: &[f64], tokens: &[f64], gpu: &'static Gpu, stored: &bundle::SemanticGraph, statistics: &mut usize) -> Result<Vec<f64>> {
-	let tape = range_tape(graph, samples, tokens, gpu, stored.precision, &stored.bn_stats, statistics, None)?;
-	tape.infer(0, tape.positions)
 }
 fn append_graph(graph: &mut Graph, mut part: Graph) -> Result<i32> {
 	let source = graph.source;
@@ -23925,6 +23819,7 @@ fn lower_ple(graph: &mut Graph, ple: &PleBlock, config: Config) -> Result<()> {
 	if let Some(node) = graph.nodes.last_mut() {
 		(node.program_offset, node.program_count) = (program_offset, program_count);
 	}
+	graph.observe("ple_embd", TENSOR_PLE)?;
 	let rows = graph.source;
 	lower_project(graph, shape.channels)?;
 	lower_normalize(graph, math.key_norm, channels, shape.channels)?;
@@ -23954,17 +23849,21 @@ fn lower_ple(graph: &mut Graph, ple: &PleBlock, config: Config) -> Result<()> {
 	let denominator = program.op(ScalarOpcode::Add, one, exponential);
 	program.op(ScalarOpcode::Divide, one, denominator);
 	push_program(graph, -2, &[], program)?;
+	graph.observe("ple_gate", TENSOR_PLE)?;
 	let gate = graph.source;
 	reset(graph, rows, gathered);
 	lower_project(graph, channels)?;
 	push_node(graph, Primitive::Outer, shape, 0, arguments(lanes as f64, 0.0), gate)?;
+	graph.observe("ple_gated_value", TENSOR_PLE)?;
 	let gated = graph.source;
 	lower_normalize(graph, math.output_norm, channels, shape.channels)?;
 	lower_dconv(graph, ple.kernel, ple.dilation)?;
 	lower_activation(graph, math.convolution, config)?;
+	graph.observe("ple_conv_out", TENSOR_PLE)?;
 	let convolved = graph.source;
 	let added = binary(graph, gated, convolved, shape, ScalarOpcode::Add)?;
-	binary(graph, stream, added, shape, ScalarOpcode::Add).map(drop)
+	binary(graph, stream, added, shape, ScalarOpcode::Add)?;
+	graph.observe("ple_out", TENSOR_PLE)
 }
 fn yarn_parameters(factor: f64, context: usize, dims: usize, base: f64, fast: f64, slow: f64, chain: bool) -> Result<(f64, f64, f64)> {
 	require(factor.is_finite() && factor >= 1.0, "yarn factor must be finite and at least one")?;
