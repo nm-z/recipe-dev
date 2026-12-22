@@ -419,15 +419,18 @@ fn write_reference(path: &Path, rows: &[[f64; 2]]) {
 	std::fs::write(path, bytes).expect("cannot write the reference");
 }
 
-/// A scored text spans several windows of positions. Every recorded row must hold the bits a
+/// A scored text spans several windows of positions. Every recorded row must hold the logits a
 /// decode reaches step by step, and the comparison must report distances known in closed form.
 fn check_logit_comparison(report: &mut Report, work: &Path, data: &Data, stepped: &Model, ids: &[u32], steps: &[Vec<f64>]) {
 	let recorded = work.join("scored.bin");
 	let first = score_with("RECIPE_REFERENCE_WRITE", &recorded, ids, stepped, data);
 	let bytes = std::fs::read(&recorded).expect("the scoring pass recorded no reference");
-	let rows = bytes[24..].chunks_exact(28).map(|row| row[12..].chunks_exact(8).map(|value| u64::from_le_bytes(value.try_into().expect("eight bytes"))).collect::<Vec<_>>()).collect::<Vec<_>>();
-	let same = rows.len() == steps.len() && rows.iter().zip(steps).all(|(row, step)| *row == prediction_bits(step));
-	report.record("score_windows_match_steps", same && first.comparison.is_none(), format!("positions={} steps={}", rows.len(), steps.len()));
+	let rows = bytes[24..].chunks_exact(28).map(|row| row[12..].chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().expect("eight bytes"))).collect::<Vec<_>>()).collect::<Vec<_>>();
+	// A window and a step split the keys of one attention sum at different places, so the last bits may differ.
+	let (at, worst) = rows.iter().zip(steps).map(|(row, step)| worst_absolute(row, step)).enumerate().fold((0, 0.0), |worst, (at, error)| if error > worst.1 { (at, error) } else { worst });
+	let largest = steps.iter().flatten().fold(0.0_f64, |largest, value| largest.max(value.abs()));
+	report.record("score_windows_match_steps", rows.len() == steps.len() && worst <= 1e-13 * largest && first.comparison.is_none(),
+		format!("positions={} steps={} worst_abs_err={worst:.3e} at={at} largest_logit={largest:.3}", rows.len(), steps.len()));
 
 	let second = score_with("RECIPE_REFERENCE", &recorded, ids, stepped, data);
 	let compared = second.comparison.as_ref().expect("the scoring pass compared nothing");
