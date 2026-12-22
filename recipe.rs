@@ -2277,11 +2277,11 @@ fn inference_window(graph: &Graph, rows: usize, inference: bool) -> usize {
 	let length = graph.input.length;
 	// Token ids stay whole and are read at the window's first position; a part
 	// that continues another part's stream holds one window of it.
-	let ids = graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather);
+	let ids = graph.vocabulary != 0;
 	let bounded = inference && rows == 1 && (!ids || graph.input.channels == 1)
 		&& graph.nodes.iter().enumerate().all(|(index, node)| {
 			(node.input.length == length || node.input.length == 1) && (node.output.length == length || node.output.length == 1)
-				&& (index == 0 || node.source >= 0 || !ids || (node.source == -2 && matches!(node.op, Primitive::Lookup | Primitive::Recv))) && (node.second != -1 || !ids)
+				&& (index == 0 || node.source >= 0 || !ids || node.op == Primitive::Gather || (node.source == -2 && matches!(node.op, Primitive::Lookup | Primitive::Recv))) && (node.second != -1 || !ids)
 				&& match node.op {
 					// Each position on its own, or a state carried from the window's
 					// first position that the op reads at the window's origin.
@@ -7386,7 +7386,7 @@ impl NativeModelIr {
 	fn emit_pointers(&self, backend: Backend, index: usize, plan: &NodePlan, reverse: bool, ir: &mut String) -> Result<ModelPointers> {
 		let prefix = format!("n{index}");
 		let source = if plan.node.source >= 0 { format!("%{prefix}.source") }
-		else if self.layout.window_positions < self.graph.input.length && self.graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather) {
+		else if self.layout.window_positions < self.graph.input.length && self.graph.vocabulary != 0 {
 			ir.push_str(&format!("%{prefix}.input.begin = zext i32 %begin to i64\n%{prefix}.input = getelementptr i32, {} %samples, i64 %{prefix}.input.begin\n", pointer_type(backend)));
 			format!("%{prefix}.input")
 		} else { "%samples".to_owned() };
@@ -8860,10 +8860,10 @@ fn token_id(value: f64, vocabulary: f64) -> Result<i32> {
 	Ok(value as i32)
 }
 
-/// The positions the first node consumes. A gather reads one token id per input
-/// element; every other opening block reads the input sequence.
+/// The positions of the model input: one for each token id, or the length of the
+/// sequence of values.
 fn graph_positions(graph: &Graph) -> usize {
-	if graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather) { graph.input.elements() } else { graph.input.length }
+	if graph.vocabulary != 0 { graph.input.elements() } else { graph.input.length }
 }
 
 /// The output positions one forward writes, named in the emitted IR.
@@ -17180,7 +17180,7 @@ fn infer_ids(path: &Path, sequences: &[&[u32]], device: &'static Gpu) -> Result<
 	let ids = sequences.concat();
 	let input = vec![0.0; width];
 	let graph = materialize_saved_graph(stored, &input, device, Config::load()?)?;
-	require(graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather), "model does not read token ids: its first block is not an embedding")?;
+	require(graph.vocabulary != 0, "model does not read token ids: its first block is not an embedding")?;
 	let tape = NativeTape::new(&graph, TapeInput::Ids(&ids), &[], &[], device, stored.precision, None)?;
 	tape.inject_bn_stats(&stored.bn_stats)?;
 	tape.forward(ForwardMode::Inference)?;
@@ -21095,9 +21095,10 @@ impl Graph {
 		table
 	}
 }
-/// The graph of every die of a tensor split over `devices`: each holds its share
-/// of the split nodes' weights and the whole of every other node's.
-fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Result<Vec<Graph>> {
+/// The dies of a tensor split over `devices` and the graph of each: it holds its
+/// share of the split nodes' weights and the whole of every other node's. A
+/// device that computes nothing is no die, and a die is known by its place here.
+fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Result<(Vec<&'static Gpu>, Vec<Graph>)> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	// A region saves each die the weights it reads a share of and costs a sum over
 	// the dies. One a position reads few bytes of stays whole on every die,
@@ -21164,7 +21165,7 @@ fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) ->
 			graphs = shard(&plan, &whole)?;
 		}
 	}
-	Ok(graphs)
+	Ok((devices.to_vec(), graphs))
 }
 /// Compiles every graph for its device at once, one thread each, through LLVM
 /// and the driver's own compile; the tapes built next load the cached objects.
@@ -21178,7 +21179,7 @@ fn prepare_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) 
 /// the slots between the dies, the bytes each die holds, and the bytes it sends
 /// the others for one token. No die leads: each takes the whole input, and all
 /// start together.
-fn place_dies(graphs: &[Graph], devices: &'static [&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, Links, Vec<usize>, Vec<usize>)> {
+fn place_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, Links, Vec<usize>, Vec<usize>)> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	for (part, device) in graphs.iter().zip(devices) {
 		let required = part_bytes(part, precision)? as u64;
@@ -21264,7 +21265,7 @@ impl DeviceMemory {
 fn part_memory(part: &Graph, precision: Compute) -> Result<DeviceMemory> {
 	let (_, weights) = native_weight_arena(part, precision, true)?;
 	let layout = NativeLayout::for_graph(part, 1, precision, true, false)?;
-	let input_element = if part.nodes.first().is_some_and(|node| node.op == Primitive::Gather) { size_of::<i32>() } else { part.nodes.first().map_or(precision, |node| node.precision).bytes() };
+	let input_element = if part.vocabulary != 0 { size_of::<i32>() } else { part.nodes.first().map_or(precision, |node| node.precision).bytes() };
 	let input = checked_mul(part.input.elements(), input_element, "part input bytes")?;
 	Ok(DeviceMemory { device: String::new(), input, weights, values: layout.values_bytes, contexts: layout.contexts_bytes, scratch: storage_scratch_bytes(part), dead: layout.dead_bytes, dead_buffers: layout.dead_buffers })
 }
@@ -21419,6 +21420,7 @@ fn graph_part(graph: &Graph, start: usize, end: usize) -> Result<Graph> {
 		stored: graph.stored[start..end].to_vec(),
 		requantize: graph.requantize[start..end].to_vec(),
 		input: if start == 0 { graph.input } else { graph.nodes[start - 1].output },
+		vocabulary: if start == 0 { graph.vocabulary } else { 0 },
 		output: last.output,
 		source: (end - start) as i32 - 1,
 		state: TrainingState::default(),
@@ -21975,13 +21977,13 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 	if tensor && devices.len() > 1 && split.is_empty() {
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
 		let precision = Config::load()?.precision;
-		let graphs = tensor_graphs(&graph, devices, precision)?;
+		let (devices, graphs) = tensor_graphs(&graph, devices, precision)?;
 		if let Some(stem) = export_stem() {
-			export_dies(&stem, &graphs.iter().zip(devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
+			export_dies(&stem, &graphs.iter().zip(&devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
 			end_export();
 		}
-		let (dies, links, resident, movement) = place_dies(&graphs, devices, precision)?;
-		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, moved: movement.iter().sum(), movement, links: Some(links) });
+		let (dies, links, resident, movement) = place_dies(&graphs, &devices, precision)?;
+		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), split: vec![blocks; devices.len()], devices, tapes: vec![dies], resident, moved: movement.iter().sum(), movement, links: Some(links) });
 	}
 	let retained = retained_source(&model.file)?;
 	let (split, ranges, resident, movement, moved) = place_ranges(&graph, "", split, devices, Config::load()?.precision, &[], retained.as_ref())?;
@@ -22633,6 +22635,10 @@ struct Graph {
 	/// bytes, which it decodes into the block's format when the model loads.
 	requantize: Vec<Option<StoredWeight>>,
 	input: Shape,
+	/// The vocabulary the model input's token ids come from, or zero when the
+	/// input holds values. Every die of a split keeps it, whatever node it
+	/// starts with.
+	vocabulary: usize,
 	output: Shape,
 	source: i32,
 	state: TrainingState,
@@ -22682,6 +22688,7 @@ impl Graph {
 			stored: Vec::new(),
 			requantize: Vec::new(),
 			input: shape,
+			vocabulary: 0,
 			output: shape,
 			source: -1,
 			lanes: 0,
@@ -22917,6 +22924,7 @@ fn split_at_block(graph: &Graph, block: usize) -> Result<(Option<Graph>, Graph)>
 		}
 	}
 	tail.input = tail.nodes[0].input;
+	if at != 0 { tail.vocabulary = 0; }
 	tail.source = tail.nodes.len() as i32 - 1;
 	let head = (at != 0).then(|| {
 		let mut head = graph.clone();
@@ -22963,6 +22971,7 @@ fn append_graph(graph: &mut Graph, mut part: Graph) -> Result<i32> {
 			node.program_offset = checked_add(node.program_offset, program_base, "model program offset")?;
 		}
 	}
+	if graph.nodes.is_empty() { graph.vocabulary = part.vocabulary; }
 	graph.parameters.extend(part.parameters);
 	graph.frozen.extend(part.frozen);
 	graph.programs.extend(part.programs);
@@ -23171,6 +23180,7 @@ fn requantize_bound(graph: &mut Graph, index: usize, format: StorageFormat, conf
 static REQUANTIZED: OnceLock<Mutex<std::collections::HashMap<(u16, usize, Vec<(usize, usize, usize, usize, usize)>), (StoredBytes, StoredWeight)>>> = OnceLock::new();
 fn push_node(graph: &mut Graph, op: Primitive, output: Shape, parameters: usize, argument: [f64; 9], second: i32) -> Result<()> {
 	let (source, offset, index) = (graph.source, graph.parameters.len(), graph.nodes.len());
+	if op == Primitive::Gather && index == 0 { graph.vocabulary = argument[0] as usize; }
 	// The block's own suffix for this kind of op, else the run's table.
 	let kind = precision_kind(op, graph.block_kind);
 	let named = if kind.blck() { graph.block_blck_precision } else { graph.block_precision };
@@ -25500,8 +25510,8 @@ impl NativeTape {
 		let (target_buffer, label_count) = encode_targets(targets, output, layout.output_precision)?;
 		let adjoints_bytes = if training { layout.adjoints_bytes.max(1) } else { 1 };
 		let input_adjoint_bytes = if training { checked_mul(samples.len(), layout.input_adjoint_precision.bytes(), "native input adjoint allocation")?.max(1) } else { 1 };
-		// A graph that starts with a gather reads its input as i32 token ids.
-		let vocabulary = graph.nodes.first().filter(|node| node.op == Primitive::Gather).map_or(0.0, |node| node.argument[0]);
+		// Token ids enter as i32.
+		let vocabulary = graph.vocabulary as f64;
 		let token_count = tokens.len();
 		let tokens = Mutex::new(tokens.to_vec());
 		let samples = match (samples, vocabulary > 0.0) {
@@ -26008,13 +26018,13 @@ impl NativeTape {
 		result
 	}
 	/// The runs of the one-row input that the input positions `begin..end`
-	/// occupy: one run of ids for a graph that starts with a gather, and one run
+	/// occupy: one run of ids where the input is token ids, and one run
 	/// per channel otherwise, as the arenas hold a row channel by channel.
 	fn input_runs(&self, begin: u32, end: u32) -> Vec<(usize, usize)> {
 		if self.vocabulary > 0.0 { vec![(begin as usize, (end - begin) as usize)] } else { window_runs(self.input, begin, end) }
 	}
-	/// Replace a run of the input values from element `first`. A graph that
-	/// starts with a gather holds its input as i32 token ids.
+	/// Replace a run of the input values from element `first`. Token ids are
+	/// held as i32.
 	fn write_samples(&self, first: usize, values: &[f64]) -> Result<()> {
 		if self.vocabulary > 0.0 {
 			let ids = values.iter().map(|value| token_id(*value, self.vocabulary).map(i32::to_ne_bytes)).collect::<Result<Vec<_>>>()?;
