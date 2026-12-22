@@ -159,6 +159,7 @@ let model = recipe.model()
 			.width(d)
 			.head(width)
 			.kv(heads).fp(...)
+			.window(positions)
 			.qk(rms|l2)
 			.rope(neox|sections([...])|interleaved([...]), dims, base)
 			.yarn(factor, og_ctx, b_fast, b_slow)
@@ -437,7 +438,7 @@ recipe keys model.gguf
 recipe conventions model.gguf
 ```
 
-GGUF tensor pairing, feed-forward and expert activations, expert routing, delta math, and per-layer embedding math come from the named `[architecture.<name>]` section in `Cargo.toml`. A new architecture needs an explicit `rope-pairs` value (`halves` or `neighbours`). Models with feed-forward or expert blocks name `feed-forward-activation` or `expert-activation`. An expert model also names `expert-scoring` (`softmax` or `sigmoid`) and `expert-renormalize`; declared GGUF metadata overrides those two manifest choices. Gated-delta models name `delta-convolution`, `delta-output`, `delta-qk-norm`, and `delta-value-norm`; per-layer embedding models name their three `ple-*-norm` fields, convolution activation, gate, floor, and width scaling. Unknown names fail instead of taking another architecture's defaults.
+GGUF tensor pairing, feed-forward and expert activations, expert routing, delta math, and per-layer embedding math come from the named `[architecture.<name>]` section in `Cargo.toml`. A new architecture needs an explicit `rope-pairs` value (`halves` or `neighbours`). Models with feed-forward or expert blocks name `feed-forward-activation` or `expert-activation`. An expert model also names `expert-scoring` (`softmax` or `sigmoid`) and `expert-renormalize`; declared GGUF metadata overrides those two manifest choices. Gated-delta models name `delta-convolution`, `delta-output`, `delta-qk-norm`, and `delta-value-norm`; per-layer embedding models name their three `ple-*-norm` fields, convolution activation, gate, floor, and width scaling. Sliding-window models whose files omit them name `global-attention-period` and `sliding-rope-base`. Unknown names fail instead of taking another architecture's defaults.
 
 Each row declares its tensor layout with `attention-gate`, `attention-projection`, `ffn-projection`, `qk-norm`, `rope-factors`, `attention-bias`, `values-from-keys`, `attn-pre-norm`, `attn-post-norm`, `ffn-pre-norm`, `ffn-post-norm`, `layer-output-scale`, `output`, `output-norm`, `selection-bias`, `decay-bias` and `indexer-score-norm`. A dash means the architecture lacks that block. Only `rope-factors`, `layer-output-scale` and `output` allow `optional`. Run `recipe conventions model.gguf` to compare the declarations with the file header. The command exits 1 on disagreement. Model construction requires every declared tensor and checks its shape.
 
@@ -605,7 +606,7 @@ model.memory(&data, positions).*|place().memory()[].*
 .yarn(factor, og_ctx, b_fast, b_slow).scale(direct|chain)       // .yarn(factor, og_ctx, b_fast, b_slow)
 
 delta(heads, kernel)
-	.keys(count, width, tiled)                                  // .keys(count, width)
+	.keys(count, width)
 	.qk(l2|rms)
 	.delta_gates(softplus, sigmoid)
 
