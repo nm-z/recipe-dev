@@ -382,19 +382,31 @@ fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 
 /// Writes fp32 tensors, each with its GGUF dimensions, as a llama checkpoint.
 fn write_dense_checkpoint(path: &Path, tensors: Vec<(&str, Vec<u64>, Vec<f32>)>) {
+	write_checkpoint(path, "llama", &[("attention.layer_norm_epsilon", 0.25)], tensors);
+}
+
+/// Writes fp32 tensors, each with its GGUF dimensions, behind the numbers of one architecture.
+fn write_checkpoint(path: &Path, architecture: &str, numbers: &[(&str, f64)], tensors: Vec<(impl AsRef<str>, Vec<u64>, Vec<f32>)>) {
 	let mut out = b"GGUF".to_vec();
 	out.extend_from_slice(&3u32.to_le_bytes());
 	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
-	out.extend_from_slice(&2u64.to_le_bytes());
+	out.extend_from_slice(&(numbers.len() as u64 + 1).to_le_bytes());
 	gguf_text(&mut out, "general.architecture");
 	out.extend_from_slice(&8u32.to_le_bytes());
-	gguf_text(&mut out, "llama");
-	gguf_text(&mut out, "llama.attention.layer_norm_epsilon");
-	out.extend_from_slice(&12u32.to_le_bytes());
-	out.extend_from_slice(&0.25f64.to_le_bytes());
+	gguf_text(&mut out, architecture);
+	for (key, value) in numbers {
+		gguf_text(&mut out, &format!("{architecture}.{key}"));
+		if value.fract() == 0.0 {
+			out.extend_from_slice(&4u32.to_le_bytes());
+			out.extend_from_slice(&(*value as u32).to_le_bytes());
+		} else {
+			out.extend_from_slice(&12u32.to_le_bytes());
+			out.extend_from_slice(&value.to_le_bytes());
+		}
+	}
 	let mut data = Vec::new();
 	for (name, shape, values) in tensors {
-		gguf_text(&mut out, name);
+		gguf_text(&mut out, name.as_ref());
 		out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
 		for dimension in shape { out.extend_from_slice(&dimension.to_le_bytes()); }
 		out.extend_from_slice(&0u32.to_le_bytes());
@@ -434,6 +446,134 @@ fn rotary_base(work: &Path, report: &mut Report) {
 	let worst = worst_absolute(&got, &[want, -want]) / want;
 	report.record("rotary_fp16_base", worst < 0.03, format!("produced={:?} expected={want:.6} relative_err={worst:.6} tolerance=0.03", got));
 	assert!(worst < 0.03, "fp16 storage changed the rotary base: relative error {worst}");
+}
+
+/// A qwen35 model of two blocks, a delta rule and an attention, with a draft head
+/// behind them, and beside it a head on its own that shares the model's table.
+///
+/// Ids are one-hot over 32 channels, and the output scores id `i` by channel
+/// `i - 1`, so the model counts up through 0..30 wherever its blocks add less than
+/// the id itself. The heads read the hidden stream alone, moved up one channel:
+/// the stream that gave the last id peaks one below it, so the first head expects
+/// the count to go on. The other scores 30 and 31 by the sum of the stream and its
+/// negative, one of which always wins, and the model has no weight for either.
+fn write_draft_checkpoints(path: &Path, refused: &Path) {
+	const WIDTH: usize = 32;
+	let mut seed = 17u32;
+	let mut noise = |shape: [usize; 2], scale: f32| {
+		let values = (0..shape[0] * shape[1]).map(|_| {
+			seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+			((seed >> 16) as f32 / 32768.0 - 1.0) * scale
+		}).collect::<Vec<_>>();
+		(shape.map(|extent| extent as u64).to_vec(), values)
+	};
+	let filled = |shape: &[usize], value: f32| (shape.iter().map(|extent| *extent as u64).collect::<Vec<_>>(), vec![value; shape.iter().product()]);
+	let placed = |shape: [usize; 2], one: &dyn Fn(usize, usize) -> f32| {
+		(shape.map(|extent| extent as u64).to_vec(), (0..shape[0] * shape[1]).map(|cell| one(cell / shape[0], cell % shape[0])).collect::<Vec<_>>())
+	};
+	let same = |left: usize, right: usize| if left == right { 1.0 } else { 0.0 };
+	let mut model = Vec::new();
+	let mut head = Vec::new();
+	for block in 0..3 {
+		let draft = block == 2;
+		let out = if draft { 0.0 } else { 0.1 };
+		let mut tensors = vec![
+			("attn_norm.weight", filled(&[WIDTH], 1.0)),
+			("post_attention_norm.weight", filled(&[WIDTH], 1.0)),
+			("ffn_gate.weight", noise([WIDTH, 64], 0.3)),
+			("ffn_up.weight", noise([WIDTH, 64], 0.3)),
+			("ffn_down.weight", noise([64, WIDTH], out)),
+		];
+		if block == 0 {
+			tensors.extend([
+				("ssm_alpha.weight", noise([WIDTH, 4], 0.3)),
+				("ssm_beta.weight", noise([WIDTH, 4], 0.3)),
+				("ssm_dt.bias", filled(&[4], 0.0)),
+				("ssm_a", filled(&[4], -0.5)),
+				("attn_qkv.weight", noise([WIDTH, 96], 0.3)),
+				("ssm_conv1d.weight", noise([4, 96], 0.5)),
+				("ssm_norm.weight", filled(&[8], 1.0)),
+				("attn_gate.weight", noise([WIDTH, WIDTH], 0.3)),
+				("ssm_out.weight", noise([WIDTH, WIDTH], out)),
+			]);
+		} else {
+			tensors.extend([
+				("attn_q.weight", noise([WIDTH, 64], 0.3)),
+				("attn_k.weight", noise([WIDTH, 16], 0.3)),
+				("attn_v.weight", noise([WIDTH, 16], 0.3)),
+				("attn_output.weight", noise([WIDTH, WIDTH], out)),
+				("attn_q_norm.weight", filled(&[8], 1.0)),
+				("attn_k_norm.weight", filled(&[8], 1.0)),
+			]);
+		}
+		if draft {
+			tensors.extend([
+				("nextn.enorm.weight", filled(&[WIDTH], 1.0)),
+				("nextn.hnorm.weight", filled(&[WIDTH], 1.0)),
+				("nextn.eh_proj.weight", placed([2 * WIDTH, WIDTH], &|row, input| same(input, WIDTH + (row + WIDTH - 1) % WIDTH))),
+				("nextn.shared_head_norm.weight", filled(&[WIDTH], 1.0)),
+			]);
+		}
+		for (name, (shape, values)) in tensors {
+			let named = (format!("blk.{block}.{name}"), shape, values);
+			if draft { head.push(named.clone()); }
+			model.push(named);
+		}
+	}
+	for (name, (shape, values)) in [
+		("token_embd.weight", placed([WIDTH, WIDTH], &same)),
+		("output_norm.weight", filled(&[WIDTH], 1.0)),
+		("output.weight", placed([WIDTH, WIDTH], &|id, channel| if id < 30 { same(channel, (id + 29) % 30) } else { 0.0 })),
+	] {
+		model.push((name.to_owned(), shape, values));
+	}
+	let (shape, values) = placed([WIDTH, WIDTH], &|id, _| match id { 30 => 1.0, 31 => -1.0, _ => 0.0 });
+	head.push(("blk.2.nextn.shared_head_head.weight".to_owned(), shape, values));
+	let numbers = [
+		("block_count", 3.0), ("nextn_predict_layers", 1.0), ("context_length", 256.0), ("embedding_length", 32.0), ("feed_forward_length", 64.0),
+		("attention.head_count", 4.0), ("attention.head_count_kv", 2.0), ("attention.key_length", 8.0), ("attention.value_length", 8.0), ("attention.layer_norm_rms_epsilon", 1e-6),
+		("rope.dimension_count", 8.0), ("rope.freq_base", 10000.5), ("full_attention_interval", 2.0),
+		("ssm.conv_kernel", 4.0), ("ssm.state_size", 8.0), ("ssm.group_count", 4.0), ("ssm.time_step_rank", 4.0), ("ssm.inner_size", 32.0),
+	];
+	write_checkpoint(path, "qwen35", &numbers, model);
+	write_checkpoint(refused, "qwen35", &numbers, head);
+}
+
+/// Drafts change how many windows a reply takes and nothing else: with a head that
+/// is partly right and with one that is always refused, every id and logit is the
+/// one the model gives alone.
+fn draft_head(work: &Path, report: &mut Report) {
+	const POSITIONS: usize = 256;
+	let (path, refused) = (work.join("draft.gguf"), work.join("draft-refused.gguf"));
+	write_draft_checkpoints(&path, &refused);
+	let data = recipe.data(path.to_str().expect("draft path is not UTF-8"));
+	let bound = recipe.gguf(&path).model();
+	let first = (0..150).map(|position| position * 7 % 30).collect::<Vec<u32>>();
+	let requests = |placed: &Placed| {
+		let greedy = |prompt: &[u32]| placed.decode(prompt, &mut recipe.sampler().temperature(0.0), &[], 40);
+		// A prompt of more than one window, a message after its reply, a prompt that
+		// leaves the first one early, and a sampled reply that ends at a stop id.
+		let reply = greedy(&first);
+		let longer = greedy(&[&reply.ids[..], &[3, 1, 4]].concat());
+		let other = greedy(&[&first[..100], &[5, 9, 2]].concat());
+		let sampled = placed.decode(&first, &mut recipe.sampler().temperature(1.0).seed(5), &[11], 40);
+		[reply, longer, other, sampled]
+	};
+	let plain = requests(&recipe.infer().place(bound.model(), &data, POSITIONS, &[]));
+	for (name, head) in [("draft_accepted", &path), ("draft_refused", &refused)] {
+		let placed = recipe.infer().mtp(head).place(bound.model(), &data, POSITIONS, &[]);
+		let memory = placed.memory().iter().map(|part| part.total().expect("the placed memory overflows")).sum::<usize>();
+		let accounted = memory == placed.resident_bytes().iter().sum::<usize>();
+		let replies = requests(&placed);
+		let ids = plain.iter().zip(&replies).all(|(plain, reply)| plain.ids == reply.ids && plain.cached == reply.cached);
+		let worst = plain.iter().zip(&replies).map(|(plain, reply)| worst_absolute(&reply.logits, &plain.logits)).fold(0.0, f64::max);
+		let total = |count: fn(&MtpReport) -> usize| replies.iter().map(|reply| count(&reply.mtp)).sum::<usize>();
+		let (drafted, accepted, verifications) = (total(|mtp| mtp.drafted), total(|mtp| mtp.accepted), total(|mtp| mtp.verifications));
+		let counted = drafted != 0 && if name == "draft_refused" { accepted == 0 } else { accepted != 0 && accepted < drafted };
+		let detail = format!("ids_equal={ids} worst_abs_logit={worst:.9} drafted={drafted} accepted={accepted} verifications={verifications} memory_accounted={accounted}");
+		report.record(name, ids && worst < 1e-4 && counted && accounted, detail.clone());
+		assert!(ids && worst < 1e-4 && counted && accounted, "{name}: {detail}");
+	}
 }
 
 fn check_layer_norm(report: &mut Report, work: &Path) {
@@ -691,6 +831,7 @@ fn main() {
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
+	if std::env::args().any(|argument| argument == "--draft-head") { return draft_head(&work, &mut report); }
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
 		let rescaling = attention_mode == "--attention-rescale";
 		let positions = if rescaling { 2 } else { 4096 };
@@ -730,6 +871,7 @@ fn main() {
 		("--attention-rescale", Some("llamacpp"), "attention_online_fp16_kv_wide_rescale"),
 		("--rotary-base", None, "rotary_chain_fp16_base"),
 		("--rotary-base", Some("check64"), "rotary_direct_fp16_base"),
+		("--draft-head", None, "draft_head"),
 	] {
 		let mut attention_command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
 		attention_command.arg(mode);
