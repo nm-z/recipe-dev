@@ -22263,13 +22263,16 @@ impl Placed {
 		ended.into_iter().chain(stopped).collect::<Result<()>>()?;
 		die_output(tapes, |tape, rows| if last_only { tape.last_column_rows(rows) } else { tape.output(rows.start * tape.output.length, rows.len() * tape.output.length) })
 	}
+	/// A tape that computes output rows: the last range, or any die of a split
+	/// that holds a share of them. A die without one ends in another node.
+	fn output_tape(&self) -> Result<&NativeTape> {
+		self.tapes.last().and_then(|tapes| tapes.iter().rev().find(|tape| !tape.output_rows().is_empty())).ok_or_else(|| RecipeError::new("placement has no output"))
+	}
 	fn output_shape(&self) -> Result<Shape> {
-		let tape = self.tapes.last().and_then(|ranges| ranges.last()).ok_or_else(|| RecipeError::new("placement has no output range"))?;
-		Ok(tape.output)
+		Ok(self.output_tape()?.output)
 	}
 	fn last_logits(&self, predictions: &[f64], begin: u32, end: u32) -> Result<Vec<f64>> {
-		let tape = self.tapes.last().and_then(|ranges| ranges.last()).ok_or_else(|| RecipeError::new("placement has no output range"))?;
-		tape.last_logits(predictions, begin, end)
+		self.output_tape()?.last_logits(predictions, begin, end)
 	}
 	/// Run a window through either a saved semantic pipeline or one directly
 	/// bound GGUF graph, using the placement's persistent range tapes.
@@ -25262,6 +25265,8 @@ struct NativeTape {
 	step: u32,
 	input: Shape,
 	output: Shape,
+	/// The output node, or -2 on a die that computes no output rows.
+	source: i32,
 	nodes: Vec<Node>,
 	storage: Vec<String>,
 	capacity: usize,
@@ -25667,6 +25672,7 @@ impl NativeTape {
 			step,
 			input: graph.input,
 			output: graph.output,
+			source: graph.source,
 			nodes: graph.nodes.clone(),
 			programs: graph.programs.clone(),
 			storage,
@@ -26113,14 +26119,15 @@ impl NativeTape {
 	fn predictions(&self) -> Result<Vec<f64>> {
 		self.output(0, self.rows as usize * self.output.elements())
 	}
-	/// The output channels this tape computes: all of them, or the rows a tensor
-	/// split leaves on this die.
+	/// The output channels this tape computes: all of them, the rows a split
+	/// leaves on this die, or none.
 	fn output_rows(&self) -> std::ops::Range<usize> {
 		let mut last = self.nodes.last();
 		while let Some(node) = last && node.op == Primitive::Send {
 			last = usize::try_from(node.source).ok().and_then(|source| self.nodes.get(source));
 		}
 		match last {
+			_ if self.source < 0 => 0..0,
 			// A value is whole on the die that gathered it.
 			Some(node) if node.op != Primitive::Recv && node.shard.rows.count != 0 => node.shard.rows.first..node.shard.rows.first + node.shard.rows.count,
 			_ => 0..self.output.channels,
