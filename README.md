@@ -600,7 +600,7 @@ model.memory(&data, positions).*|place().memory()[].*
 .yarn(factor, og_ctx, b_fast, b_slow).scale(direct|chain)       // .yarn(factor, og_ctx, b_fast, b_slow)
 
 delta(heads, kernel)
-	.keys(count, width, tiled)                                  // .keys(count, width)
+	.keys(count, width)
 	.qk(l2|rms)
 	.delta_gates(softplus, sigmoid)
 
