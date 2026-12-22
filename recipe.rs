@@ -8139,7 +8139,37 @@ impl NativeModelIr {
 			ir.push_str(&self.emit_requantize(backend, plan)?);
 			names.push(name);
 		}
+		if !names.is_empty() {
+			ir.push_str(&self.emit_source_scale(backend)?);
+		}
 		Ok(ir)
+	}
+	/// The scale a source block stores for its 32 signed codes, or zero where its
+	/// format has no such scale. Q4_0, Q5_0 and Q8_0 codes all fit an int8 block,
+	/// so a block that keeps its scale moves into Q8_0 with every value unchanged.
+	fn emit_source_scale(&self, backend: Backend) -> Result<String> {
+		let pointer = pointer_type(backend);
+		let (mut arms, mut bodies) = (String::new(), String::new());
+		for (index, plan) in self.plans.iter().enumerate() {
+			let Some(source) = &plan.requantize else { continue };
+			arms.push_str(&format!("i32 {}, label %scale.n{index}\n", index + 1));
+			bodies.push_str(&format!("scale.n{index}:\n"));
+			let (mut elements, mut bytes) = (0usize, 0usize);
+			for (position, (segment, count)) in source.format_segments().iter().enumerate() {
+				let spec = segment.spec().ok_or_else(|| RecipeError::new(format!("native quantized format {} is unavailable", segment.0)))?;
+				if elements % 32 == 0 && spec.block == 32 && matches!(spec.codec.quantization().native, NativeDequant::Scalar(ScalarLayout { variant: 0, .. })) {
+					let p = format!("scale.n{index}.s{position}");
+					bodies.push_str(&format!(
+						"%{p}.block = sub i64 %block, {first}\n%{p}.take = icmp ult i64 %{p}.block, {blocks}\nbr i1 %{p}.take, label %{p}.load, label %{p}.next\n{p}.load:\n%{p}.offset = mul i64 %{p}.block, {stride}\n%{p}.at = add i64 %{p}.offset, {bytes}\n%{p}.ptr = getelementptr i8, {pointer} %matrix, i64 %{p}.at\n%{p}.half = load half, {pointer} %{p}.ptr, align 1\n%{p}.scale = fpext half %{p}.half to float\nret float %{p}.scale\n{p}.next:\n",
+						first = elements / 32, blocks = count.div_ceil(32), stride = spec.stride
+					));
+				}
+				elements = checked_add(elements, *count, "source scale elements")?;
+				bytes = checked_add(bytes, checked_mul(count.div_ceil(spec.block), spec.stride, "source scale span")?, "source scale bytes")?;
+			}
+			bodies.push_str("br label %scale.absent\n");
+		}
+		Ok(format!("define internal float @recipe.model.source.scale({pointer} %matrix, i64 %block, i32 %node) #1 {{\nentry:\nswitch i32 %node, label %scale.absent [\n{arms}]\n{bodies}scale.absent:\nret float {zero}\n}}\n", zero = type_literal("float", 0.0)))
 	}
 	fn emit_requantize(&self, backend: Backend, plan: &NodePlan) -> Result<String> {
 		let (quantizer, _, name) = self.requantize_function(plan)?;
@@ -8197,7 +8227,8 @@ impl NativeModelIr {
 				}
 			}
 			DeviceQuantizer::Q8_0 => {
-				ir.push_str(&format!("%{p}.scale = fdiv float %{p}.ext, {}\n%{p}.zero = fcmp oeq float %{p}.scale, {zero}\n%{p}.inv.raw = fdiv float {one}, %{p}.scale\n%{p}.inv = select i1 %{p}.zero, float {zero}, float %{p}.inv.raw\n", lit(127.0), zero = lit(0.0), one = lit(1.0)));
+				ir.push_str(&format!("%{p}.own = call float @recipe.model.source.scale({pointer} %{p}.storage, i64 %{p}.b.wide, i32 %{p}.node)\n%{p}.held = fcmp une float %{p}.own, {zero}\n%{p}.fit = fdiv float %{p}.ext, {levels}\n%{p}.scale = select i1 %{p}.held, float %{p}.own, float %{p}.fit\n", levels = lit(127.0), zero = lit(0.0)));
+				ir.push_str(&format!("%{p}.zero = fcmp oeq float %{p}.scale, {zero}\n%{p}.inv.raw = fdiv float {one}, %{p}.scale\n%{p}.inv = select i1 %{p}.zero, float {zero}, float %{p}.inv.raw\n", zero = lit(0.0), one = lit(1.0)));
 				for i in 0..32 {
 					ir.push_str(&format!("%{p}.q{i} = fmul float %{p}.v{i}, %{p}.inv\n"));
 					ir.push_str(&round(&format!("{p}.r{i}"), &format!("{p}.q{i}")));
@@ -23381,12 +23412,16 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 		if !weight.codebook.is_empty() || weight.segments.is_empty() { return false; }
 		weight.segments.iter().all(|(span, _)| *span == storage || !convolution && format.bits == 8 && span.spec().is_some_and(|spec| matches!(spec.codec, StorageCodec::Q4K | StorageCodec::Q5K | StorageCodec::Q6K)))
 	});
-	// Mixed planes share one step, the largest block among them.
-	let block = kept.and_then(|weight| weight.segments.iter().filter_map(|(span, _)| span.spec()).map(|spec| spec.block).max()).or(storage.spec().map(|spec| spec.block));
 	let kept = kept.map(|weight| weight.format);
+	// `step = "file"`: llama.cpp rounds the inputs of a sum over the block its
+	// weights have in the file, whatever storage they take here. Planes of
+	// several formats share one step, the largest block among them, and a weight
+	// without blocks takes those of its int8 storage.
+	let file = graph.requantize.get(index).and_then(Option::as_ref).or(graph.stored.get(index).and_then(Option::as_ref));
+	let block = file.and_then(|weight| weight.format_segments().iter().filter_map(|(span, _)| span.spec()).map(|spec| spec.block).max()).filter(|block| *block >= 32).unwrap_or(32);
 	let node = &mut graph.nodes[index];
 	if node.int_step == 0 {
-		node.int_step = narrow(block.ok_or_else(|| RecipeError::new("int sum storage has no block"))?, "int step")? as u32;
+		node.int_step = narrow(block, "int step")? as u32;
 	}
 	node.storage = kept.unwrap_or(storage).0;
 	node.packed = true;

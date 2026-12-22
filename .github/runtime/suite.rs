@@ -700,6 +700,25 @@ fn int8_block(work: &Path, report: &mut Report) {
 	let worst = worst_absolute(&got, &[135.0, -135.0]);
 	report.record("int8_block", worst < 0.5, format!("produced={got:?} expected=135 worst_abs_err={worst:.6} tolerance=0.5"));
 	assert!(worst < 0.5, "an int8 sum over Q8_0 weights does not round each block of 32 inputs: {got:?}");
+	// A Q5_0 block of scale one holds 15 and 31 ones. An int8 block that keeps the
+	// scale sums them to 46; one with the scale 15 / 127 rounds each one to 0.945.
+	let path = work.join("int8-exact.gguf");
+	let row = |scale: u16| {
+		let mut block = scale.to_le_bytes().to_vec();
+		block.extend([0xff; 4]);
+		block.push(0x1f);
+		block.extend([0x11; 15]);
+		block
+	};
+	write_gguf(&path, 0, &llama_metadata(), &[
+		("token_embd.weight", vec![32, 2], 0, fp32_bytes(&[1.0; 64])),
+		("output.weight", vec![32, 2], 6, [row(0x3c00), row(0xbc00)].concat()),
+	]);
+	let model = recipe.model().no(bias).embed(2, 32).layer(2);
+	let got = Gguf::open(&path).expect("cannot open the Q5_0 checkpoint").place(&model, 1, &[]).prefill(&[0]);
+	let worst = worst_absolute(&got, &[46.0, -46.0]);
+	report.record("int8_exact", worst < 0.1, format!("produced={got:?} expected=46 worst_abs_err={worst:.6} tolerance=0.1"));
+	assert!(worst < 0.1, "a Q5_0 weight changed on its way into int8 blocks: {got:?}");
 }
 
 fn check_layer_norm(report: &mut Report, work: &Path) {
