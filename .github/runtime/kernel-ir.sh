@@ -16,7 +16,7 @@ echo "7ffba1ada0e4b8c17e451ac7a60d386aa2642ecd08d71202a0b100c98bd74681  /tmp/nvc
 tar -xJf /tmp/nvcc.tar.xz -C /opt/cuda --strip-components=1
 export CARGO_TARGET_DIR=/tmp/gpu
 cargo build --release --lib --bin recipe
-ls /tmp/gpu/release/build/recipe-*/out/ | sed -n 's/^recipe-\(amd\|cpu\|nvidia\).*\.ll$/\1/p' | sort | uniq -c
+find /tmp/gpu/release/build -name 'recipe-*.ll' -printf '%f\n' | sed -n 's/^recipe-\(amd\|cpu\|nvidia\).*\.ll$/\1/p' | sort | uniq -c
 cp /tmp/gpu/release/recipe "$out/"
 shopt -s nullglob
 for script in "$here/suite.rs" "$here"/corpus.rs "$here"/programs/*.rs; do
