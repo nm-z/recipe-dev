@@ -674,17 +674,23 @@ fn check_indexer(report: &mut Report, work: &Path) {
 	}
 	report.record("indexer_matches_reference", worst.0 < 1e-4, format!("positions={INDEXED_POSITIONS} worst_share_of_range={:.3e} at={}", worst.0, worst.1));
 
-	let mut splits = Vec::new();
-	for split in [2_usize, 7, 8, 64, 127, 128, 130, INDEXED_POSITIONS] {
-		let mut logits = placed.prefill(&ids[..split]);
-		let mut same = prediction_bits(&logits) == prediction_bits(&steps[split - 1]);
-		for (position, id) in ids.iter().enumerate().skip(split) {
-			logits = placed.step(*id);
-			same &= prediction_bits(&logits) == prediction_bits(&steps[position]);
+	// A window sums its projections in another order than a step, so fp32 rounds them apart, with an indexer or without.
+	let apart = |placed: &Placed| {
+		let steps = ids.iter().enumerate().map(|(position, id)| if position == 0 { placed.prefill(&[*id]) } else { placed.step(*id) }).collect::<Vec<_>>();
+		let mut worst = 0.0_f64;
+		for split in [2_usize, 7, 8, 64, 127, 128, 130, INDEXED_POSITIONS] {
+			for position in split - 1..ids.len() {
+				let logits = if position == split - 1 { placed.prefill(&ids[..split]) } else { placed.step(ids[position]) };
+				let error = worst_absolute(&logits, &steps[position]);
+				worst = if error.is_nan() { f64::INFINITY } else { worst.max(error) };
+			}
 		}
-		splits.push((split, same));
-	}
-	report.record("indexer_steps_match_prefill", splits.iter().all(|(_, same)| *same), format!("splits={splits:?}"));
+		worst
+	};
+	let (covering, dense) = (place(INDEXED_POSITIONS), place(0));
+	let largest = steps.iter().flatten().fold(0.0_f64, |largest, logit| largest.max(logit.abs()));
+	let (sparse_apart, dense_apart) = (apart(&placed), apart(&dense));
+	report.record("indexer_steps_match_prefill", sparse_apart <= 8.0 * f64::from(f32::EPSILON) * largest, format!("splits=8 worst_abs_err={sparse_apart:.3e} without_indexer={dense_apart:.3e} largest_logit={largest:.3}"));
 
 	let turn = 70;
 	let mut changed = ids.clone();
@@ -695,7 +701,6 @@ fn check_indexer(report: &mut Report, work: &Path) {
 	let fresh = placed.prefill(&changed);
 	report.record("indexer_rewinds", rewound.cached == turn && prediction_bits(&rewound.logits) == prediction_bits(&fresh), format!("cached={} changed_at={turn}", rewound.cached));
 
-	let (covering, dense) = (place(INDEXED_POSITIONS), place(0));
 	let mut same = 0;
 	for (position, id) in ids.iter().enumerate() {
 		let logits = [&covering, &dense].map(|placed| prediction_bits(&if position == 0 { placed.prefill(&[*id]) } else { placed.step(*id) }));
