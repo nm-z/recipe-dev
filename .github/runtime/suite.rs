@@ -286,9 +286,9 @@ fn decode_split(work: &Path) {
 }
 
 /// One, two and four dies of the processor decode the same ids. For one token
-/// each die writes its part of an exchange and reads the parts of all: a whole
-/// plane from each die for the feed-forward's sum, and one plane, to which each
-/// die adds its rows, for the head.
+/// each die writes its part of an exchange and reads the parts of all: for the
+/// feed-forward's sum every part is a whole plane, for the head the parts are
+/// rows of one plane.
 fn check_split(report: &mut Report, work: &Path) {
 	write_split_checkpoint(&work.join("split.gguf"));
 	let decode = |dies: usize| {
@@ -305,7 +305,7 @@ fn check_split(report: &mut Report, work: &Path) {
 	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
 	for (name, dies) in [("split_two_dies", 2), ("split_four_dies", 4)] {
 		let (split_ids, moved, logits) = decode(dies);
-		let expected = (1 + dies) * (SPLIT_WIDTH + SPLIT_VOCABULARY) * 4;
+		let expected = (1 + dies) * (dies * SPLIT_WIDTH + SPLIT_VOCABULARY) * 4;
 		let worst = worst_absolute(&logits, &whole);
 		report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
 			format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
