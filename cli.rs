@@ -365,7 +365,7 @@ fn main() {
 	}
 	if source.is_none() && !run_seen && !export_seen && config.is_none() && settings.is_empty() && let Some(selection) = device.as_deref() {
 		let names = recipe::device_names(selection).unwrap_or_else(|error| invalid(&error.to_string()));
-		if names.len() != 1 || names[0].contains(':') { invalid("a device worker requires one local device"); }
+		if names.len() != 1 || recipe::node_device(&names[0]).is_some() { invalid("a device worker requires one local device"); }
 		recipe::worker_serve(&names[0]).unwrap_or_else(|error| { eprintln!("{error}"); std::process::exit(1) });
 		return;
 	}

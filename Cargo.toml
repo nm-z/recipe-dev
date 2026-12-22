@@ -39,6 +39,13 @@ tensor-split-region-bytes = 8388608
 # scattered lookup-table rows a window reads at once
 lookup-readers = 16
 placement-launch-reserve-bytes = 134217728
+# The service that gives a run without a named device a free one: its socket in the
+# runtime directory, how long it may take to answer, how long a run waits for a
+# device, and the RAM a run takes beside its own arrays.
+placement-socket = "nates-dsh.sock"
+placement-answer-seconds = 10
+placement-wait-seconds = 86400
+placement-ram-bytes = 1073741824
 nvidia-step-registers = 128
 # The lane tuner: while a model decodes, each packed sum's team width is chosen
 # from its own recent node clocks, a softmax over each candidate's mean.
