@@ -9,6 +9,7 @@
 #	CORPUS_WORK	folder for downloads and records (default: a new one, removed at the end)
 #	CORPUS_OUT	folder that receives one log and one node table for each model (default: evidence)
 #	CORPUS_CONFIG	precision table of the run (default: the one Cargo.toml names)
+#	CORPUS_FP32	1 also compares with llama.cpp on the same weights unpacked to fp32, without its int8 rounding
 # Ends with 1 when a check of one model fails.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -89,6 +90,12 @@ one() {
 	ours=$(sed -n 's/^recipe input ids //p' ours.log)
 	theirs=$(sed -n 's/^llama.cpp input ids //p' theirs.log)
 	[ "$ours" = "$theirs" ] || { echo "the input ids differ"; return 1; }
+	if [ "${CORPUS_FP32:-0}" = 1 ]; then
+		LD_LIBRARY_PATH=$reference "$reference/llama-quantize" --allow-requantize "$file" fp32.gguf F32 > quantize.log 2>&1 || { tail -n 5 quantize.log; return 1; }
+		./llama-bound fp32.gguf record "$prompt" "$(nproc)" "$reference" 2>&1 | sed 's/^bound\t/fp32 bound\t/'
+		[ "${PIPESTATUS[0]}" != 2 ] || code=2
+		rm -f fp32.gguf
+	fi
 	return "$code"
 }
 
@@ -106,7 +113,7 @@ for name; do
 done
 echo "== summary"
 for name; do
-	line=$(sed -n 's/^bound\t//p' "$out/$name.log" 2>/dev/null)
+	line=$(sed -n 's/^\(fp32 \)\{0,1\}bound\t/\1/p' "$out/$name.log" 2>/dev/null)
 	printf '%s\t%s\n' "$name" "${line:-$(tail -n 1 "$out/$name.log" 2>/dev/null)}"
 done
 exit $failed
