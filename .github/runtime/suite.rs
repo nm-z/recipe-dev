@@ -401,6 +401,92 @@ fn check_wide(report: &mut Report, work: &Path, one: &str, splits: &[(&'static s
 	std::fs::remove_file(work.join("wide.gguf")).expect("cannot remove the wide checkpoint");
 }
 
+/// Embedding, per-layer embedding, attention, feed-forward, last position, output head.
+const STEPPER_BLOCKS: usize = 6;
+
+/// The model of the stepper checkpoint: a per-layer embedding block with its dilated
+/// convolution, attention in fp`attention`, and a gated feed-forward block, on an fp64 stream.
+fn stepper_model(file: &Gguf, attention: u8) -> Model {
+	let table = file.ngram();
+	let gate = layer(1).fp(64).silu().fp(64);
+	let up = layer(1).fp(64);
+	let embedding_math = PleMath {
+		key_norm: BlockNormalization::Rms,
+		query_norm: BlockNormalization::Rms,
+		output_norm: BlockNormalization::Rms,
+		gate: PleGate::signed_root_sigmoid(1e-6, true),
+		convolution: Activation::Silu,
+	};
+	let stream = recipe.model().no(bias).embed(2, 1).fp(64).ple(&table).ple_math(embedding_math).fp(64);
+	stream.res([attn(1).fp(attention)]).fp(64).res([(gate * up).fp(64), layer(1).fp(64)]).fp(64).layer(2).fp(64)
+}
+
+/// Ids without a period, so a history read at a wrong distance changes the logits.
+fn stepper_ids() -> Vec<u32> { (0..160u32).map(|index| (index * index / 3 + index / 7) % 2).collect() }
+
+/// A dilated depthwise convolution over 160 numeric positions, against its closed form:
+/// tap `j` of three reads the position `(2 - j) * 3` behind, and nothing before the start.
+fn check_dilated_forward(report: &mut Report, file: &Gguf) {
+	let named = |name: &str| file.tensor(name).unwrap_or_else(|| panic!("missing {name}")).clone();
+	let model = recipe.model().no(bias).dconv(3).dilate(3).fp(64).layer(2).fp(64);
+	let plan = file.plan().node(&[named("blk.0.ple_conv1d.weight")]).node(&[named("output.weight")]);
+	let input = (0..160).map(|position| f64::from(position * position % 37) - 18.0).collect::<Vec<_>>();
+	let got = file.infer(&model, &plan, &input, 1);
+	let taps = [0.6f32, -0.2, 0.1].map(f64::from);
+	let rows = (0..input.len()).map(|position| taps.iter().enumerate().map(|(tap, weight)| position.checked_sub((2 - tap) * 3).map_or(0.0, |at| weight * input[at])).sum::<f64>()).collect::<Vec<_>>();
+	let want = rows.iter().copied().chain(rows.iter().map(|value| -value)).collect::<Vec<_>>();
+	let worst = worst_absolute(&got, &want);
+	report.record("dilated_forward_beyond_one_window", worst < 1e-12, format!("positions={} worst_abs_err={worst:.3e}", input.len()));
+}
+
+/// The state a decode carries is the state a forward over the whole prefix leaves:
+/// after a prefill of any of eight lengths, every step gives the logits of that forward
+/// at its position, off by at most the share `rounding` of the logit range. With several
+/// devices the same holds for every cut of the blocks over the first two and for the
+/// placement Recipe chooses, and the logits stay within a tenth of the first device's
+/// logit range.
+fn check_decode_state(report: &mut Report, [steps_name, devices_name]: [&'static str; 2], file: &Gguf, model: &Model, rounding: f64) {
+	let ids = stepper_ids();
+	let devices = file.place(model, ids.len(), &[STEPPER_BLOCKS]).resident_bytes().len();
+	let mut cuts = vec![vec![STEPPER_BLOCKS]];
+	if devices > 1 { cuts.extend((1..STEPPER_BLOCKS).map(|first| vec![first, STEPPER_BLOCKS - first]).chain([Vec::new()])); }
+	let mut reference: Vec<Vec<f64>> = Vec::new();
+	let (mut finite, mut distinct, mut steps, mut apart, mut far, mut worst) = (true, true, 0, 0, 0.0_f64, 0.0_f64);
+	for cut in &cuts {
+		let placed = file.place(model, ids.len(), cut);
+		let whole = (1..=ids.len()).map(|length| placed.prefill(&ids[..length])).collect::<Vec<_>>();
+		finite &= whole.iter().flatten().all(|value| value.is_finite());
+		distinct &= whole.windows(2).any(|pair| prediction_bits(&pair[0]) != prediction_bits(&pair[1]));
+		let range = whole.iter().flatten().copied().fold(f64::NEG_INFINITY, f64::max) - whole.iter().flatten().copied().fold(f64::INFINITY, f64::min);
+		for split in [1usize, 2, 4, 8, 16, 32, 64, 128] {
+			placed.prefill(&ids[..split]);
+			for position in split..ids.len() {
+				let logits = placed.step(ids[position]);
+				steps += 1;
+				if prediction_bits(&logits) != prediction_bits(&whole[position]) {
+					if apart == 0 { println!("decode state cut={cut:?} prefill={split} position={position} step={logits:?} whole={:?}", whole[position]); }
+					apart += 1;
+					far = far.max(worst_absolute(&logits, &whole[position]) / range);
+				}
+			}
+		}
+		if reference.is_empty() { reference = whole; continue; }
+		worst = whole.iter().zip(&reference).map(|(got, want)| worst_absolute(got, want) / range).fold(worst, f64::max);
+	}
+	report.record(steps_name, far <= rounding && finite && distinct, format!("positions={} steps={steps} apart={apart} worst_error_of_range={far:.3e} cuts={cuts:?}", ids.len()));
+	if devices > 1 { report.record(devices_name, worst <= 0.1, format!("cuts={} worst_error_of_range={worst:.3e}", cuts.len() - 1)); }
+}
+
+/// The same state over the processor as two devices, in a process of its own.
+fn check_decode_state_of_two(report: &mut Report, work: &Path) {
+	let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"))
+		.envs([("RECIPE_DEVICE", "cpu.cpu"), ("RECIPE_SUITE_GROUP", "decode-state")]).env("RECIPE_EVIDENCE", work.join("decode-state.json"))
+		.output().expect("cannot execute the decode-state checks");
+	let printed = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+	let lines = printed.lines().filter(|line| ["check ", "decode state ", "thread "].iter().any(|start| line.starts_with(start)) || !output.status.success()).collect::<Vec<_>>();
+	report.record("decode_state_two_devices", output.status.success(), lines.join("; "));
+}
+
 fn script_dependencies(work: &Path, report: &mut Report) {
 	let binary = environment("RECIPE_BINARY");
 	let source = work.join("dependencies.rs");
@@ -1361,6 +1447,21 @@ fn main() {
 	let trace_path = std::env::var_os("RECIPE_TRACE_PATH").map(PathBuf::from).unwrap_or_else(|| work.join("phases.log"));
 	// Set the log destination before Recipe starts any workers.
 	unsafe { std::env::set_var("RECIPE_TRACE_PATH", &trace_path); }
+	// The decode state alone, over whatever devices the run selects.
+	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "decode-state") {
+		let mut report = Report { checks: Vec::new() };
+		let checkpoint = work.join("decode-state.gguf");
+		write_stepper_checkpoint(&checkpoint, 160, 0.5, 0.25);
+		let file = recipe.gguf(&checkpoint);
+		check_dilated_forward(&mut report, &file);
+		check_decode_state(&mut report, ["ple_prefill_steps_match_whole", "decode_across_devices"], &file, &stepper_model(&file, 64), 0.0);
+		check_decode_state(&mut report, ["mixed_formats_steps_match_whole", "mixed_formats_across_devices"], &file, &stepper_model(&file, 32), 1e-6);
+		let failed = report.checks.iter().filter(|check| !check.passed).count();
+		write_document(&evidence, &format!("{{\"schema\":\"recipe-decode-state/1\",\"executed\":{},\"failed\":{failed}}}", report.checks.len()));
+		assert!(failed == 0, "decode state checks failed");
+		println!("DECODE STATE PASS executed={}", report.checks.len());
+		return;
+	}
 	if let Some(name) = std::env::args().skip_while(|argument| argument != "--contract").nth(1) { return contract(&name, &root, &work); }
 	let linear_source = root.join("data/linear.csv");
 	let multi_source = root.join("data/multi.csv");
@@ -1573,7 +1674,7 @@ fn main() {
 	// 8. A per-layer embedding stepper: a whole sequence, a prefill, and a
 	//    prefill followed by single steps must produce the same logits bits.
 	let stepper = work.join("stepper.gguf");
-	write_stepper_checkpoint(&stepper, 160, 0.0, 0.0);
+	write_stepper_checkpoint(&stepper, 160, 0.5, 0.25);
 	let score_model = score_model();
 	let score_data = recipe.data(stepper.to_str().expect("score path is not UTF-8"));
 	let scored = recipe.infer().score_ids([0, 1, 0, 1]).run(&score_model, &score_data);
@@ -1602,37 +1703,16 @@ fn main() {
 	let invalid_id = TextScore::from_logits(&[0.0; 4], 2, 2, &[vec![2, 0]], |_| String::new()).is_err();
 	report.record("score_invalid_input", dimensions && invalid_id, format!("dimension_overflow={dimensions} invalid_first_id={invalid_id}"));
 	let file = recipe.gguf(stepper.to_str().expect("stepper path is not UTF-8"));
-	let table = file.ngram();
-	let gate = layer(1).fp(64).silu().fp(64);
-	let up = layer(1).fp(64);
-	let embedding_math = PleMath {
-		key_norm: BlockNormalization::Rms,
-		query_norm: BlockNormalization::Rms,
-		output_norm: BlockNormalization::Rms,
-		gate: PleGate::signed_root_sigmoid(1e-6, true),
-		convolution: Activation::Silu,
-	};
-	let stream = recipe.model().no(bias).embed(2, 1).fp(64).ple(&table).ple_math(embedding_math).fp(64);
-	let stepped_model = stream.res([attn(1).fp(64)]).fp(64).res([(gate * up).fp(64), layer(1).fp(64)]).fp(64).layer(2).fp(64);
+	let stepped_model = stepper_model(&file, 64);
 	let placed = file.place(&stepped_model, 160, &[]);
 	let memory = placed.memory();
 	let memory_total: usize = memory.iter().map(|row| row.total().expect("invalid placement memory total")).sum();
 	let resident_total: usize = placed.resident_bytes().iter().sum();
 	report.record("placed_memory_matches_resident", memory_total == resident_total, format!("memory_bytes={memory_total} resident_bytes={resident_total} devices={}", placed.resident_bytes().len()));
-	let ids: Vec<u32> = (0..160).map(|index| (index % 2) as u32).collect();
+	check_dilated_forward(&mut report, &file);
+	check_decode_state(&mut report, ["ple_prefill_steps_match_whole", "decode_across_devices"], &file, &stepped_model, 0.0);
+	let ids = stepper_ids();
 	let whole = placed.infer(&ids.iter().map(|id| f64::from(*id)).collect::<Vec<_>>());
-	let direct = placed.prefill(&ids[..13]);
-	let prefix = placed.prefill(&ids[..12]);
-	let prefix_then_step = placed.step(ids[12]);
-	let mut splits_match = prediction_bits(&direct) == prediction_bits(&prefix_then_step) && prediction_bits(&direct) != prediction_bits(&prefix);
-	for split in [1usize, 2, 4, 8, 16, 32, 64, 128] {
-		let mut logits = placed.prefill(&ids[..split]);
-		for id in &ids[split..] {
-			logits = placed.step(*id);
-		}
-		splits_match &= prediction_bits(&logits) == prediction_bits(&whole);
-	}
-	report.record("ple_prefill_steps_match_whole", splits_match && whole.iter().all(|value| value.is_finite()), format!("positions=160 logits={}", whole.len()));
 	let mut steps = vec![placed.prefill(&ids[..1])];
 	steps.extend(ids[1..159].iter().map(|id| placed.step(*id)));
 	check_logit_comparison(&mut report, &work, &score_data, &stepped_model, &ids, &steps);
@@ -1659,6 +1739,7 @@ fn main() {
 		check_split(&mut report, &work, &["cpu"; 4]);
 		check_wide(&mut report, &work, "cpu", &[("wide_two_dies", "cpu.cpu"), ("wide_four_dies", "cpu.cpu.cpu.cpu")]);
 		check_dies(&mut report, &root, &work, &["cpu"; 3]);
+		check_decode_state_of_two(&mut report, &work);
 	}
 
 	// 10. Precision, storage and refusal contracts, each in the process its settings need.
