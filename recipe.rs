@@ -2263,12 +2263,12 @@ fn inference_window(graph: &Graph, rows: usize, inference: bool) -> usize {
 	let bounded = inference && rows == 1 && (!ids || graph.input.channels == 1)
 		&& graph.nodes.iter().enumerate().all(|(index, node)| {
 			(node.input.length == length || node.input.length == 1) && (node.output.length == length || node.output.length == 1)
-				&& (index == 0 || node.source >= 0 || !ids || (node.source == -2 && node.op == Primitive::Lookup)) && (node.second != -1 || !ids)
+				&& (index == 0 || node.source >= 0 || !ids || (node.source == -2 && matches!(node.op, Primitive::Lookup | Primitive::Recv))) && (node.second != -1 || !ids)
 				&& match node.op {
 					// Each position on its own, or a state carried from the window's
 					// first position that the op reads at the window's origin.
 					Primitive::Gather | Primitive::Elementwise | Primitive::Rope | Primitive::Last | Primitive::Expand | Primitive::Read | Primitive::Outer | Primitive::Fold | Primitive::TopK
-					| Primitive::ExpertIn | Primitive::ExpertOut | Primitive::Exchange | Primitive::Lookup | Primitive::Delta | Primitive::Dconv | Primitive::Attention => true,
+					| Primitive::ExpertIn | Primitive::ExpertOut | Primitive::Exchange | Primitive::Send | Primitive::Recv | Primitive::Lookup | Primitive::Delta | Primitive::Dconv | Primitive::Attention => true,
 					Primitive::Contraction => node.argument[0] <= 1.0,
 					Primitive::Normalize => normalize_mode(node.argument[0]).is_ok_and(|mode| mode.per_row()),
 					_ => false,
@@ -5412,6 +5412,8 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(true, Primitive::Exchange) => return Err(RecipeError::new("a tensor-split exchange has no reverse pass")),
+				(true, Primitive::Send | Primitive::Recv) => return Err(RecipeError::new("a value sent between dies has no reverse pass")),
+				(false, Primitive::Send | Primitive::Recv) => return Err(RecipeError::new("a value sent between dies is not emitted yet")),
 				(false, Primitive::Exchange) => {
 					require(backend != Backend::Amd, "a tensor-split exchange runs on NVIDIA devices and the processor")?;
 					let slot = self.layout.exchange.ok_or_else(|| RecipeError::new("a tensor-split exchange has no address"))?;
@@ -22097,6 +22099,24 @@ enum Primitive {
 	/// Values the dies of a tensor split share: each die's rows gathered into
 	/// every die (argument 0 = 0), or every die's partial sums added (= 1).
 	Exchange = 23,
+	/// A value on its way to another die: the rows `shard.rows` of `source`,
+	/// all of them when it names none, written into slot argument 1 of die
+	/// argument 0. The slot lies in the memory of the die that receives it.
+	/// Its output is its source's own buffer.
+	///
+	/// A slot belongs to one Send and one Recv and carries one value a window:
+	/// the rows, packed, behind the count of the windows sent. Each of the two
+	/// nodes counts its own windows. The sender's threads write their shares
+	/// and only then does one of them write the count; the receiver's threads
+	/// read only after one of them has seen it. Nothing tells the sender that
+	/// a slot was read, so a window starts only after every die ended the last.
+	Send = 24,
+	/// The value slot argument 1 holds from die argument 0, put into the rows
+	/// `shard.rows` of the output, all of them when it names none. With a
+	/// `source` the output is that node's buffer and its other rows stay, so
+	/// the shares of several dies gather in a chain of Recv nodes. With -2 as
+	/// its source the other rows hold nothing, and its window is the input's.
+	Recv = 25,
 }
 impl Primitive {
 	/// The primitive's name, as node lines print it.
@@ -22123,6 +22143,8 @@ impl Primitive {
 			Primitive::Fold => "fold",
 			Primitive::Last => "last",
 			Primitive::Exchange => "exchange",
+			Primitive::Send => "send",
+			Primitive::Recv => "recv",
 		}
 	}
 }
@@ -22195,6 +22217,8 @@ impl Node {
 			Primitive::Fold => "Fold",
 			Primitive::Last => "Last",
 			Primitive::Exchange => "Exchange",
+			Primitive::Send => "Send",
+			Primitive::Recv => "Recv",
 		}
 	}
 	fn identity(&self, index: usize) -> String {
