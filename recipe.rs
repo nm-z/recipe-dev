@@ -1794,6 +1794,10 @@ pub(crate) struct NativeLayout {
 	/// At inference, the byte offset in the context arena of one i32 hardware
 	/// knob per node that the lane tuner writes between steps.
 	pub knobs: Option<usize>,
+	/// On a die of a tensor split with an exchange, the byte offset in the
+	/// context memory of two i64: the address of the memory the dies exchange
+	/// through, and how many exchanges this die has finished.
+	pub exchange: Option<usize>,
 	/// The arithmetic each node computes in, so the host converts what it
 	/// writes to or reads from a node's arena in that node's type.
 	pub precisions: Vec<Compute>,
@@ -2526,8 +2530,10 @@ impl NativeLayout {
 		// One part per 32 inputs of every row: the most segments a row splits into.
 		let split_bytes = graph.nodes.iter().filter(|node| matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut)).map(|node| node.output.channels.saturating_mul(node.input.channels.div_ceil(32)).saturating_mul(8)).max().unwrap_or(0);
 		let split_scratch = if inference && split_bytes != 0 { Some(context_plan.allocate(&[(split_bytes, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
+		// A new sequence keeps the address and the count: the dies' flags go on from them.
+		let exchange = if graph.nodes.iter().any(|node| node.op == Primitive::Exchange) { Some(context_plan.allocate(&[(16, BufferLifetime::ReadOnly)], 8, 0, false)?) } else { None };
 		let (dead_bytes, dead_buffers) = if inference { BufferPlan::unreused_dead_storage(&[&value_plan, &context_plan])? } else { (0, 0) };
-		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, exchange_clocks, last_column, split_scratch, knobs, kept })
+		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, exchange_clocks, last_column, split_scratch, knobs, exchange, kept })
 	}
 }
 
@@ -5407,7 +5413,8 @@ impl NativeModelIr {
 				}
 				(true, Primitive::Exchange) => return Err(RecipeError::new("a tensor-split exchange has no reverse pass")),
 				(false, Primitive::Exchange) => {
-					require(backend == Backend::Nvidia, "a tensor-split exchange runs on NVIDIA devices")?;
+					require(backend != Backend::Amd, "a tensor-split exchange runs on NVIDIA devices and the processor")?;
+					let slot = self.layout.exchange.ok_or_else(|| RecipeError::new("a tensor-split exchange has no address"))?;
 					require(self.rows == 1, "a tensor-split exchange moves one row")?;
 					let pointer = pointer_type(backend);
 					let precision = self.node_precision(node);
@@ -5429,18 +5436,27 @@ impl NativeModelIr {
 					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.entry.clock"), slot)); }
 					let exchanges = self.plans.iter().filter(|plan| plan.node.op == Primitive::Exchange).count();
 					let ordinal = self.plans[..index].iter().filter(|plan| plan.node.op == Primitive::Exchange).count();
-					// Another die's values reach machine RAM past this device's caches: a
-					// read treats any cached line of it as stale and fetches it again.
-					let (fresh, constraint) = match ty {
-						"float" => ("ld.global.cv.f32 $0, [$1];", "=f"),
-						"double" => ("ld.global.cv.f64 $0, [$1];", "=d"),
-						_ => return Err(RecipeError::new(format!("a tensor-split exchange moves float or double values, not {ty}"))),
+					// Another die's values reach machine RAM past an NVIDIA device's caches:
+					// a read treats any cached line of it as stale and fetches it again. The
+					// processor's threads see one memory, in the order of the flags.
+					let fresh = |to: &str, ty: &str, from: &str| -> Result<String> {
+						if backend == Backend::Cpu {
+							return Ok(format!("{to} = load atomic {ty}, {pointer} {from} acquire, align {}\n", alignment(ty)));
+						}
+						let (load, constraint) = match ty {
+							"i32" => ("u32", "=r"),
+							"float" => ("f32", "=f"),
+							"double" => ("f64", "=d"),
+							_ => return Err(RecipeError::new(format!("a tensor-split exchange moves float or double values, not {ty}"))),
+						};
+						Ok(format!("{to} = call {ty} asm sideeffect \"ld.global.cv.{load} $0, [$1];\", \"{constraint},l\"({pointer} {from})\n"))
 					};
+					let (post, posted) = if backend == Backend::Cpu { ("store atomic", " release") } else { ("store volatile", "") };
 					// The buffer holds a flag per die, then two halves of planes the
 					// exchanges alternate between: a die writes exchange e + 1 only
 					// after every die posted e, so nobody still reads that half.
 					ir.push_str(&format!(
-						"%{prefix}.host.bits = load volatile i64, ptr addrspace(1) @recipe_exchange_host, align 8\n%{prefix}.host = inttoptr i64 %{prefix}.host.bits to {pointer}\n%{prefix}.base = load volatile i32, ptr addrspace(1) @recipe_exchange_epoch, align 4\n%{prefix}.epoch = add i32 %{prefix}.base, {ordinal}\n%{prefix}.next = add i32 %{prefix}.epoch, 1\n%{prefix}.parity = and i32 %{prefix}.epoch, 1\n%{prefix}.parity.wide = zext i32 %{prefix}.parity to i64\n%{prefix}.half = mul i64 %{prefix}.parity.wide, {half}\n%{prefix}.offset = add i64 %{prefix}.half, {EXCHANGE_FLAG_BYTES}\n%{prefix}.data = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.offset\n"
+						"%{prefix}.slot = getelementptr i8, {pointer} %contexts, i64 {slot}\n%{prefix}.host.bits = load volatile i64, {pointer} %{prefix}.slot, align 8\n%{prefix}.host = inttoptr i64 %{prefix}.host.bits to {pointer}\n%{prefix}.finished = getelementptr i8, {pointer} %{prefix}.slot, i64 8\n%{prefix}.base = load volatile i32, {pointer} %{prefix}.finished, align 4\n%{prefix}.epoch = add i32 %{prefix}.base, {ordinal}\n%{prefix}.next = add i32 %{prefix}.epoch, 1\n%{prefix}.parity = and i32 %{prefix}.epoch, 1\n%{prefix}.parity.wide = zext i32 %{prefix}.parity to i64\n%{prefix}.half = mul i64 %{prefix}.parity.wide, {half}\n%{prefix}.offset = add i64 %{prefix}.half, {EXCHANGE_FLAG_BYTES}\n%{prefix}.data = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.offset\n"
 					));
 					emit_runtime_window_loop(&mut ir, index, "exchange.post", node.output, &window, |ir, _p, wide| {
 						let channel = format!("%n{index}.exchange.post.at.channel");
@@ -5473,18 +5489,21 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.post.clock"), slot + 8)); }
 					ir.push_str(&format!(
-						"%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.signal, label %{prefix}.posted\n{prefix}.signal:\nfence seq_cst\n%{prefix}.own.flag.offset = mul i64 {die}, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.own.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.own.flag.offset\nstore volatile i32 %{prefix}.next, {pointer} %{prefix}.own.flag, align 4\nfence seq_cst\n{signal_clock}br label %{prefix}.posted\n{prefix}.posted:\nbr i1 %{prefix}.leader, label %{prefix}.wait, label %{prefix}.signaled\n{prefix}.wait:\n%{prefix}.wait.die = phi i32 [ 0, %{prefix}.posted ], [ %{prefix}.wait.die, %{prefix}.wait.spin ], [ %{prefix}.wait.die.next, %{prefix}.wait.ready ]\n%{prefix}.wait.more = icmp ult i32 %{prefix}.wait.die, {dies}\nbr i1 %{prefix}.wait.more, label %{prefix}.wait.spin, label %{prefix}.waited\n{prefix}.wait.spin:\n%{prefix}.wait.wide = zext i32 %{prefix}.wait.die to i64\n%{prefix}.wait.offset = mul i64 %{prefix}.wait.wide, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.wait.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.wait.offset\n%{prefix}.wait.seen = call i32 asm sideeffect \"ld.global.cv.u32 $0, [$1];\", \"=r,l\"({pointer} %{prefix}.wait.flag)\n%{prefix}.wait.gap = sub i32 %{prefix}.wait.seen, %{prefix}.next\n%{prefix}.wait.done = icmp sge i32 %{prefix}.wait.gap, 0\nbr i1 %{prefix}.wait.done, label %{prefix}.wait.ready, label %{prefix}.wait\n{prefix}.wait.ready:\n%{prefix}.wait.die.next = add i32 %{prefix}.wait.die, 1\nbr label %{prefix}.wait\n{prefix}.waited:\n{peer_clock}fence seq_cst\nbr label %{prefix}.signaled\n{prefix}.signaled:\n",
+						"%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.signal, label %{prefix}.posted\n{prefix}.signal:\nfence seq_cst\n%{prefix}.own.flag.offset = mul i64 {die}, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.own.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.own.flag.offset\n{post} i32 %{prefix}.next, {pointer} %{prefix}.own.flag{posted}, align 4\nfence seq_cst\n{signal_clock}br label %{prefix}.posted\n{prefix}.posted:\nbr i1 %{prefix}.leader, label %{prefix}.wait, label %{prefix}.signaled\n{prefix}.wait:\n%{prefix}.wait.die = phi i32 [ 0, %{prefix}.posted ], [ %{prefix}.wait.die, %{prefix}.wait.spin ], [ %{prefix}.wait.die.next, %{prefix}.wait.ready ]\n%{prefix}.wait.more = icmp ult i32 %{prefix}.wait.die, {dies}\nbr i1 %{prefix}.wait.more, label %{prefix}.wait.spin, label %{prefix}.waited\n{prefix}.wait.spin:\n%{prefix}.wait.wide = zext i32 %{prefix}.wait.die to i64\n%{prefix}.wait.offset = mul i64 %{prefix}.wait.wide, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.wait.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.wait.offset\n{seen}%{prefix}.wait.gap = sub i32 %{prefix}.wait.seen, %{prefix}.next\n%{prefix}.wait.done = icmp sge i32 %{prefix}.wait.gap, 0\nbr i1 %{prefix}.wait.done, label %{prefix}.wait.ready, label %{prefix}.wait\n{prefix}.wait.ready:\n%{prefix}.wait.die.next = add i32 %{prefix}.wait.die, 1\nbr label %{prefix}.wait\n{prefix}.waited:\n{peer_clock}fence seq_cst\nbr label %{prefix}.signaled\n{prefix}.signaled:\n",
+						seen = fresh(&format!("%{prefix}.wait.seen"), "i32", &format!("%{prefix}.wait.flag"))?,
 						signal_clock = phases.map(|slot| clock_stamp(backend, &format!("{prefix}.signal.clock"), slot + 16)).unwrap_or_default(),
 						peer_clock = phases.map(|slot| clock_stamp(backend, &format!("{prefix}.peer.clock"), slot + 24)).unwrap_or_default()
 					));
 					ir.push_str(barrier(backend));
 					ir.push_str("fence acquire\n");
 					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.wait.clock"), slot + 32)); }
+					let parts = (0..dies).map(|other| fresh(&format!("%{prefix}.take.raw{other}"), ty, &format!("%{prefix}.take.at{other}"))).collect::<Result<Vec<_>>>()?;
+					let whole = fresh(&format!("%{prefix}.take.value"), ty, &format!("%{prefix}.take.at"))?;
 					emit_runtime_window_loop(&mut ir, index, "exchange.take", node.output, &window, |ir, _p, wide| {
 						if sum {
 							let mut total = String::new();
-							for other in 0..dies as usize {
-								ir.push_str(&format!("%{prefix}.take.slot{other} = add i64 %n{index}.exchange.take.at.q, {}\n%{prefix}.take.at{other} = getelementptr inbounds {ty}, {pointer} %{prefix}.data, i64 %{prefix}.take.slot{other}\n%{prefix}.take.raw{other} = call {ty} asm sideeffect \"{fresh}\", \"{constraint},l\"({pointer} %{prefix}.take.at{other})\n%{prefix}.take.part{other} = call {state} @recipe.decode{v}({ty} %{prefix}.take.raw{other})\n", other * plane, fresh = fresh, constraint = constraint));
+							for (other, part) in parts.iter().enumerate() {
+								ir.push_str(&format!("%{prefix}.take.slot{other} = add i64 %n{index}.exchange.take.at.q, {}\n%{prefix}.take.at{other} = getelementptr inbounds {ty}, {pointer} %{prefix}.data, i64 %{prefix}.take.slot{other}\n{part}%{prefix}.take.part{other} = call {state} @recipe.decode{v}({ty} %{prefix}.take.raw{other})\n", other * plane));
 								total = if other == 0 { format!("%{prefix}.take.part0") } else {
 									ir.push_str(&format!("%{prefix}.take.sum{other} = call {state} @recipe.state.add{v}({state} {total}, {state} %{prefix}.take.part{other})\n"));
 									format!("%{prefix}.take.sum{other}")
@@ -5492,7 +5511,7 @@ impl NativeModelIr {
 							}
 							ir.push_str(&format!("%{prefix}.take.value = call {ty} @recipe.encode{v}({state} {total})\n"));
 						} else {
-							ir.push_str(&format!("%{prefix}.take.at = getelementptr inbounds {ty}, {pointer} %{prefix}.data, i64 %n{index}.exchange.take.at.q\n%{prefix}.take.value = call {ty} asm sideeffect \"{fresh}\", \"{constraint},l\"({pointer} %{prefix}.take.at)\n", fresh = fresh, constraint = constraint));
+							ir.push_str(&format!("%{prefix}.take.at = getelementptr inbounds {ty}, {pointer} %{prefix}.data, i64 %n{index}.exchange.take.at.q\n{whole}"));
 						}
 						ir.push_str(&format!("%{prefix}.take.to = getelementptr inbounds {ty}, {pointer} {value}, i64 {wide}\nstore {ty} %{prefix}.take.value, {pointer} %{prefix}.take.to, align {align}\n", value = pointers.value, align = alignment(ty)));
 					})?;
@@ -5500,7 +5519,7 @@ impl NativeModelIr {
 					// Every exchange of a launch reads the launch's base epoch and adds its
 					// place among them; the last one leaves the next launch its base.
 					if ordinal + 1 == exchanges {
-						ir.push_str(&format!("br i1 %{prefix}.leader, label %{prefix}.advance, label %{prefix}.advanced\n{prefix}.advance:\n%{prefix}.following = add i32 %{prefix}.base, {exchanges}\nstore volatile i32 %{prefix}.following, ptr addrspace(1) @recipe_exchange_epoch, align 4\nbr label %{prefix}.advanced\n{prefix}.advanced:\n"));
+						ir.push_str(&format!("br i1 %{prefix}.leader, label %{prefix}.advance, label %{prefix}.advanced\n{prefix}.advance:\n%{prefix}.following = add i32 %{prefix}.base, {exchanges}\nstore volatile i32 %{prefix}.following, {pointer} %{prefix}.finished, align 4\nbr label %{prefix}.advanced\n{prefix}.advanced:\n"));
 					}
 				}
 				(true, Primitive::Last) => {
@@ -8290,11 +8309,6 @@ impl NativeModelIr {
 		ir.push_str(&q4k_support);
 		ir.push_str(&int_activation_support);
 		ir.push_str(&self.emit_tile_bytes());
-		if self.graph.nodes.iter().any(|node| node.op == Primitive::Exchange) {
-			// The mapped machine RAM the dies of a tensor split exchange through,
-			// and how many exchanges this die has finished.
-			ir.push_str("@recipe_exchange_host = addrspace(1) externally_initialized global i64 0, align 8\n@recipe_exchange_epoch = addrspace(1) externally_initialized global i32 0, align 4\n");
-		}
 		ir.push_str(&self.emit_plane_support(backend));
 		ir.push_str(&q6k_support);
 		ir.push_str(&block32_support);
@@ -20718,8 +20732,8 @@ pub struct Placed {
 	exchange: Option<ExchangeBuffer>,
 }
 /// The memory a tensor split's exchanges write and read: the first die's own
-/// memory when every other die reaches it peer to peer, else pinned machine
-/// RAM mapped into every die.
+/// memory when every other die reaches it directly, else pinned machine RAM
+/// mapped into every die.
 struct ExchangeBuffer {
 	/// The pinned machine RAM, when the dies share that.
 	pointer: Ptr,
@@ -20742,15 +20756,8 @@ impl Drop for ExchangeBuffer {
 	fn drop(&mut self) {
 		match &self.gpu.driver {
 			#[cfg(nvidia)]
-			Driver::Cuda(driver) => unsafe {
-				if self.device != 0 {
-					(driver.set)(driver.context);
-					(driver.free)(self.device);
-				} else {
-					(driver.host_free)(self.pointer);
-				}
-			},
-			_ => {}
+			Driver::Cuda(driver) if self.device == 0 => unsafe { (driver.host_free)(self.pointer); },
+			_ => self.gpu.free(self.device),
 		}
 	}
 }
@@ -20794,14 +20801,16 @@ impl Gpu {
 				ptr::write_bytes(pointer.cast::<u8>(), 0, bytes);
 				Ok(ExchangeBuffer { pointer, device: 0, gpu: self, bytes })
 			},
+			Driver::Cpu if self.reaches(peers) => Ok(ExchangeBuffer { pointer: ptr::null_mut(), device: self.allocate(bytes)?, gpu: self, bytes }),
 			_ => Err(RecipeError::new(format!("{} cannot hold a tensor split's exchange", self.name))),
 		}
 	}
 }
-/// Every die of a tensor split over `devices` with its tape, and the machine
-/// RAM their exchanges go through. Each die holds its share of the split
-/// nodes' weights and the whole of every other node's.
-fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, ExchangeBuffer, Vec<usize>)> {
+/// Every die of a tensor split over `devices` with its tape, the memory their
+/// exchanges go through, the bytes each die holds, and the bytes it writes to
+/// and reads from the exchanges for one token. Each die holds its share of the
+/// split nodes' weights and the whole of every other node's.
+fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, ExchangeBuffer, Vec<usize>, Vec<usize>)> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	// A region saves each die the weights it reads a share of and costs an
 	// exchange. One a position reads few bytes of stays whole on every die,
@@ -20889,18 +20898,22 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 		builds.into_iter().map(|build| build.join().map_err(|_| RecipeError::new("a die's tape build panicked"))?).collect::<Result<Vec<_>>>()
 	})?;
 	// The largest exchange: its planes in the model type, over the window a tape holds.
-	let mut largest = 0;
-	for (part, tape) in graphs.iter().zip(&tapes) {
+	let (mut largest, mut movement) = (0, vec![0; devices.len()]);
+	for ((part, tape), moved) in graphs.iter().zip(&tapes).zip(&mut movement) {
 		for node in part.nodes.iter().filter(|node| node.op == Primitive::Exchange) {
 			let plane = window_shape(node.output, part.input.length, tape.program.artifact.layout.window_positions).elements();
-			let planes = if node.argument[0] != 0.0 { devices.len() } else { 1 };
-			largest = largest.max(plane * planes * NativePrecision::new(node.precision, node.acc)?.model.bytes());
+			let bytes = NativePrecision::new(node.precision, node.acc)?.model.bytes();
+			let channels = node.output.channels;
+			// A sum takes a whole plane of every die; a gather takes one, to which each die adds its rows.
+			let (planes, own) = if node.argument[0] != 0.0 { (devices.len(), channels) } else { (1, node.shard.rows.local(channels)) };
+			largest = largest.max(plane * planes * bytes);
+			*moved += (own + planes * channels) * bytes;
 		}
 	}
 	let buffer = devices[0].exchange_buffer(EXCHANGE_FLAG_BYTES + 2 * largest, devices)?;
 	tapes.iter().try_for_each(|tape| tape.bind_exchange(&buffer))?;
 	let resident = tapes.iter().map(|tape| tape.resident_bytes() + buffer.resident_bytes(tape.program.gpu)).collect();
-	Ok((tapes, buffer, resident))
+	Ok((tapes, buffer, resident, movement))
 }
 /// The saved statistics a batch normalization carries into inference, as the
 /// node index and the values it holds, out of what every node declares.
@@ -21606,8 +21619,8 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 	};
 	if tensor && devices.len() > 1 && split.is_empty() {
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
-		let (dies, exchange, resident) = place_tensor(&graph, devices, Config::load()?.precision)?;
-		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, movement: vec![0; devices.len()], moved: 0, exchange: Some(exchange) });
+		let (dies, exchange, resident, movement) = place_tensor(&graph, devices, Config::load()?.precision)?;
+		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, moved: movement.iter().sum(), movement, exchange: Some(exchange) });
 	}
 	let retained = retained_source(&model.file)?;
 	let (split, ranges, resident, movement, moved) = place_ranges(&graph, split, devices, Config::load()?.precision, &[], retained.as_ref())?;
@@ -21802,7 +21815,8 @@ impl Placed {
 	pub fn resident_bytes(&self) -> &[usize] {
 		&self.resident
 	}
-	/// Bytes one token moves across all hops.
+	/// Bytes one token moves across all hops, or writes to and reads from the
+	/// exchanges of a tensor split.
 	pub fn moved_bytes(&self) -> usize {
 		self.moved
 	}
@@ -25553,28 +25567,24 @@ impl NativeTape {
 		*self.tuner.lock().map_err(|_| RecipeError::new("lane tuner lock poisoned"))? = Some(LaneTuner::new(graph)?);
 		Ok(())
 	}
-	/// Points this tape's program at a tensor split's machine RAM and starts
-	/// its exchange count at zero.
+	/// Points this tape at the memory a tensor split exchanges through and
+	/// starts its exchange count at zero. The two lie in the tape's own context
+	/// memory, as tapes of one processor program share the loaded module.
 	fn bind_exchange(&self, buffer: &ExchangeBuffer) -> Result<()> {
-		match (&self.program.gpu.driver, &self.program.backend) {
+		let Some(slot) = self.program.artifact.layout.exchange else { return Ok(()) };
+		let address = match &self.program.gpu.driver {
+			// The address this device's context maps the machine RAM at.
 			#[cfg(nvidia)]
-			(Driver::Cuda(driver), NativeBackend::Nvidia(program)) => unsafe {
+			Driver::Cuda(driver) if buffer.device == 0 => unsafe {
+				let mut mapped = 0_u64;
 				driver_status(Backend::Nvidia, (driver.set)(driver.context), "native context")?;
-				// The first die's buffer at its unified address, or the address this
-				// device's context maps the machine RAM at.
-				let mut mapped = buffer.device;
-				if mapped == 0 {
-					driver_status(Backend::Nvidia, (driver.host_device_pointer)(&mut mapped, buffer.pointer, 0), "exchange mapping")?;
-				}
-				for (name, value, size) in [(&b"recipe_exchange_host\0"[..], mapped, 8), (&b"recipe_exchange_epoch\0"[..], 0, 4)] {
-					let (mut address, mut bytes) = (0_u64, 0_usize);
-					driver_status(Backend::Nvidia, (driver.module_global)(&mut address, &mut bytes, program.module as Ptr, name.as_ptr()), "exchange symbol")?;
-					driver_status(Backend::Nvidia, (driver.upload)(address, (&value as *const u64).cast(), size), "exchange symbol write")?;
-				}
-				Ok(())
+				driver_status(Backend::Nvidia, (driver.host_device_pointer)(&mut mapped, buffer.pointer, 0), "exchange mapping")?;
+				mapped
 			},
-			_ => Err(RecipeError::new(format!("{} cannot take part in a tensor split", self.program.gpu.name))),
-		}
+			_ => buffer.device,
+		};
+		require(address != 0, format!("{} cannot take part in a tensor split", self.program.gpu.name))?;
+		self.contexts.write_bytes(slot, &[address, 0].map(u64::to_ne_bytes).concat())
 	}
 	/// Evaluate rows after `first` with this trained native program. The input
 	/// buffer is reused in bounded chunks, and `%rows` changes per launch, so a
