@@ -2,7 +2,8 @@
 # Property check for edited model definitions. Each seed applies one to three
 # random drop, swap, reorder, or re-parameterize edits to a chat definition of the file's
 # architecture (llama or qwen3) with sed and awk, then runs the result on CPU. Any
-# non-zero exit fails the check.
+# non-zero exit fails the check, except a refusal at definition time that names the tensor
+# whose shape the edited definition no longer matches.
 #
 # Environment:
 #   RECIPE_BIN            recipe binary (default: target/release/recipe)
@@ -156,7 +157,10 @@ for seed in $seeds; do
 	(cd "$dir" && timeout "$limit" "$bin" run "$cur" --device cpu --ctx 64 -p hi > "$log.out" 2> "$log.err")
 	rc=$?
 	set -e
-	if [ "$rc" -ne 0 ]; then
+	refused=$(grep -m1 -E '^(tensor )?blk\.[0-9]+\.[a-z_]+\.weight (has shape|projects) ' "$log.err" || true)
+	if [ "$rc" -ne 0 ] && [ -n "$refused" ]; then
+		echo "seed $seed: refused by name, edits:$edits: $refused"
+	elif [ "$rc" -ne 0 ]; then
 		failed=$((failed + 1))
 		echo "seed $seed: exit $rc, edits:$edits"
 		tail -n 3 "$log.err"
