@@ -216,6 +216,8 @@ const SPLIT_HIDDEN: usize = 5632;
 const SPLIT_VOCABULARY: usize = 32768;
 const SPLIT_PROMPT: [u32; 5] = [1, 7, 42, 300, 9000];
 const SPLIT_STEPS: usize = 12;
+/// More than the 128 positions of one window.
+const SPLIT_POSITIONS: usize = 160;
 
 /// Writes that model in Q8_0: blocks of one fp16 scale, the power of two near
 /// one over the root of a row's length, and 32 seeded codes.
@@ -284,6 +286,17 @@ fn decode_split(work: &Path, capped: bool) {
 		logits = placed.step(next);
 	}
 	std::fs::write(work.join(format!("split-{}.bin", placed.resident_bytes().len())), bytes).expect("cannot write the split logits");
+	if !capped {
+		// The exact graph keeps every position, and its output buffer holds one window of them.
+		let tensor = |name: &str| file.tensor(name).expect("the split checkpoint lacks a tensor");
+		let plan = file.plan().table(tensor("token_embd.weight"))
+			.node(&[tensor("blk.0.attn_q.weight").clone(), tensor("blk.0.attn_k.weight").clone(), tensor("blk.0.attn_v.weight").clone()])
+			.node(&[tensor("blk.0.attn_output.weight").clone()]).node(&[tensor("blk.0.ffn_gate.weight").clone()]).node(&[tensor("blk.0.ffn_up.weight").clone()])
+			.node(&[tensor("blk.0.ffn_down.weight").clone()]).node(&[tensor("output.weight").clone()]);
+		let input = (0..SPLIT_POSITIONS).map(|position| ((position * 7919) % SPLIT_VOCABULARY) as f64).collect::<Vec<_>>();
+		let every = file.place_bound(&model, &plan, SPLIT_POSITIONS, &[]).infer(&input);
+		std::fs::write(work.join(format!("split-every-{}.bin", placed.resident_bytes().len())), every.iter().flat_map(|logit| logit.to_le_bytes()).collect::<Vec<_>>()).expect("cannot write the split positions");
+	}
 	println!("{ids:?} {}", placed.moved_bytes());
 }
 
@@ -312,6 +325,16 @@ fn check_split(report: &mut Report, work: &Path) {
 			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
 				format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
 		}
+	}
+	let every = |dies: usize| std::fs::read(work.join(format!("split-every-{dies}.bin"))).expect("cannot read the split positions")
+		.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
+	let whole = every(1);
+	let largest = |position: usize| (0..SPLIT_VOCABULARY).map(|channel| whole[channel * SPLIT_POSITIONS + position].abs()).fold(0.0_f64, f64::max);
+	let filled = (0..SPLIT_POSITIONS).all(|position| largest(position) > 0.0);
+	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
+	for (name, dies) in [("split_two_dies_every_position", 2), ("split_four_dies_every_position", 4)] {
+		let worst = worst_absolute(&every(dies), &whole);
+		report.record(name, filled && whole.len() == SPLIT_VOCABULARY * SPLIT_POSITIONS && worst < range * 1e-3, format!("positions={SPLIT_POSITIONS} filled={filled} worst_abs_err={worst:.9} logit_range={range:.6}"));
 	}
 }
 
