@@ -672,19 +672,20 @@ impl IndexedCheckpoint {
 }
 
 /// A sparse attention on one device against its definition: every step, every split between a prefill and the
-/// steps after it, a prompt that changes in the middle, and a budget that keeps every block against no indexer.
+/// steps after it, a prompt that changes in the middle, a budget that keeps every block against no indexer, and
+/// the predictions and the loss of a training run.
 fn check_indexer(report: &mut Report, work: &Path) {
 	let ((heads, head), (score_heads, score), (dims, base), (block, keep)) = (INDEXED_ATTENTION, INDEXED_SCORE, INDEXED_ROPE, INDEXED_BLOCKS);
 	let checkpoint = IndexedCheckpoint::new();
 	let path = work.join("indexed.gguf");
 	checkpoint.write(&path);
 	let file = Gguf::open(&path).expect("cannot open the indexed checkpoint");
-	let place = |keep: usize| {
+	let model = |keep: usize| {
 		let dense = attn(heads).fp(32).kv(1).fp(32).width(head).rope(neox, dims, base).fp(32);
 		let attention = if keep == 0 { dense } else { dense.index(score_heads, score, block, keep).score(rms, dims) };
-		let model = recipe.model().no(bias).embed(INDEXED_VOCABULARY, INDEXED_WIDTH).fp(32).res([attention]).fp(32).layer(INDEXED_VOCABULARY).fp(32);
-		file.place(&model, INDEXED_POSITIONS, &[])
+		recipe.model().no(bias).embed(INDEXED_VOCABULARY, INDEXED_WIDTH).fp(32).res([attention]).fp(32).layer(INDEXED_VOCABULARY).fp(32)
 	};
+	let place = |keep: usize| file.place(&model(keep), INDEXED_POSITIONS, &[]);
 	let ids = (0..INDEXED_POSITIONS).map(|position| (position * position + 3 * position / 2) as u32 % INDEXED_VOCABULARY as u32).collect::<Vec<_>>();
 	let placed = place(keep);
 	let steps = ids.iter().enumerate().map(|(position, id)| if position == 0 { placed.prefill(&[*id]) } else { placed.step(*id) }).collect::<Vec<_>>();
@@ -730,6 +731,28 @@ fn check_indexer(report: &mut Report, work: &Path) {
 		same += usize::from(logits[0] == logits[1]);
 	}
 	report.record("indexer_covering_budget_is_dense", same == ids.len(), format!("equal_steps={same} of {}", ids.len()));
+
+	const ROWS: usize = 4;
+	const TOKENS: usize = 26;
+	const TARGETS: [&str; INDEXED_VOCABULARY] = ["next_0", "next_1", "next_2", "next_3", "next_4", "next_5", "next_6", "next_7", "next_8", "next_9", "next_10"];
+	let row = |row: usize| (0..TOKENS).map(|position| (position * position + 5 * row + position) as u32 % INDEXED_VOCABULARY as u32).collect::<Vec<_>>();
+	let mut table = (0..TOKENS).map(|position| format!("token_{position},")).collect::<String>() + &TARGETS.join(",") + "\n";
+	for index in 0..ROWS {
+		table.push_str(&row(index).iter().map(|id| format!("{id},")).collect::<String>());
+		table.push_str(&((0..INDEXED_VOCABULARY).map(|target| ((index + target) % 3).to_string()).collect::<Vec<_>>().join(",") + "\n"));
+	}
+	let source = work.join("indexed.csv");
+	std::fs::write(&source, table).expect("cannot write the indexed rows");
+	let data = recipe.data([path.to_str().expect("the indexed path is not UTF-8"), source.to_str().expect("the indexed rows path is not UTF-8")]).target(TARGETS);
+	let trained = model(keep).last().loss(mse);
+	// A rate this small leaves the weights where they are, so the predictions are those of the checkpoint.
+	let still = recipe.train().seed(SEED).lr(1e-12).epochs(1).run(&trained, &data);
+	let expected = sorted((0..ROWS).flat_map(|index| checkpoint.logits(&row(index)).pop().expect("a row has no position")));
+	let largest = expected.iter().fold(0.0_f64, |largest, logit| largest.max(logit.abs()));
+	let error = if still.predictions().len() == expected.len() { worst_absolute(&sorted(still.predictions().iter().copied()), &expected) / largest } else { f64::INFINITY };
+	let moved = recipe.train().seed(SEED).lr(0.001).epochs(20).run(&trained, &data);
+	let falls = moved.final_loss().is_finite() && moved.final_loss() < moved.initial_loss();
+	report.record("indexer_trains", error < 1e-4 && falls, format!("predictions={} worst_share={error:.3e} initial_loss={:.6} final_loss={:.6}", still.predictions().len(), moved.initial_loss(), moved.final_loss()));
 }
 
 /// A short convolution under the generated whole-row projection: 18 channels of
