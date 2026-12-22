@@ -287,27 +287,27 @@ fn decode_split(work: &Path, capped: bool) {
 	println!("{ids:?} {}", placed.moved_bytes());
 }
 
-/// One, two and four dies of the processor decode the same ids. For one token
+/// One, two and four of the named dies decode the same ids. For one token
 /// each die writes its part of the feed-forward's sum and reads the parts of
 /// all. The head's rows cross no exchange: the machine alone reads them.
-fn check_split(report: &mut Report, work: &Path) {
+fn check_split(report: &mut Report, work: &Path, dies: &[&str]) {
 	write_split_checkpoint(&work.join("split.gguf"));
-	let decode = |dies: usize, head: &str| {
+	let decode = |count: usize, head: &str| {
 		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).args(["--split", head])
-			.env("RECIPE_DEVICE", vec!["cpu"; dies].join(".")).output().expect("cannot execute the split decode");
-		assert!(output.status.success(), "the decode on {dies} dies failed: {}", String::from_utf8_lossy(&output.stderr));
+			.env("RECIPE_DEVICE", dies[..count].join(".")).output().expect("cannot execute the split decode");
+		assert!(output.status.success(), "the decode on {count} dies failed: {}", String::from_utf8_lossy(&output.stderr));
 		let text = String::from_utf8_lossy(&output.stdout).into_owned();
 		let (ids, moved) = text.lines().last().and_then(|line| line.rsplit_once(' ')).expect("the split decode printed no ids");
-		let logits = std::fs::read(work.join(format!("split-{dies}.bin"))).expect("cannot read the split logits");
+		let logits = std::fs::read(work.join(format!("split-{count}.bin"))).expect("cannot read the split logits");
 		let logits = logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
 		(ids.to_owned(), moved.parse::<usize>().expect("the split decode printed no byte count"), logits)
 	};
 	for (head, names) in [("bare", ["split_two_dies", "split_four_dies"]), ("capped", ["split_two_dies_capped", "split_four_dies_capped"])] {
 		let (ids, _, whole) = decode(1, head);
 		let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
-		for (name, dies) in names.into_iter().zip([2, 4]) {
-			let (split_ids, moved, logits) = decode(dies, head);
-			let expected = dies * (1 + dies) * SPLIT_WIDTH * 4;
+		for (name, count) in names.into_iter().zip([2, 4]).filter(|(_, count)| *count <= dies.len()) {
+			let (split_ids, moved, logits) = decode(count, head);
+			let expected = count * (1 + count) * SPLIT_WIDTH * 4;
 			let worst = worst_absolute(&logits, &whole);
 			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
 				format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
@@ -597,6 +597,15 @@ fn main() {
 		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
 		return;
 	}
+	// The split alone, on the dies RECIPE_SUITE_DIES chains as --device does: nv0.nv1.
+	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "split") {
+		check_split(&mut report, &work, &environment("RECIPE_SUITE_DIES").split('.').collect::<Vec<_>>());
+		let failed = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect::<Vec<_>>();
+		write_document(&evidence, &format!("{{\"schema\":\"recipe-split/1\",\"executed\":{},\"failed\":{}}}", report.checks.len(), failed.len()));
+		assert!(failed.is_empty(), "split checks failed: {failed:?}");
+		println!("SPLIT PASS executed={}", report.checks.len());
+		return;
+	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
@@ -852,7 +861,7 @@ fn main() {
 
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
-	if device.ends_with(":cpu") { check_split(&mut report, &work); }
+	if device.ends_with(":cpu") { check_split(&mut report, &work, &["cpu"; 4]); }
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
