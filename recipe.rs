@@ -21979,6 +21979,8 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
 		let precision = Config::load()?.precision;
 		let (devices, graphs) = tensor_graphs(&graph, devices, precision)?;
+		// Each die's graph has its weights; the whole one would hold them once more.
+		drop(graph);
 		if let Some(stem) = export_stem() {
 			export_dies(&stem, &graphs.iter().zip(&devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
 			end_export();
