@@ -27185,6 +27185,7 @@ fn record_node_timing(timing: &Mutex<TapeTiming>, span: usize, node_ticks: &[i64
 	let peak = timing.peak;
 	let per_tick = 1e-9;
 	let mut prior = start;
+	let (mut sums, mut plan) = (0.0_f64, 0.0_f64);
 	for &index in &measured {
 		let elapsed = (node_ticks[index] - prior).max(0) as f64 * per_tick;
 		prior = node_ticks[index];
@@ -27194,10 +27195,12 @@ fn record_node_timing(timing: &Mutex<TapeTiming>, span: usize, node_ticks: &[i64
 		total.bytes += cost.bytes;
 		total.measured_seconds += elapsed;
 		total.forwards += 1;
+		if total.op == "contraction" { sums += elapsed; if let Some((flops, bandwidth)) = peak { plan += (cost.operations / flops).max(cost.bytes / bandwidth); } }
 		if let (Some(predicted), Some((flops, bandwidth))) = (total.predicted_seconds.as_mut(), peak) {
 			*predicted += (cost.operations / flops).max(cost.bytes / bandwidth);
 		}
 	}
+	eprintln!("window span {span} contractions measured {sums:.6} predicted {plan:.6} whole {:.6}", (prior - start) as f64 * 1e-9);
 	Ok(())
 }
 /// The measured behavior of one device: the two transfer directions between it and the coordinating
@@ -30489,8 +30492,11 @@ impl WorkerBarrier {
 		}
 	}
 }
+thread_local! { static WAITED: std::cell::Cell<u128> = const { std::cell::Cell::new(0) }; }
 unsafe extern "C" fn native_cpu_barrier(context: Ptr) {
+	let started = Instant::now();
 	unsafe { &*context.cast::<WorkerBarrier>() }.wait();
+	WAITED.with(|waited| waited.set(waited.get() + started.elapsed().as_nanos()));
 }
 /// The CPU kernels' `@recipe.clock`: nanoseconds on the machine's monotonic
 /// clock, so a kernel's own start and end marks time its work in seconds.
@@ -30582,7 +30588,10 @@ unsafe fn launch_native_cpu(cpu: &NativeCpuProgram, entry: NativeEntry, argument
 					let arguments = slots.iter().map(|slot| *slot as Ptr).collect::<Vec<_>>();
 					unsafe {
 						thread(thread_id, context as Ptr, wait as Ptr, clock as Ptr);
-						launch_native_cpu_entry(forward, epoch, model_load, entry, &arguments)
+						let started = Instant::now();
+						let result = launch_native_cpu_entry(forward, epoch, model_load, entry, &arguments);
+						eprintln!("worker {thread_id} total {} waited {}", started.elapsed().as_nanos(), WAITED.with(std::cell::Cell::get));
+						result
 					}
 				})
 			})
