@@ -17912,7 +17912,7 @@ impl Bound {
 	/// This can exceed the architecture layer count because each transformer
 	/// layer has separate attention and feed-forward residual blocks.
 	pub fn placement_blocks(&self) -> usize {
-		self.model.blocks.len()
+		with_last_projection(&self.model).blocks.len()
 	}
 	/// The stored tensors the plan reads, each counted once: as a mapped view, or
 	/// as the values the host rewrote from it.
@@ -17945,7 +17945,9 @@ impl Bound {
 	/// `positions` token ids. `split` names the Recipe blocks each device takes;
 	/// an empty split is measured from each device's free memory.
 	pub fn place(&self, positions: usize, split: &[usize]) -> Placed {
-		selected_gpus().and_then(|devices| place_bound(self, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
+		// A tape keeps one window of a long sequence, so a placed model answers with its last position.
+		let bound = Bound { file: self.file.clone(), model: with_last_projection(&self.model), plan: self.plan.clone(), blocks: self.blocks, tensors: self.tensors, vocabulary: self.vocabulary };
+		selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// Decode through this bound model after placing it across the selected devices.
 	pub fn decode(&self, positions: usize, split: &[usize], prompt: &[u32], sampler: &mut Sampler, stop: &[u32], budget: usize) -> Generation {
