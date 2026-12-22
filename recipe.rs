@@ -22785,9 +22785,12 @@ fn fit_rate(runs: &[(f64, f64)], least: f64) -> (f64, f64) {
 }
 /// The rates of the kernels `graph` runs on `gpu`: every block that is not like an
 /// earlier one runs alone on the device, one position at a time, and the clocks
-/// its nodes stamp give the time of each.
-fn measure_kernels(graph: &Graph, gpu: &'static Gpu, precision: Compute) -> Result<BTreeMap<String, (f64, f64)>> {
+/// its nodes stamp give the time of each. The dies that share `gate` run the same
+/// block at the same time, as they do in a decode, so the times have in them what
+/// the dies take from each other.
+fn measure_kernels(graph: &Graph, gpu: &'static Gpu, precision: Compute, gate: &StartGate) -> Result<BTreeMap<String, (f64, f64)>> {
 	const WINDOWS: usize = 8;
+	let _pass = StartPass(gate);
 	let mut bounds = (0..graph.nodes.len()).filter(|index| *index == 0 || graph.nodes[*index].block_index != graph.nodes[*index - 1].block_index && !cuts_connection(graph, *index)).collect::<Vec<_>>();
 	bounds.push(graph.nodes.len());
 	let (mut seen, mut runs, mut least) = (BTreeSet::new(), BTreeMap::<String, Vec<(f64, f64)>>::new(), f64::INFINITY);
@@ -22804,7 +22807,7 @@ fn measure_kernels(graph: &Graph, gpu: &'static Gpu, precision: Compute) -> Resu
 		let position = narrow(positions / 2, "measured position")? as u32;
 		let mut times = vec![f64::INFINITY; end - start];
 		for _ in 0..WINDOWS {
-			tape.forward_window(position, position + 1, ForwardMode::Inference)?;
+			tape.forward_window_gated(tape.samples.pointer, position, position + 1, ForwardMode::Inference, &mut |_, _| {}, Some(gate))?;
 			for (time, seconds) in times.iter_mut().zip(tape.node_seconds()?) {
 				*time = time.min(seconds);
 			}
@@ -22890,11 +22893,23 @@ fn die_costs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Res
 	let rate = |label: &str, kernel: &str| format!("rate\t{label}\t{kernel}");
 	let link = |from: &str, to: &str| format!("link\t{from}\t{to}");
 	let mut measured = Vec::new();
-	for (gpu, label) in devices.iter().zip(&labels) {
-		if kernels.iter().any(|kernel| !known.contains_key(&rate(label, kernel))) {
-			measured.extend(measure_kernels(graph, gpu, precision)?.into_iter().map(|(kernel, cost)| (rate(label, &kernel), cost)).filter(|(name, _)| !known.contains_key(name)).collect::<Vec<_>>());
-			known.extend(measured.iter().cloned());
+	let fresh = devices.iter().zip(&labels).filter(|(_, label)| kernels.iter().any(|kernel| !known.contains_key(&rate(label, kernel)))).collect::<Vec<_>>();
+	if !fresh.is_empty() {
+		let gate = StartGate::new(fresh.len());
+		let rates = std::thread::scope(|scope| {
+			let runs = fresh.iter().map(|(gpu, _)| { let gate = &gate; scope.spawn(move || measure_kernels(graph, gpu, precision, gate)) }).collect::<Vec<_>>();
+			runs.into_iter().map(|run| run.join().map_err(|_| RecipeError::new("a die's measurement panicked"))?).collect::<Result<Vec<_>>>()
+		})?;
+		// Dies of one name are alike; the slower one of them speaks for both.
+		let mut slowest = BTreeMap::<String, (f64, f64)>::new();
+		for ((_, label), rates) in fresh.iter().zip(rates) {
+			for (kernel, (fixed, byte)) in rates {
+				let kept = slowest.entry(rate(label, &kernel)).or_insert((fixed, byte));
+				*kept = (kept.0.max(fixed), kept.1.max(byte));
+			}
 		}
+		measured.extend(slowest.into_iter().filter(|(name, _)| !known.contains_key(name)));
+		known.extend(measured.iter().cloned());
 	}
 	for (at, (gpu, label)) in devices.iter().zip(&labels).enumerate() {
 		for (peer, other) in devices.iter().zip(&labels).skip(at + 1) {
