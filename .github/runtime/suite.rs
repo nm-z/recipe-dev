@@ -604,7 +604,7 @@ fn check_derivation(report: &mut Report, root: &Path, work: &Path) {
 	let measured = std::fs::read_to_string(root.join("data/die-costs.tsv")).expect("cannot read the die costs");
 	let mut check = |name: &'static str, costs: &str, expected: &dyn Fn(&DiePlan, f64, usize) -> bool| {
 		let started = std::time::Instant::now();
-		let plan = file.derive(&die_model(), 64, &costs.parse().expect("the die costs are invalid"));
+		let plan = file.derive(&die_model(false), 64, &costs.parse().expect("the die costs are invalid"));
 		let seconds = started.elapsed().as_secs_f64();
 		let (mut sent, mut received, mut weights, mut nodes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 		for die in 0..plan.dies.len() {

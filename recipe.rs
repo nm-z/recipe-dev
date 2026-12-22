@@ -22705,10 +22705,10 @@ fn derive_plan(graph: &Graph, costs: &DieCosts, precision: Compute) -> Result<Di
 	Err(RecipeError::new(format!("no way over the dies holds the model, which takes {:.3} GiB on one: {rooms}", gib(part_bytes(graph, precision)? as f64))))
 }
 /// The name the measured costs of a die are kept under: the machine, the device
-/// and its processor, and of a processor die the threads it has.
+/// and its architecture, or the processor's model and the threads of the die.
 fn die_label(gpu: &Gpu) -> Result<String> {
-	let label = format!("{} {}", device_label(gpu)?, native_target_label(&gpu.native_target));
-	if gpu.backend == Backend::Cpu { Ok(format!("{label} {} threads", gpu.worker_threads()?)) } else { Ok(label) }
+	let label = device_label(gpu)?;
+	if gpu.backend == Backend::Cpu { Ok(format!("{label} {} {} threads", cpu_model(), gpu.worker_threads()?)) } else { Ok(format!("{label} {}", native_target_label(&gpu.native_target))) }
 }
 /// The seconds a kernel takes and the seconds for each byte, from runs of it as
 /// bytes and seconds. Runs of one size leave the two together: the least time any
