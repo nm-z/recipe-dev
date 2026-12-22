@@ -21442,12 +21442,13 @@ fn graph_part(graph: &Graph, start: usize, end: usize) -> Result<Graph> {
 	})
 }
 /// A stored weight a split can slice: packed, one format, every byte on the
-/// machine, with its block of values and the bytes the block takes.
+/// machine, with its block of values and the bytes the block takes. An integer
+/// sum stays whole: its kernel computes no share of a node.
 fn sliceable(graph: &Graph, index: usize) -> Option<(&StoredWeight, usize, usize)> {
 	let rows = graph.nodes[index].output.channels;
 	let weight = graph.stored[index]
 		.as_ref()
-		.filter(|weight| graph.nodes[index].packed && !weight.bytes.absent_runs() && (weight.format_segments().len() == 1 || bias_tail(weight).is_some_and(|(_, count, _)| count == rows)))?;
+		.filter(|weight| graph.nodes[index].packed && graph.nodes[index].int_bits == 0 && !weight.bytes.absent_runs() && (weight.format_segments().len() == 1 || bias_tail(weight).is_some_and(|(_, count, _)| count == rows)))?;
 	let spec = weight.format.spec()?;
 	Some((weight, spec.block, spec.stride))
 }
