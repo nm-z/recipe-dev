@@ -4806,16 +4806,17 @@ impl NativeModelIr {
 				(reverse, Primitive::Rope) => {
 					let body = if reverse { "rope_body_adjoint" } else { "rope_body" };
 					let (input, output) = if reverse { (&pointers.delta, &pointers.source_adjoint) } else { (&pointers.source, &pointers.value) };
-					let ty = self.node_precision(node).model_type;
-					let base = native_literal(self.node_precision(node).model, ty, node.argument[1]);
-					let mscale = native_literal(self.node_precision(node).model, ty, node.argument[4]);
-					let factor = native_literal(self.node_precision(node).model, ty, node.argument[5]);
-					let chain = native_literal(self.node_precision(node).model, ty, node.argument[6]);
-					let fast = native_literal(self.node_precision(node).model, ty, node.argument[7]);
-					let slow = native_literal(self.node_precision(node).model, ty, node.argument[8].abs());
+					// The angle is computed in the state type. A narrow storage type
+					// saturates a large base: 10,000,000 becomes 65,504 in fp16.
+					let precision = self.node_precision(node);
+					let ty = precision.state_type;
+					let constant = |value: f64| native_literal(precision.state, ty, value);
+					let (base, mscale, factor) = (constant(node.argument[1]), constant(node.argument[4]), constant(node.argument[5]));
+					let (fast, slow) = (constant(node.argument[7]), constant(node.argument[8].abs()));
+					let chain = node.argument[6] > 0.0;
 					let mut emit = |ir: &mut String, _p: &str, wide: &str| {
 						ir.push_str(&format!(
-							"call void @{body}{v}( {pointer} {input}, {pointer} {weights}, {pointer} {output}, {pointer} {context}, i1 {sectioned}, i64 {wide}, i32 {channels}, i32 {length}, i32 {head_width}, i32 {dims}, i32 {rotated}, {ty} {base}, {ty} {mscale}, {ty} {factor}, {ty} {chain}, {ty} {fast}, {ty} {slow}, i1 {has_factors}, i1 {reverse}{position_origin} )\n",
+							"call void @{body}{v}( {pointer} {input}, {pointer} {weights}, {pointer} {output}, {pointer} {context}, i1 {sectioned}, i64 {wide}, i32 {channels}, i32 {length}, i32 {head_width}, i32 {dims}, i32 {rotated}, {ty} {base}, {ty} {mscale}, {ty} {factor}, i1 {chain}, {ty} {fast}, {ty} {slow}, i1 {has_factors}, i1 {reverse}{position_origin} )\n",
 							context = pointers.context,
 							sectioned = node.program_count != 0,
 							position_origin = if reverse { "" } else if self.layout.window_positions < self.graph.input.length { ", i32 %begin" } else { ", i32 0" },
