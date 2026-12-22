@@ -15,7 +15,7 @@ path = "cli.rs"
 
 [package.metadata.recipe] # backend trash, and perf tuners
 dependency-allowlist = []
-multi-device = "true"
+multi-device = true
 device-split = "auto"
 contraction-cpu-shared-values = 65536
 contraction-register-m = 8

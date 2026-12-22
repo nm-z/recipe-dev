@@ -532,7 +532,8 @@ fn check_narrow(report: &mut Report, root: &Path, work: &Path) {
 		let worst = worst_absolute(&sorted(run.predictions().iter().copied()), &sorted(targets)) / scale;
 		let resumed = recipe.train().seed(SEED).lr(RATE).epochs(10).resume(&saved).save(&saved).run(&model, data);
 		let resumes = resumed.initial_loss().is_finite() && resumed.initial_loss() <= 2.0 * run.final_loss();
-		report.record(name, worst <= NARROW_TOLERANCE && resumes, format!("worst_abs_err_in_y={worst:.9} tolerance={NARROW_TOLERANCE} resumes={resumes} final_loss={:.9e} resume_initial_loss={:.9e}", run.final_loss(), resumed.initial_loss()));
+		let double = run.formats.iter().any(|line| line.contains("accumulator fp64"));
+		report.record(name, worst <= NARROW_TOLERANCE && resumes, format!("worst_abs_err_in_y={worst:.9} tolerance={NARROW_TOLERANCE} resumes={resumes} fp64_accumulator={double} final_loss={:.9e} resume_initial_loss={:.9e}", run.final_loss(), resumed.initial_loss()));
 	}
 }
 
@@ -543,7 +544,7 @@ fn check_double_accumulator(report: &mut Report) {
 	let stdout = String::from_utf8_lossy(&output.stdout);
 	let loss = |detail: &str| detail.split_whitespace().find_map(|field| field.strip_prefix("final_loss=")?.parse::<f64>().ok());
 	let compared = report.checks.iter().filter(|check| check.name.starts_with("narrow_") || check.name.starts_with("large_")).map(|check| {
-		let double = stdout.lines().find(|line| line.starts_with(&format!("check {} PASS ", check.name))).and_then(loss);
+		let double = stdout.lines().find(|line| line.starts_with(&format!("check {} PASS ", check.name)) && line.contains("fp64_accumulator=true")).and_then(loss);
 		(check.name, double, loss(&check.detail))
 	}).collect::<Vec<_>>();
 	let holds = compared.len() == 4 && compared.iter().all(|(_, double, single)| double.zip(*single).is_some_and(|(double, single)| double <= 2.0 * single));
@@ -747,7 +748,7 @@ fn check_sharded_training(report: &mut Report, work: &Path) {
 		}
 		let trained = String::from_utf8_lossy(&runs[1].stdout).trim().to_owned();
 		if trained != format!("trained on {}", devices.len()) {
-			println!("check {name} SKIP the automatic placement {trained} of {} devices; build with multi-device = \"true\"", devices.len());
+			println!("check {name} SKIP the automatic placement {trained} of {} devices; build with multi-device = true", devices.len());
 			continue;
 		}
 		let [single, shared] = [1, devices.len()].map(|count| saved_gradient(&shard_bundle(work, sharded, count)).concat());
