@@ -115,6 +115,19 @@ int main(int argc, char **argv)
 	struct llama_batch batch = llama_batch_init(WINDOW, 0, 1);
 	double *ours = malloc(vocabulary * sizeof *ours);
 
+	/* one line for each position, and the logits of this model in the layout of the record, with the winners of the record */
+	const char *steps_path = getenv("BOUND_STEPS"), *write_path = getenv("BOUND_WRITE");
+	FILE *lines = steps_path ? fopen(steps_path, "w") : NULL, *written = write_path ? fopen(write_path, "wb") : NULL;
+	if ((steps_path && !lines) || (write_path && !written))
+		stop("an output cannot be opened");
+	if (lines)
+		fprintf(lines, "step\tshare\ttoken\trecord\tmodel\trange\tmean\trms\n");
+	if (written) {
+		fwrite(magic, 1, sizeof magic, written);
+		fwrite(&version, sizeof version, 1, written);
+		fwrite(&vocabulary, sizeof vocabulary, 1, written);
+		fwrite(&steps, sizeof steps, 1, written);
+	}
 	double worst = 0, sum = 0, quarter[4] = {0};
 	uint64_t worst_step = 0, over = 0, others = 0, in_quarter[4] = {0};
 	double span_sum = 0, span_worst = 0, widest_flip = 0;
@@ -143,13 +156,25 @@ int main(int argc, char **argv)
 			const float *theirs = llama_get_logits_ith(context, i);
 			if (!theirs)
 				stop("llama.cpp gave no logits");
-			uint32_t best = 0;
+			uint32_t best = 0, at = 0;
+			double shift = 0, square = 0;
+			if (written) {
+				fwrite(&k, sizeof k, 1, written);
+				fwrite(&winners[k], sizeof winners[k], 1, written);
+			}
 			double low = theirs[0], largest = 0;
 			for (uint32_t j = 0; j < vocabulary; j++) {
 				double difference = fabs((double)theirs[j] - ours[j]);
 				/* a value that is no number compares false with everything */
-				if (!(difference <= largest))
+				double value = theirs[j];
+				shift += (ours[j] - value) / vocabulary;
+				square += difference * difference / vocabulary;
+				if (written)
+					fwrite(&value, sizeof value, 1, written);
+				if (!(difference <= largest)) {
 					largest = isnan(difference) ? INFINITY : difference;
+					at = j;
+				}
 				if (theirs[j] > theirs[best])
 					best = j;
 				if (theirs[j] < low)
@@ -157,6 +182,8 @@ int main(int argc, char **argv)
 			}
 			double range = theirs[best] - low;
 			double share = range > 0 ? largest / range : INFINITY;
+			if (lines)
+				fprintf(lines, "%llu\t%.3f\t%u\t%.4f\t%.4f\t%.4f\t%.3f\t%.3f\n", (unsigned long long)k, 100 * share, at, ours[at], theirs[at], range, 100 * shift / range, 100 * sqrt(square) / range);
 			if (best != winners[k]) {
 				double flip = ((double)theirs[best] - theirs[winners[k]]) / range;
 				others++;
@@ -182,5 +209,7 @@ int main(int argc, char **argv)
 	double growth = in_quarter[0] && in_quarter[3] ? quarter[3] / (double)in_quarter[3] - quarter[0] / (double)in_quarter[0] : 0;
 	printf("bound\t%s\tsteps %llu\tmax %.3f %% at step %llu\tmean %.3f %%\tover the limit of %.1f %% at %llu steps\tlast quarter minus first %+.3f points\tother winner at %llu steps, at most %.3f %% apart in llama.cpp\n",
 		over ? "FAIL" : "PASS", (unsigned long long)steps, 100 * worst, (unsigned long long)worst_step, 100 * sum / (double)steps, 100 * limit, (unsigned long long)over, 100 * growth, (unsigned long long)others, 100 * widest_flip);
+	if ((lines && fclose(lines)) || (written && fclose(written)))
+		stop("an output cannot be written");
 	return over != 0;
 }
