@@ -509,6 +509,14 @@ RECIPE_REFERENCE_WRITE=/path/reference.bin recipe run model.rs --device archy:nv
 RECIPE_REFERENCE=/path/reference.bin recipe run model.rs --device archy:nv0
 ```
 
+## Key-value cache
+
+```sh
+cargo build --release --features kv-turboquant
+```
+
+Every key-value cache in this build holds TurboQuant records: a randomized orthonormal transform of each head vector, coded against a Gaussian codebook. No model or script chooses another cache. `kv-turboquant-bits` in `Cargo.toml` sets the bits of a coordinate: 3, 3.5, or 4. Heads have at most 256 coordinates.
+
 ## Reporting
 
 ```rust
