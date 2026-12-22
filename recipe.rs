@@ -20734,6 +20734,55 @@ impl Drop for PeerPacket {
 	fn drop(&mut self) { self.gpu.free(self.slots); self.gpu.free(self.packet); }
 }
 
+/// Where the dies of a split meet right before they launch. A die waits in its
+/// kernel for values of the others, so all of them start or none does: each
+/// arrives with only the launch left to do, and one that leaves earlier, by an
+/// error or a panic, sends the others back.
+struct StartGate {
+	dies: usize,
+	state: Mutex<StartRound>,
+	moved: std::sync::Condvar,
+}
+#[derive(Default)]
+struct StartRound {
+	arrived: usize,
+	started: usize,
+	closed: bool,
+}
+const START_REFUSED: &str = "another die of the split did not start";
+impl StartGate {
+	fn new(dies: usize) -> Self {
+		Self { dies, state: Mutex::default(), moved: std::sync::Condvar::new() }
+	}
+	fn wait(&self) -> Result<()> {
+		let poisoned = || RecipeError::new("the start of the dies is poisoned");
+		let mut state = self.state.lock().map_err(|_| poisoned())?;
+		let round = state.started;
+		state.arrived += 1;
+		if state.arrived == self.dies {
+			// The last die to arrive decides on an interrupt for all of them.
+			if INTERRUPTED.load(Ordering::Acquire) {
+				state.closed = true;
+			} else if !state.closed {
+				(state.arrived, state.started) = (0, round + 1);
+			}
+			self.moved.notify_all();
+		}
+		while state.started == round && !state.closed {
+			state = self.moved.wait(state).map_err(|_| poisoned())?;
+		}
+		require(state.started != round, START_REFUSED)
+	}
+}
+/// A die's stay at the gate. Leaving closes it: after the last start nobody
+/// waits any more, and before it the others must not wait for this die.
+struct StartPass<'a>(&'a StartGate);
+impl Drop for StartPass<'_> {
+	fn drop(&mut self) {
+		self.0.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).closed = true;
+		self.0.moved.notify_all();
+	}
+}
 /// A model placed across the selected devices: contiguous block ranges, each
 /// held by one persistent tape on its own device, run in sequence with the
 /// stream moved at every hop. The tapes are the model's state, so a decode
@@ -22186,14 +22235,15 @@ impl Placed {
 			}
 		}
 		let count = tapes.len();
-		let gate = std::sync::Barrier::new(count);
-		let ran = std::thread::scope(|scope| {
+		let gate = StartGate::new(count);
+		let runs = std::thread::scope(|scope| {
 			let runs = tapes
 				.iter()
 				.enumerate()
 				.map(|(index, tape)| {
 					let gate = &gate;
 					scope.spawn(move || {
+						let _pass = StartPass(gate);
 						let run = tape.forward_window_gated(tape.samples.pointer, begin, end, ForwardMode::Inference, &mut |reached, _| {
 							if index + 1 == count && let Some(progress) = progress { progress.prefilled(reached as usize); }
 						}, Some(gate));
@@ -22202,10 +22252,13 @@ impl Placed {
 					})
 				})
 				.collect::<Vec<_>>();
-			runs.into_iter().try_for_each(|run| run.join().map_err(|_| RecipeError::new("a die's window panicked"))?)
+			runs.into_iter().map(|run| run.join().unwrap_or_else(|_| Err(RecipeError::new("a die's window panicked")))).collect::<Vec<_>>()
 		});
-		if ran.is_err() { links.rearm(tapes)?; }
-		ran?;
+		if runs.iter().any(Result::is_err) { links.rearm(tapes)?; }
+		// The die that failed says why; the others only that they did not start.
+		let refused = |run: &Result<()>| run.as_ref().is_err_and(|error| error.to_string().contains(START_REFUSED));
+		let (stopped, ended): (Vec<_>, Vec<_>) = runs.into_iter().partition(refused);
+		ended.into_iter().chain(stopped).collect::<Result<()>>()?;
 		die_output(tapes, |tape, rows| if last_only { tape.last_column_rows(rows) } else { tape.output(rows.start * tape.output.length, rows.len() * tape.output.length) })
 	}
 	fn output_shape(&self) -> Result<Shape> {
@@ -25809,7 +25862,7 @@ impl NativeTape {
 	/// A window whose launch waits at `gate` for the other dies of a tensor
 	/// split, so every die starts its step together and none waits at its
 	/// first received value for another's host work.
-	fn forward_window_gated(&self, samples: u64, begin: u32, end: u32, mode: ForwardMode, observed: &mut dyn FnMut(u32, f64), gate: Option<&std::sync::Barrier>) -> Result<()> {
+	fn forward_window_gated(&self, samples: u64, begin: u32, end: u32, mode: ForwardMode, observed: &mut dyn FnMut(u32, f64), gate: Option<&StartGate>) -> Result<()> {
 		require(begin <= end && end <= self.positions, format!("forward window {begin}..{end} is outside the {} input positions", self.positions))?;
 		let capacity = self.program.artifact.layout.window_positions as u32;
 		if end - begin > capacity {
@@ -25842,11 +25895,12 @@ impl NativeTape {
 		}
 		let mode = mode as i32;
 		let mut call = ptrs![samples, self.weights.pointer, self.values.pointer, self.contexts.pointer, rows, thread_count, begin, end, mode];
-		if let Some(gate) = gate {
-			gate.wait();
-		}
-		let machine_started = Instant::now();
-		self.program.launch_forward(&mut call, single).map_err(|error| RecipeError::new(format!("forward: {error}")))?;
+		let mut machine_started = Instant::now();
+		self.program.launch_forward(&mut call, single, || {
+			gate.map_or(Ok(()), StartGate::wait)?;
+			machine_started = Instant::now();
+			Ok(())
+		}).map_err(|error| RecipeError::new(format!("forward: {error}")))?;
 		self.program.gpu.synchronize()?;
 		let seconds = if self.program.gpu.backend == Backend::Cpu { machine_started.elapsed().as_secs_f64() } else { self.kernel_seconds()? };
 		self.last_device_seconds.store(seconds.to_bits(), Ordering::Release);
@@ -30144,17 +30198,18 @@ impl NativeProgram {
 		}
 	}
 
-	fn launch_forward(&self, arguments: &mut [Ptr], single: bool) -> Result<()> {
+	/// `ready` runs once every check is passed, right before the launch.
+	fn launch_forward(&self, arguments: &mut [Ptr], single: bool, ready: impl FnOnce() -> Result<()>) -> Result<()> {
 		#[cfg(amd)]
 		if single && let NativeBackend::Amd(program) = &self.backend && let Some(dispatch) = program.step {
-			return self.launch_dispatch(NativeEntry::Forward, arguments, dispatch.geometry.threads()?, dispatch);
+			return self.launch_dispatch(NativeEntry::Forward, arguments, dispatch.geometry.threads()?, dispatch, ready);
 		}
 		#[cfg(nvidia)]
 		if single && let NativeBackend::Nvidia(program) = &self.backend && let Some(dispatch) = program.step {
-			return self.launch_dispatch(NativeEntry::Forward, arguments, dispatch.geometry.threads()?, dispatch);
+			return self.launch_dispatch(NativeEntry::Forward, arguments, dispatch.geometry.threads()?, dispatch, ready);
 		}
 		let _ = single;
-		self.launch(NativeEntry::Forward, arguments, self.forward.geometry.threads()?)
+		self.launch_dispatch(NativeEntry::Forward, arguments, self.forward.geometry.threads()?, self.forward, ready)
 	}
 
 	fn launch_epoch(&self, arguments: &mut [Ptr]) -> Result<()> {
@@ -30168,9 +30223,9 @@ impl NativeProgram {
 	}
 
 	fn launch(&self, entry: NativeEntry, arguments: &mut [Ptr], threads: u32) -> Result<()> {
-		self.launch_dispatch(entry, arguments, threads, self.dispatch(entry)?)
+		self.launch_dispatch(entry, arguments, threads, self.dispatch(entry)?, || Ok(()))
 	}
-	fn launch_dispatch(&self, entry: NativeEntry, arguments: &mut [Ptr], threads: u32, dispatch: Dispatch) -> Result<()> {
+	fn launch_dispatch(&self, entry: NativeEntry, arguments: &mut [Ptr], threads: u32, dispatch: Dispatch, ready: impl FnOnce() -> Result<()>) -> Result<()> {
 		let gpu = self.gpu;
 		require(!INTERRUPTED.load(Ordering::Acquire), "interrupted before native dispatch")?;
 		require(arguments.len() == dispatch.kernel.layout.len(), "native argument count is invalid")?;
@@ -30180,6 +30235,7 @@ impl NativeProgram {
 		let shared = dispatch.kernel.shared.checked_add(dynamic).ok_or_else(|| RecipeError::new("native shared memory size overflows"))?;
 		require(shared <= gpu.shared_limit, "native shared memory exceeds device limit")?;
 		let _guard = gpu.dispatch.lock().map_err(|_| RecipeError::new("GPU dispatch lock is poisoned"))?;
+		ready()?;
 		unsafe { launch_backend(gpu, &self.backend, &dispatch, entry, arguments, threads, dynamic, shared) }
 	}
 }
