@@ -2256,9 +2256,11 @@ fn inference_window(graph: &Graph, rows: usize, inference: bool) -> usize {
 	// Token ids stay whole and are read at the window's first position; a part
 	// that continues another part's stream holds one window of it.
 	let ids = graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather);
+	let tail = graph.nodes.iter().find(|node| node.op == Primitive::Last).map_or(1, |node| node.output.length);
+	let whole = |shape: Shape| shape.length == length || shape.length == 1 || shape.length == tail;
 	let bounded = inference && rows == 1 && (!ids || graph.input.channels == 1)
 		&& graph.nodes.iter().enumerate().all(|(index, node)| {
-			(node.input.length == length || node.input.length == 1) && (node.output.length == length || node.output.length == 1)
+			whole(node.input) && whole(node.output)
 				&& (index == 0 || node.source >= 0 || !ids || (node.source == -2 && node.op == Primitive::Lookup)) && (node.second != -1 || !ids)
 				&& match node.op {
 					// Each position on its own, or a state carried from the window's
@@ -2273,6 +2275,11 @@ fn inference_window(graph: &Graph, rows: usize, inference: bool) -> usize {
 	if bounded { length.min(POSITIONS) } else { length }
 }
 
+/// The input bytes of a graph whose stream is entered window by window: one window of it.
+fn stream_input_bytes(graph: &Graph) -> Result<usize> {
+	let element = graph.nodes.first().ok_or_else(|| RecipeError::new("a stream enters no node"))?.precision.bytes();
+	graph_rows_buffer(window_shape(graph.input, graph.input.length, inference_window(graph, 1, true)), 1, element)
+}
 fn window_shape(shape: Shape, sequence: usize, positions: usize) -> Shape {
 	Shape { length: if shape.length == sequence { positions } else { shape.length }, ..shape }
 }
@@ -2416,7 +2423,7 @@ impl NativeLayout {
 		let lifetimes = (0..graph.nodes.len()).map(|index| {
 			let observed = graph.nodes[index].observation.is_some_and(|site| graph.observations & site.family != 0)
 				|| tracing() && traced_node(index, graph.nodes.len()) && std::env::var("RECIPE_TRACE_REUSE").is_err();
-			if inference && !retained[index] && !observed {
+			if inference && !retained[index] && !observed && !graph.nodes[index].exposed {
 				Ok(BufferLifetime::Until(checked_add(checked_mul(last[index], 2, "buffer lifetime")?, 1, "buffer lifetime")?))
 			} else { Ok(BufferLifetime::Retained) }
 		}).collect::<Result<Vec<_>>>()?;
@@ -4993,10 +5000,12 @@ impl NativeModelIr {
 					let prefix = format!("n{index}.last");
 					let source_end = if node.source >= 0 { format!("%n{}.end", node.source) } else { "%end".to_owned() };
 					let source_elements = node.input.elements();
+					// The window's positions end where the source's end.
 					emit_runtime_window_loop(&mut ir, index, "last", node.output, &window, |ir, _p, wide| {
 						ir.push_str(&format!(
-							"%{prefix}.row = udiv i64 {wide}, {channels}\n%{prefix}.channel = urem i64 {wide}, {channels}\n%{prefix}.row.base = mul i64 %{prefix}.row, {source_elements}\n%{prefix}.channel.base = mul i64 %{prefix}.channel, {source_length}\n%{prefix}.position = sub i32 {source_end}, 1\n%{prefix}.position.wide = zext i32 %{prefix}.position to i64\n%{prefix}.source.local = add i64 %{prefix}.channel.base, %{prefix}.position.wide\n%{prefix}.source.index = add i64 %{prefix}.row.base, %{prefix}.source.local\n",
+							"%{prefix}.line = udiv i64 {wide}, {length}\n%{prefix}.slot = urem i64 {wide}, {length}\n%{prefix}.row = udiv i64 %{prefix}.line, {channels}\n%{prefix}.channel = urem i64 %{prefix}.line, {channels}\n%{prefix}.row.base = mul i64 %{prefix}.row, {source_elements}\n%{prefix}.channel.base = mul i64 %{prefix}.channel, {source_length}\n%{prefix}.first = sub i32 {source_end}, %n{index}.end\n%{prefix}.first.wide = zext i32 %{prefix}.first to i64\n%{prefix}.position.wide = add i64 %{prefix}.first.wide, %{prefix}.slot\n%{prefix}.source.local = add i64 %{prefix}.channel.base, %{prefix}.position.wide\n%{prefix}.source.index = add i64 %{prefix}.row.base, %{prefix}.source.local\n",
 							channels = node.output.channels,
+							length = node.output.length,
 							source_elements = source_elements,
 							source_length = node.input.length,
 							source_end = source_end,
@@ -5508,6 +5517,7 @@ impl NativeModelIr {
 					let pointer = pointer_type(backend);
 					let ty = self.node_precision(node).state_type;
 					let prefix = format!("n{index}.last.reverse");
+					require(node.output.length == 1, "a model that trains keeps one last position")?;
 					let source_elements = node.input.elements();
 					let source_last = node.input.length - 1;
 					emit_fixed_loop(&mut ir, index, "last.reverse", self.rows, node.output, &window, |ir, _p, wide| {
@@ -7223,7 +7233,9 @@ impl NativeModelIr {
 					last = size - 1
 				));
 			}
-			Primitive::Last => ir.push_str(&format!("%{prefix}.begin = add i32 0, 0\n%{prefix}.end = add i32 0, 1\n")),
+			Primitive::Last => ir.push_str(&format!(
+				"%{prefix}.begin = add i32 0, 0\n%{prefix}.reached = sub i32 {end}, {begin}\n%{prefix}.over = icmp ugt i32 %{prefix}.reached, {length}\n%{prefix}.end = select i1 %{prefix}.over, i32 {length}, i32 %{prefix}.reached\n"
+			)),
 			Primitive::Contraction if kernel > 1 => {
 				for (name, source) in [("begin", &begin), ("end", &end)] {
 					ir.push_str(&format!(
@@ -10290,7 +10302,7 @@ mod gguf {
 		/// The embedding table's native layout. F32 and F16 tables use the same
 		/// mapped gather path as block-quantized tables, with one raw value per
 		/// block and a decoder that reads its element directly.
-		fn embedding_stored(&self, tensor: &GgufTensor) -> Result<StoredWeight> {
+		pub(super) fn embedding_stored(&self, tensor: &GgufTensor) -> Result<StoredWeight> {
 			let shard = &self.shards[tensor.shard];
 			let bytes = StoredBytes::mapped(&shard.mapping, shard.data + tensor.offset, tensor.bytes);
 			let format = embedding_format(tensor)?;
@@ -12417,7 +12429,8 @@ mod bundle {
 			Operation::Glu(hidden, activation) => format!("glu,{hidden},{}", activation.code()),
 			Operation::ChannelScale(period, values) => format!("channel_scale,{period}{}", values.iter().map(|bits| format!(",{bits}")).collect::<String>()),
 			Operation::Identity => "identity".to_owned(),
-			Operation::Last => "last".to_owned(),
+			Operation::Last(positions) => format!("last,{positions}"),
+			Operation::Join(lanes) => format!("join,{lanes}"),
 			Operation::MoeBlocks(top_k, experts) => format!("moe_blocks,{top_k},{}", experts.iter().map(residual_text).collect::<Vec<_>>().join(";")),
 		}
 	}
@@ -12518,7 +12531,8 @@ mod bundle {
 			"lstm" => Ok(Operation::Lstm(value_at(Some(rest), "LSTM width")?)),
 			"recur" => Ok(Operation::Recur(if rest.is_empty() { Vec::new() } else { split_escaped(rest, ';').iter().map(String::as_str).map(residual).collect::<Result<Vec<_>>>()? })),
 			"identity" => Ok(Operation::Identity),
-			"last" => Ok(Operation::Last),
+			"last" => Ok(Operation::Last(value_at(Some(rest), "last positions")?)),
+			"join" => Ok(Operation::Join(value_at(Some(rest), "joined lanes")?)),
 			"residual" => Ok(Operation::Residual(if rest.is_empty() { Vec::new() } else { split_escaped(rest, ';').iter().map(String::as_str).map(residual).collect::<Result<Vec<_>>>()? })),
 			"ensemble" => Ok(Operation::Ensemble(if rest.is_empty() { Vec::new() } else { split_escaped(rest, ';').iter().map(String::as_str).map(residual).collect::<Result<Vec<_>>>()? })),
 			"product" => {
@@ -13998,9 +14012,12 @@ enum Operation {
 	/// Computes nothing. It carries a step that is only an activation or only
 	/// a normalization, so those need no operation of their own.
 	Identity,
-	/// Keeps the last position reached by each forward window and collapses the
-	/// sequence axis to one position for a following projection.
-	Last,
+	/// Keeps the last positions each forward window reaches, at most this many,
+	/// as the whole sequence of a following projection.
+	Last(usize),
+	/// Fuses the input of a draft head, this many hidden lanes and an embedding
+	/// of one lane's width, into a stream of those lanes.
+	Join(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -14807,7 +14824,7 @@ impl Model {
 	fn gru(width: usize) = Operation::Gru(width);
 	fn lstm(width: usize) = Operation::Lstm(width);
 	fn perc(width: usize) = Operation::Perceptron(width);
-	fn last() = Operation::Last;
+	fn last() = Operation::Last(1);
 	fn dconv(kernel: usize) = Operation::Dconv(kernel, 1);
 	fn delta(heads: usize, kernel: usize) = Operation::Delta(DeltaBlock::new(heads, kernel)); }
 	/// Attention over query heads. The scalar form gives keys and values the
@@ -15089,7 +15106,7 @@ impl Model {
 			let output_scale = file.tensor("output_norm.weight").or_else(|| file.tensor("token_embd_norm.weight"));
 			if output_scale.is_none() { return; }
 			let Some(projection) = model.blocks.iter().rposition(|block| matches!(block.operation, Operation::Layer(rows) if rows == vocabulary)) else { return };
-			let previous = (0..projection).rev().find(|index| !matches!(model.blocks[*index].operation, Operation::Last));
+			let previous = (0..projection).rev().find(|index| !matches!(model.blocks[*index].operation, Operation::Last(_)));
 			if let Some(index) = previous {
 				let block = &mut model.blocks[index];
 				if block.has_normalization() && !matches!(block.operation, Operation::Hyper(..)) { return; }
@@ -15148,7 +15165,8 @@ impl Model {
 			Operation::Delta(delta) => format!("delta({},{})", delta.heads, delta.kernel),
 			Operation::Ple(ple) => format!("ple({},{},{},{},{})", ple.heads, ple.width, ple.rows, ple.kernel, ple.dilation),
 			Operation::Identity => String::new(),
-			Operation::Last => "last()".to_owned(),
+			Operation::Last(_) => "last()".to_owned(),
+			Operation::Join(lanes) => format!("join({lanes})"),
 			Operation::Glu(hidden, activation) => format!("glu({hidden},{})", activation.name()),
 		};
 		if block.frozen {
@@ -15184,14 +15202,14 @@ impl Model {
 	/// Resolve every weighted node against GGUF data before selecting devices.
 	pub fn binding(&self, data: &Data) -> Result<Binding> {
 		let file = data.file.as_ref().ok_or_else(|| RecipeError::new("binding requires GGUF data"))?;
-		conventional_plan(file, &with_last_projection(self).for_file(file))
+		conventional_plan(file, &with_last_projection(self, file, 1))
 	}
 	/// Inspect the planned inference arenas before compiling or allocating GPU
 	/// kernels. This uses the same graph and arena layout as a real run.
 	pub fn memory(&self, data: &Data, positions: usize) -> Result<DeviceMemory> {
 		require(positions > 0, "memory inspection requires context positions")?;
 		let file = data.file.as_ref().ok_or_else(|| RecipeError::new("memory inspection requires GGUF data"))?;
-		let model = with_last_projection(self).for_file(file);
+		let model = with_last_projection(self, file, 1);
 		let plan = conventional_plan(file, &model)?;
 		let gpu = selected_gpu()?;
 		let graph = bound_graph_on(file, &model, &plan, &vec![0.0; positions], 1, gpu)?;
@@ -16693,7 +16711,8 @@ impl Operation {
 			Self::Product(..) => "product",
 			Self::Ensemble(_) => "ensemble",
 			Self::Identity => "identity",
-			Self::Last => "last",
+			Self::Last(_) => "last",
+			Self::Join(_) => "join",
 			Self::Moe(..) => "moe",
 			Self::MoeBlocks(..) => "moe",
 			Self::Perceptron(_) => "perc",
@@ -16711,7 +16730,7 @@ impl Operation {
 		let weighted_parts = |parts: &[Block]| parts.iter().any(|part| part.operation.weighted());
 		match self {
 			// An embedding table is the gather's context: never trained and always read packed.
-			Self::Pool(_) | Self::Estimator(_) | Self::Embed(..) | Self::Last => false,
+			Self::Pool(_) | Self::Estimator(_) | Self::Embed(..) | Self::Last(_) => false,
 			Self::Residual(parts) | Self::MoeBlocks(_, parts) => weighted_parts(parts),
 			Self::Product(left, right) => weighted_parts(&left.blocks) || weighted_parts(&right.blocks),
 			Self::Identity => false,
@@ -17305,7 +17324,7 @@ impl Gguf {
 	/// resident across every later decode. Standard tensor names bind the model
 	/// through the same checked plan used by `recipe.infer()`.
 	pub fn place(&self, blocks: &Model, positions: usize, split: &[usize]) -> Placed {
-		let model = with_last_projection(blocks).for_file(self);
+		let model = with_last_projection(blocks, self, 1);
 		let plan = conventional_plan(self, &model).unwrap_or_else(|error| panic!("{error}"));
 		let bound = Bound { file: self.clone(), blocks: model.blocks.len(), tensors: plan.tensors(), vocabulary: 0, model, plan };
 		selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
@@ -17513,7 +17532,10 @@ fn rope_attn_factor(file: &Gguf, architecture: &str) -> u64 {
 fn bound_graph_on(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], channels: usize, device: &'static Gpu) -> Result<Graph> {
 	require(channels != 0 && !input.is_empty() && input.len() % channels == 0, "the input is not a whole number of channel rows")?;
 	let shape = Shape { channels, length: input.len() / channels };
-	let plan = &plan.for_positions(shape.length);
+	bind_graph(blocks, model.bound(&plan.for_positions(shape.length))?, input, shape, device)
+}
+/// Compiles `blocks` over an input of `shape`, each parameterized node filled from `nodes` in order.
+fn bind_graph(blocks: &Model, nodes: Vec<BoundNode>, input: &[f64], shape: Shape, device: &'static Gpu) -> Result<Graph> {
 	let config = Config::load()?;
 	// A zero target width asks compile for the model's own output, so no
 	// projection onto a target is appended to a bound graph.
@@ -17523,7 +17545,7 @@ fn bound_graph_on(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], c
 		target_width: 0,
 		rows: 1,
 		source_rows: 1,
-		features: input.len(),
+		features: shape.elements(),
 		schema: DataSchema::default(),
 		sequence: Some((shape, shape)),
 		target_categorical: false,
@@ -17531,7 +17553,7 @@ fn bound_graph_on(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], c
 		norm_scale: Vec::new(),
 		identities: Vec::new(),
 		fitted: Vec::new(),
-		bound: Some(model.bound(plan)?),
+		bound: Some(nodes),
 	};
 	compile(blocks, &data, &data.targets, 1, device, config, false)
 }
@@ -17815,10 +17837,10 @@ pub struct Bound {
 	vocabulary: usize,
 }
 /// Resolve an explicit user declaration before assigning checkpoint planes.
-/// Binds `model` to `file`. A scored pass keeps the projection over every
-/// position, so `last_position` is false there.
-fn explicit_bound(file: &Gguf, model: &Model, last_position: bool) -> Result<Bound> {
-	let model = if last_position { with_last_projection(model) } else { model.clone() }.for_file(file);
+/// Binds `model` to `file` and projects the last `positions` of a window. A
+/// scored pass keeps the projection over every position and names zero.
+fn explicit_bound(file: &Gguf, model: &Model, positions: usize) -> Result<Bound> {
+	let model = if positions != 0 { with_last_projection(model, file, positions) } else { model.for_file(file) };
 	let plan = conventional_plan(file, &model)?;
 	Ok(Bound { file: file.clone(), blocks: model.blocks.len(), tensors: plan.tensors.len(), vocabulary: 0, model, plan })
 }
@@ -17946,17 +17968,115 @@ struct ExpertDims {
 	scale: f64,
 	shared: SharedExpert,
 }
+/// A draft head as its file describes it: one more block of the model's
+/// architecture, behind a projection that fuses an id's embedding with the
+/// model's hidden stream, under the `nextn.*` tensors.
+struct DraftHead {
+	file: Gguf,
+	model: Model,
+	plan: Binding,
+	/// The vocabulary projection, which a head without its own takes from its model.
+	output: BoundNode,
+	embedding: StoredWeight,
+	width: usize,
+	/// The channels of the hidden stream, every lane of it.
+	stream: usize,
+}
+impl DraftHead {
+	fn open(path: &Path, target: &Gguf) -> Result<Self> {
+		let file = Gguf::open(&resolve_path(path)?)?;
+		let mut builder = Builder::of(&file)?;
+		let named = target.value("general.architecture").and_then(GgufValue::text).unwrap_or("");
+		require(named == builder.architecture, format!("the draft head is of architecture {}, its model of {named}", builder.architecture))?;
+		require(builder.integer_or("nextn_predict_layers", 0)? == 1, format!("{} does not name one draft block in {}", path.display(), builder.key("nextn_predict_layers")))?;
+		let (layer, dimensions) = (builder.blocks()?, builder.dimensions()?);
+		let (width, lanes) = (dimensions.width, dimensions.hyper.map_or(1, |(lanes, _)| lanes));
+		let stream = checked_mul(lanes, width, "draft head stream")?;
+		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
+		// The head's own table and projection, else the ones it shares with the model.
+		let find = |own: &str, shared: &str| {
+			let held = file.tensor(&name(own)).or_else(|| file.tensor(shared)).map(|tensor| (&file, tensor));
+			held.or_else(|| target.tensor(shared).map(|tensor| (target, tensor)))
+		};
+		let (table_file, table) = find("nextn.embed_tokens.weight", "token_embd.weight").ok_or_else(|| RecipeError::new("neither the draft head nor its model holds token_embd.weight"))?;
+		require(target.tensor("token_embd.weight").is_some_and(|own| own.shape == table.shape) && table.shape.len() == 2 && table.shape[0] == width as u64, format!("the draft head embeds {:?}, which is not its model's table", table.shape))?;
+		let vocabulary = table.shape[1] as usize;
+		let embedding = table_file.embedding_stored(table)?;
+		let (output_file, output) = find("nextn.shared_head_head.weight", "output.weight").unwrap_or((table_file, table));
+		let output = output_file.bound(&Binding::default().node(std::slice::from_ref(output)))?.remove(0);
+		builder.norm_scale(&name("nextn.hnorm.weight"), stream)?;
+		builder.norm_scale(&name("nextn.enorm.weight"), width)?;
+		let fuse = builder.projection(&name("nextn.eh_proj.weight"), "the draft head's input", 2 * width, width)?;
+		for _ in 0..lanes { builder.mapped(vec![fuse.clone()]); }
+		let mut model = recipe.model();
+		if let Some(epsilon) = file.rms_epsilon() { model = model.e(epsilon); }
+		model = builder.block(model.push(Operation::Join(lanes)), layer, true, &dimensions)?;
+		if let Some((lanes, rank)) = dimensions.hyper {
+			let head = HyperTensors { norm: name("nextn.hc_head_norm.weight"), down: name("nextn.hc_head_down.weight"), up: name("nextn.hc_head_up.weight"), inject: None };
+			builder.head_planes(lanes, rank, width, Some(&head))?;
+		} else {
+			builder.norm_scale(&name("nextn.shared_head_norm.weight"), width)?;
+			model = model.norm(rms);
+		}
+		let model = model.last().layer(vocabulary);
+		let plan = builder.plan;
+		Ok(Self { file, model, plan, output, embedding, width, stream })
+	}
+	fn graph(&self, positions: usize, device: &'static Gpu) -> Result<Graph> {
+		let mut nodes = self.file.bound(&self.plan.for_positions(positions))?;
+		nodes.push(self.output.clone());
+		let mut graph = bind_graph(&self.model, nodes, &[], Shape { channels: self.stream + self.width, length: positions }, device)?;
+		expose_stream(&mut graph, self.stream)?;
+		Ok(graph)
+	}
+	/// The bytes the placed head takes on its device.
+	fn bytes(&self, positions: usize, device: &'static Gpu) -> Result<usize> {
+		let graph = self.graph(positions, device)?;
+		DeviceMemory { input: stream_input_bytes(&graph)?, ..part_memory(&graph, Config::load()?.precision)? }.total()
+	}
+}
 impl<'a> Builder<'a> {
-	fn build(file: &'a Gguf) -> Result<Bound> {
+	/// A builder over `file` with the conventions its architecture row declares.
+	fn of(file: &'a Gguf) -> Result<Self> {
 		let architecture = file.required("general.architecture")?.text().ok_or_else(|| RecipeError::new("general.architecture is not a string"))?;
 		let rows = architectures()?;
 		let row = rows.iter().find(|row| row.name == architecture).ok_or_else(|| {
 			let known = rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>().join(", ");
 			RecipeError::new(format!("architecture {architecture:?} is not in the table; the table knows {known}"))
 		})?;
-		let mut builder = Self { file, architecture, rope: row.rope, delta_activation: row.delta_activation, delta_gates: row.delta_gates, delta_norms: row.delta_norms, ple_math: row.ple_math, feed_forward_activation: row.feed_forward_activation, expert_activation: row.expert_activation, expert_scoring: row.expert_scoring, expert_renormalize: row.expert_renormalize, expert_scale: row.expert_scale, expert_shared: row.expert_shared, expert_shared_gate: row.expert_shared_gate, conventions: row.conventions.clone(), plan: Binding::default() };
+		Ok(Self { file, architecture, rope: row.rope, delta_activation: row.delta_activation, delta_gates: row.delta_gates, delta_norms: row.delta_norms, ple_math: row.ple_math, feed_forward_activation: row.feed_forward_activation, expert_activation: row.expert_activation, expert_scoring: row.expert_scoring, expert_renormalize: row.expert_renormalize, expert_scale: row.expert_scale, expert_shared: row.expert_shared, expert_shared_gate: row.expert_shared_gate, conventions: row.conventions.clone(), plan: Binding::default() })
+	}
+	/// The model's own blocks. A file that also holds a draft head counts its block behind them.
+	fn blocks(&self) -> Result<usize> {
+		let (blocks, drafts) = (self.integer("block_count")?, self.integer_or("nextn_predict_layers", 0)?);
+		blocks.checked_sub(drafts).ok_or_else(|| RecipeError::new(format!("{} {blocks} is less than its {drafts} draft blocks", self.key("block_count"))))
+	}
+	/// One block of the architecture behind `model`: a branch that mixes
+	/// positions, by attention where `attends` says so, and its feed-forward.
+	fn block(&mut self, model: Model, layer: usize, attends: bool, dimensions: &Dimensions) -> Result<Model> {
+		let branch = self.open(layer, "attn", dimensions)?;
+		let branch = if attends {
+			self.attention(branch, layer, dimensions)?
+		} else if dimensions.shortconv.is_some() {
+			self.shortconv(branch, layer, dimensions)?
+		} else {
+			self.delta(branch, layer, dimensions)?
+		};
+		let branch = self.post(layer, "attn", branch, dimensions)?;
+		let model = self.close(model, branch, dimensions);
+		let branch = self.open(layer, "ffn", dimensions)?;
+		let branch = match &dimensions.experts {
+			Some(experts) => self.experts(branch, layer, experts, dimensions)?,
+			None => self.feed_forward(branch, layer, dimensions)?,
+		};
+		let branch = self.post(layer, "ffn", branch, dimensions)?;
+		Ok(self.close(model, branch, dimensions))
+	}
+	fn build(file: &'a Gguf) -> Result<Bound> {
+		let mut builder = Self::of(file)?;
+		let architecture = builder.architecture;
 		let dimensions = builder.dimensions()?;
-		let blocks = builder.integer("block_count")?;
+		let blocks = builder.blocks()?;
 		let embedding = builder.tensor("token_embd.weight", "the embedding")?;
 		require(
 			embedding.shape.len() == 2 && embedding.shape[0] as usize == dimensions.width,
@@ -17988,23 +18108,7 @@ impl<'a> Builder<'a> {
 				builder.ple(layer, ple, &dimensions)?;
 			}
 			let attends = dimensions.kv[layer] != 0 && dimensions.interval.is_none_or(|interval| (layer + 1) % interval == 0);
-			let branch = builder.open(layer, "attn", &dimensions)?;
-			let branch = if attends {
-				builder.attention(branch, layer, &dimensions)?
-			} else if dimensions.shortconv.is_some() {
-				builder.shortconv(branch, layer, &dimensions)?
-			} else {
-				builder.delta(branch, layer, &dimensions)?
-			};
-			let branch = builder.post(layer, "attn", branch, &dimensions)?;
-			model = builder.close(model, branch, &dimensions);
-			let branch = builder.open(layer, "ffn", &dimensions)?;
-			let branch = match &dimensions.experts {
-				Some(experts) => builder.experts(branch, layer, experts, &dimensions)?,
-				None => builder.feed_forward(branch, layer, &dimensions)?,
-			};
-			let branch = builder.post(layer, "ffn", branch, &dimensions)?;
-			model = builder.close(model, branch, &dimensions);
+			model = builder.block(model, layer, attends, &dimensions)?;
 			let scale_name = format!("blk.{layer}.layer_output_scale.weight");
 			let scale = match builder.convention("layer-output-scale")? {
 				"none" => None,
@@ -18767,7 +18871,8 @@ impl ArchitectureKeys {
 				time_step_rank: count("ssm.time_step_rank"), group_count: count("ssm.group_count"), state_size: count("ssm.state_size"), conv_kernel: count("ssm.conv_kernel"), inner_size: count("ssm.inner_size"),
 			},
 			embedding_length,
-			block_count: count("block_count"),
+			// The model's own blocks, without the block of a draft head in the same file.
+			block_count: count("block_count").saturating_sub(count("nextn_predict_layers")),
 			feed_forward_length: count("feed_forward_length"),
 			context_length: count("context_length"),
 			vocab_size: count("vocab_size"),
@@ -18922,6 +19027,7 @@ pub struct Infer {
 	score: bool,
 	scored_ids: Option<Vec<u32>>,
 	prompt_ids: Option<Vec<u32>>,
+	mtp: Option<PathBuf>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ChatMetric(u8);
@@ -18934,6 +19040,7 @@ pub mod infer {
 	pub const out: ChatMetric = ChatMetric(4);
 	pub const cached: ChatMetric = ChatMetric(5);
 	pub const time: ChatMetric = ChatMetric(6);
+	pub const mtp: ChatMetric = ChatMetric(7);
 	pub const metadata: ChatMetric = ChatMetric(super::GGUF_METADATA);
 	pub const tensors: ChatMetric = ChatMetric(super::GGUF_TENSORS);
 	pub const ngram: ChatMetric = ChatMetric(super::GGUF_NGRAM);
@@ -18953,7 +19060,7 @@ impl<const N: usize> IntoChatMetrics for [ChatMetric; N] {
 }
 impl Recipe {
 	pub fn infer(&self) -> Infer {
-		Infer { log: Vec::new(), tokens: None, chat: None, positions: None, score: false, scored_ids: None, prompt_ids: None }
+		Infer { log: Vec::new(), tokens: None, chat: None, positions: None, score: false, scored_ids: None, prompt_ids: None, mtp: None }
 	}
 }
 impl Infer {
@@ -18962,8 +19069,9 @@ impl Infer {
 	pub fn place(&self, model: &Model, data: &Data, positions: usize, split: &[usize]) -> Placed {
 		let result = (|| -> Result<Placed> {
 			let file = data.file.as_ref().ok_or_else(|| RecipeError::new("inference placement requires GGUF data"))?;
-			let bound = explicit_bound(file, model, true)?;
-			selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices))
+			let (head, projected) = self.draft_head(file)?;
+			let bound = explicit_bound(file, model, projected)?;
+			selected_gpus().and_then(|devices| place_bound_observed(&bound, positions, split, devices, 0, head))
 		})();
 		result.unwrap_or_else(|error| panic!("{error}"))
 	}
@@ -18989,6 +19097,20 @@ impl Infer {
 		self.prompt_ids = Some(ids.as_ref().to_vec());
 		self
 	}
+	/// Drafts ids with the multi-token-prediction head of this GGUF file, the
+	/// model's own or a separate one. The model still samples every id, so the
+	/// reply is the one it gives alone.
+	pub fn mtp(mut self, path: impl AsRef<Path>) -> Self {
+		self.mtp = Some(path.as_ref().to_path_buf());
+		self
+	}
+	/// The draft head this run names, and how many last positions the model then
+	/// projects: one, and one more for every draft.
+	fn draft_head(&self, target: &Gguf) -> Result<(Option<DraftHead>, usize)> {
+		let Some(path) = &self.mtp else { return Ok((None, 1)) };
+		require(!self.score, "a scored text generates nothing to draft")?;
+		Ok((Some(DraftHead::open(path, target)?), draft_positions()? + 1))
+	}
 	/// Keep the model resident and read successive messages from stdin. A supplied
 	/// RECIPE_MESSAGE or RNJ_PROMPT_FILE instead runs one measured request.
 	pub fn chat(mut self, metrics: impl IntoChatMetrics) -> Self { self.chat = Some(metrics.into_chat_metrics()); self }
@@ -19010,12 +19132,14 @@ impl Infer {
 		SIGNAL.get_or_init(register_interrupt);
 		INTERRUPTED.store(false, Ordering::Release);
 		let load_started = Instant::now();
-		let metrics = self.chat.clone().unwrap_or_default().into_iter().filter(|metric| (infer::pp.0..=infer::time.0).contains(&metric.0)).collect::<Vec<_>>();
+		let metrics = self.chat.clone().unwrap_or_default().into_iter().filter(|metric| (infer::pp.0..=infer::mtp.0).contains(&metric.0)).collect::<Vec<_>>();
 		let file = data.file.clone().ok_or_else(|| RecipeError::new("recipe.infer runs the model a GGUF file describes; open one with recipe.data(\"<model>.gguf\")"))?;
 		let gguf = GgufReport::collect(&file)?;
 		gguf.print(self.log.iter().map(|metric| metric.0).chain(self.chat.iter().flatten().map(|metric| metric.0)))?;
 		let loading = metrics.contains(&infer::time).then(|| InferenceLive::new(InferenceProgress { phase: "load", started: Some(load_started), ..Default::default() }, metrics.clone()));
-		let bound = explicit_bound(&file, model, !self.score)?;
+		let (head, projected) = self.draft_head(&file)?;
+		let mut bound = explicit_bound(&file, model, if self.score { 0 } else { projected })?;
+		if let Some(head) = &head { bound.plan.unread.retain(|name| !head.plan.tensors.contains(name)); }
 		for note in bound.plan.defaulted() { eprintln!("bound as {note}"); }
 		for name in bound.plan.unread() { eprintln!("unread: {name}"); }
 		let devices = selected_gpus()?;
@@ -19050,10 +19174,10 @@ impl Infer {
 		let sequence = match requested {
 			Some(context) => context,
 			None if scored.is_some() => scored_positions,
-			None if devices.len() == 1 => fitting_context(&file, &bound.model, &bound.plan, devices[0], ceiling, tensor_observation_mask(&self.log))?,
+			None if devices.len() == 1 => fitting_context(&file, &bound.model, &bound.plan, head.as_ref(), devices[0], ceiling, tensor_observation_mask(&self.log))?,
 			None => ceiling,
 		};
-		let placed = place_bound_observed(&bound, sequence, &[], devices, tensor_observation_mask(&self.log))?;
+		let placed = place_bound_observed(&bound, sequence, &[], devices, tensor_observation_mask(&self.log), head)?;
 		let load_seconds = loading.as_ref().map_or_else(|| load_started.elapsed().as_secs_f64(), InferenceLive::finish);
 		drop(loading);
 		let input = ChatInput::new(interactive)?;
@@ -19141,7 +19265,7 @@ impl Infer {
 			print_tensor_observations(&tensors)?;
 			request_history.push(Arc::new(InferenceRequest {
 				time: DurationReport(seconds),
-				input: prompt.len(), out: ids.len(), cached: generation.cached, reply_limit: budget,
+				input: prompt.len(), out: ids.len(), cached: generation.cached, mtp: generation.mtp, reply_limit: budget,
 				input_ids: prompt, output_ids: ids, logits: generation.logits, prediction: reply.clone(),
 				pp_seconds: generation.prefill_seconds, tg_seconds: generation.generation_seconds, tensors,
 			}));
@@ -19227,22 +19351,24 @@ impl Tokenizer {
 		stop_ids(self).unwrap_or_else(|error| panic!("{error}"))
 	}
 }
-/// The model with its output projection evaluated at the newest position
-/// alone: a `last` before the projection onto the vocabulary, unless the
-/// model already places one.
-fn with_last_projection(model: &Model) -> Model {
-	let model = model.clone();
+/// The model as `file` holds it, with its output projection evaluated at the
+/// newest `positions` alone: a `last` directly before the projection onto the
+/// vocabulary, in place of any the model spells itself. The final normalization
+/// comes before it, since a draft head reads that at every position.
+fn with_last_projection(model: &Model, file: &Gguf, positions: usize) -> Model {
+	let model = model.for_file(file);
 	let vocabulary = model.blocks.iter().find_map(|block| match block.operation {
 		Operation::Embed(vocabulary, _) => Some(vocabulary),
 		_ => None,
 	});
 	let Some(vocabulary) = vocabulary else { return model };
-	if let Some(index) = model.blocks.iter().rposition(|block| matches!(block.operation, Operation::Layer(width) if width == vocabulary))
-		&& !model.blocks[..index].iter().any(|block| matches!(block.operation, Operation::Last))
-	{
-		return model.edit(|model| model.blocks.insert(index, Block::of(Operation::Last)));
-	}
-	model
+	let Some(index) = model.blocks.iter().rposition(|block| matches!(block.operation, Operation::Layer(width) if width == vocabulary)) else { return model };
+	model.edit(|model| {
+		for block in &mut model.blocks {
+			if matches!(block.operation, Operation::Last(_)) { block.operation = Operation::Identity; }
+		}
+		model.blocks.insert(index, Block::of(Operation::Last(positions)));
+	})
 }
 /// The longest sequence the model fits on `device`: the weights, the input
 /// row, and the value and context arenas of one row's inference tape, against
@@ -19250,14 +19376,19 @@ fn with_last_projection(model: &Model) -> Model {
 /// linearly with the context, so the ceiling and its half give the slope, the
 /// longest fitting length follows from it, and that length is checked and
 /// stepped down while it is over.
-fn fitting_context(file: &Gguf, model: &Model, plan: &Binding, device: &'static Gpu, ceiling: usize, observations: u8) -> Result<usize> {
+fn fitting_context(file: &Gguf, model: &Model, plan: &Binding, head: Option<&DraftHead>, device: &'static Gpu, ceiling: usize, observations: u8) -> Result<usize> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	let free = device.free_bytes()?.saturating_sub(reserve);
 	let bytes_at = |length: usize| -> Result<u64> {
 		let samples = vec![0.0; length];
 		let mut graph = bound_graph_on(file, model, plan, &samples, 1, device)?;
 		graph.observations = observations;
-		let bytes = part_bytes(&graph, Config::load()?.precision)? as u64;
+		let mut beside = 0;
+		if let Some(head) = head {
+			expose_stream(&mut graph, head.stream)?;
+			beside = head.bytes(length, device)?;
+		}
+		let bytes = checked_add(part_bytes(&graph, Config::load()?.precision)?, beside, "context bytes")? as u64;
 		trace(&format!("context {length}: {bytes} bytes resident, {free} bytes free"))?;
 		Ok(bytes)
 	};
@@ -19390,7 +19521,7 @@ impl Builder<'_> {
 					let output = self.projection(output, "the vocabulary projection", width, vocabulary)?;
 					self.mapped(vec![output]);
 				}
-				Operation::Identity | Operation::Last => {}
+				Operation::Identity | Operation::Last(_) => {}
 				other => return Err(RecipeError::new(format!("{} has no tensor naming convention", other.name()))),
 			}
 			for (index, mode) in block.maps.iter().filter_map(|step| step.normalization().filter(|mode| matches!(mode, BlockNormalization::Rms | BlockNormalization::Layer))).enumerate() {
@@ -19824,10 +19955,20 @@ impl Sampler {
 pub struct Generation {
 	pub ids: Vec<u32>,
 	pub logits: Vec<f64>,
+	/// What the draft head added, all zero without one.
+	pub mtp: MtpReport,
 	/// Prompt positions whose previously computed state this request reused.
 	pub cached: usize,
 	pub prefill_seconds: f64,
 	pub generation_seconds: f64,
+}
+/// The ids a draft head proposed, those the model sampled as well, and the
+/// windows that ran drafts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MtpReport {
+	pub drafted: usize,
+	pub accepted: usize,
+	pub verifications: usize,
 }
 /// Only evaluated tokens belong here. The final sampled token has no KV state
 /// until the next forward evaluates it. Logits stay in machine RAM.
@@ -20016,6 +20157,7 @@ pub struct InferenceRequest {
 	pub input: usize,
 	pub out: usize,
 	pub cached: usize,
+	pub mtp: MtpReport,
 	pub input_ids: Vec<u32>,
 	pub output_ids: Vec<u32>,
 	pub logits: Vec<f64>,
@@ -20106,6 +20248,7 @@ pub struct InferenceProgress {
 	pub in_tokens: usize,
 	pub out_tokens: usize,
 	pub cached: usize,
+	pub mtp: MtpReport,
 	pub prefill_seconds: f64,
 	pub prefill_tokens: usize,
 	pub generation_seconds: f64,
@@ -20144,6 +20287,7 @@ impl InferenceProgress {
 				5 if self.in_tokens != 0 => values.push(format!("cached {}", self.cached)),
 				5 => values.push("cached ...".to_owned()),
 				6 => values.push(format!("time {:.3}s", self.seconds)),
+				7 => values.push(format!("drafted {}  accepted {}  verifications {}", self.mtp.drafted, self.mtp.accepted, self.mtp.verifications)),
 				_ => {}
 			}
 		}
@@ -20328,6 +20472,11 @@ impl InferenceLive {
 	fn cached(&self, tokens: usize) {
 		let mut state = self.state.lock().unwrap();
 		state.cached = tokens;
+		state.version += 1;
+	}
+	fn mtp(&self, report: MtpReport) {
+		let mut state = self.state.lock().unwrap();
+		state.mtp = report;
 		state.version += 1;
 	}
 	fn phase(&self, phase: &'static str, now: Instant) {
@@ -20552,65 +20701,87 @@ fn decode_steps(
 	mut logits: impl FnMut(&mut NativeTape, &[f64], u32, u32) -> Result<(Vec<f64>, Vec<f64>)>,
 ) -> Result<Generation> {
 	let exact = tape.profile.exact_cpu && tape.program.gpu.backend == Backend::Cpu;
-	decode_sequence(samples, prompt, sampler, stop, budget, tape.profile, exact, None, &mut DecodeState::default(), emit, |samples, begin, end| logits(tape, samples, begin, end))
+	decode_sequence(samples, prompt, sampler, stop, budget, tape.profile, exact, None, &mut DecodeState::default(), None, emit, |samples, begin, end, _| Ok(vec![logits(tape, samples, begin, end)?]))
 }
 /// Both a single tape and a placed model measure and report through this loop.
+/// Where `drafting` names a model with a draft head, a window also runs the ids
+/// the head proposes. The model samples every id itself, in order: a draft only
+/// decides whether the logits for the next one are already there. `logits`
+/// returns the output and the logits of as many last positions as its last
+/// argument asks for.
 fn decode_sequence(
 	samples: &mut [f64], prompt: &[u32], sampler: &mut Sampler, stop: &[u32], budget: usize, profile: Precisions, exact: bool, progress: Option<&InferenceLive>, state: &mut DecodeState,
-	mut emit: impl FnMut(u32) -> Result<()>, mut logits: impl FnMut(&[f64], u32, u32) -> Result<(Vec<f64>, Vec<f64>)>,
+	drafting: Option<&Placed>, mut emit: impl FnMut(u32) -> Result<()>, mut logits: impl FnMut(&[f64], u32, u32, usize) -> Result<Vec<(Vec<f64>, Vec<f64>)>>,
 ) -> Result<Generation> {
 	let mut reference = reference::Reference::open(f64::from_bits(profile.tolerance), exact).map_err(RecipeError::new)?;
 	let mut cached = prompt.iter().zip(&state.ids).take_while(|(left, right)| left == right).count();
 	// A shorter prompt needs its own terminal logits. Earlier KV positions are
-	// still valid, but the last position must produce that output again.
-	if cached == prompt.len() && cached != state.ids.len() { cached = cached.saturating_sub(1); }
-	let mut generation = Generation { ids: prompt.to_vec(), logits: Vec::new(), cached, prefill_seconds: 0.0, generation_seconds: 0.0 };
+	// still valid, but the last position must produce that output again. So must
+	// it for a draft head, which reads the hidden stream there.
+	if cached != state.ids.len() && (cached == prompt.len() || drafting.is_some()) { cached = cached.saturating_sub(1); }
+	let mut generation = Generation { ids: prompt.to_vec(), logits: Vec::new(), cached, prefill_seconds: 0.0, generation_seconds: 0.0, mtp: MtpReport::default() };
 	let prefill_started = Instant::now();
 	let mut generation_started = None;
 	let mut ended = None;
 	if let Some(progress) = progress { progress.cached(cached); progress.phase("prefill", prefill_started); }
 	let mut settled = narrow(cached, "cached positions")? as u32;
-	for step in 0..budget.max(1) {
-		if INTERRUPTED.load(Ordering::Acquire) { break; }
-		let reached = narrow(generation.ids.len(), "decode position")? as u32;
-		let (predictions, sample_logits) = if settled == reached {
-			(state.predictions.clone(), state.logits.clone())
-		} else {
-			let output = logits(samples, settled, reached)?;
-			state.ids.truncate(settled as usize);
-			state.ids.extend_from_slice(&generation.ids[settled as usize..reached as usize]);
-			state.predictions.clone_from(&output.0);
-			state.logits.clone_from(&output.1);
-			output
+	let mut finished = false;
+	while !finished && !INTERRUPTED.load(Ordering::Acquire) {
+		let (begin, last) = (settled, generation.ids.len());
+		let step = last - prompt.len();
+		// The last id of the budget is not run, so nothing is drafted past it.
+		let drafts = match drafting {
+			Some(placed) if step > 0 => placed.propose(&samples[..last], budget - step - 1, &sampler.suppressed)?,
+			_ => Vec::new(),
 		};
-		if step == 0 {
-			let boundary = Instant::now();
-			generation.prefill_seconds = boundary.duration_since(prefill_started).as_secs_f64();
-			if budget > 0 { generation_started = Some(boundary); }
-			if let Some(progress) = progress {
-				progress.prefilled(prompt.len());
-				progress.phase(if budget > 0 { "tg" } else { "done" }, boundary);
+		for (slot, id) in samples[last..].iter_mut().zip(&drafts) { *slot = f64::from(*id); }
+		let reached = narrow(last + drafts.len(), "decode position")? as u32;
+		let outputs = if begin == reached { vec![(state.predictions.clone(), state.logits.clone())] } else { logits(samples, begin, reached, drafts.len() + 1)? };
+		for (index, (predictions, sample_logits)) in outputs.into_iter().enumerate() {
+			let step = step + index;
+			settled = narrow(last + index, "decode position")? as u32;
+			state.ids.truncate(begin as usize);
+			state.ids.extend_from_slice(&generation.ids[begin as usize..settled as usize]);
+			state.predictions.clone_from(&predictions);
+			state.logits.clone_from(&sample_logits);
+			if step == 0 {
+				let boundary = Instant::now();
+				generation.prefill_seconds = boundary.duration_since(prefill_started).as_secs_f64();
+				if budget > 0 { generation_started = Some(boundary); }
+				if let Some(progress) = progress {
+					progress.prefilled(prompt.len());
+					progress.phase(if budget > 0 { "tg" } else { "done" }, boundary);
+				}
+			}
+			let reference_id = reference.step(step, &sample_logits).map_err(RecipeError::new)?;
+			trace_logits(step, &sample_logits)?;
+			generation.logits = predictions;
+			finished = step + 1 >= budget;
+			if budget == 0 {
+				break;
+			}
+			let id = reference_id.map(|id| id as u32).unwrap_or_else(|| sampler.sample(&sample_logits, &generation.ids));
+			let stopped = stop.contains(&id);
+			if stopped {
+				finished = true;
+				let now = Instant::now();
+				ended = Some(now);
+				if let Some(progress) = progress { progress.phase("done", now); }
+			} else if let Some(progress) = progress { progress.generated(true); }
+			emit(id)?;
+			samples[generation.ids.len()] = f64::from(id);
+			generation.ids.push(id);
+			let expected = drafts.get(index) == Some(&id);
+			generation.mtp.accepted += usize::from(expected);
+			if stopped || !expected {
+				break;
 			}
 		}
-		let reference_id = reference.step(step, &sample_logits).map_err(RecipeError::new)?;
-		trace_logits(step, &sample_logits)?;
-		settled = reached;
-		generation.logits = predictions;
-		if budget == 0 {
-			break;
-		}
-		let id = reference_id.map(|id| id as u32).unwrap_or_else(|| sampler.sample(&sample_logits, &generation.ids));
-		let stopped = stop.contains(&id);
-		if stopped {
-			let now = Instant::now();
-			ended = Some(now);
-			if let Some(progress) = progress { progress.phase("done", now); }
-		} else if let Some(progress) = progress { progress.generated(true); }
-		emit(id)?;
-		samples[generation.ids.len()] = f64::from(id);
-		generation.ids.push(id);
-		if stopped {
-			break;
+		if let Some(placed) = drafting.filter(|_| !drafts.is_empty()) {
+			generation.mtp.drafted += drafts.len();
+			generation.mtp.verifications += 1;
+			if let Some(progress) = progress { progress.mtp(generation.mtp); }
+			if settled < reached { placed.take_back(begin, settled)?; }
 		}
 	}
 	let ended = ended.unwrap_or_else(Instant::now);
@@ -20718,6 +20889,92 @@ pub struct Placed {
 	/// A tensor split's shared machine RAM: its tapes are dies that each run
 	/// every layer at once rather than ranges run one after another.
 	exchange: Option<ExchangeBuffer>,
+	draft: Option<Draft>,
+}
+/// A draft head placed beside its model. It runs id `p` at position `p`, with the
+/// model's hidden stream at `p - 1` and zeros before the first.
+struct Draft {
+	head: DraftHead,
+	tape: NativeTape,
+	state: Mutex<DraftState>,
+}
+/// The positions the head ran on final ids and the model's own stream, and the
+/// rows of that stream it has not read yet, from position `settled - 1` on.
+#[derive(Default)]
+struct DraftState {
+	settled: usize,
+	stream: Vec<f64>,
+}
+impl Draft {
+	fn place(head: DraftHead, positions: usize, device: &'static Gpu) -> Result<Self> {
+		let graph = head.graph(positions, device)?;
+		let tape = NativeTape::build(&graph, TapeInput::Stream(graph.input.elements()), &vec![0.0; positions], &[], device, Config::load()?.precision, None, None)?;
+		Ok(Self { head, tape, state: Mutex::default() })
+	}
+	fn lock(&self) -> Result<std::sync::MutexGuard<'_, DraftState>> {
+		self.state.lock().map_err(|_| RecipeError::new("draft state is poisoned"))
+	}
+	/// Runs `ids` from position `begin` on, each beside its row of `stream`.
+	fn run(&self, begin: usize, ids: &[f64], stream: &[f64]) -> Result<()> {
+		let (width, row) = (self.head.width, self.head.stream);
+		let capacity = self.tape.program.artifact.layout.window_positions;
+		for (window, (ids, rows)) in ids.chunks(capacity).zip(stream.chunks(capacity * row)).enumerate() {
+			let mut values = vec![0.0; (row + width) * ids.len()];
+			for (slot, (id, row)) in ids.iter().zip(rows.chunks_exact(row)).enumerate() {
+				let embedding = ngram::table_row(&self.head.embedding, width, *id as usize)?;
+				for (channel, value) in row.iter().chain(&embedding).enumerate() { values[channel * ids.len() + slot] = *value; }
+			}
+			let begin = narrow(begin + window * capacity, "draft position")? as u32;
+			let end = begin + ids.len() as u32;
+			if begin == 0 { self.tape.reset_sequence()?; }
+			self.tape.window_begin.store(begin, Ordering::Relaxed);
+			self.tape.write_window(begin, end, &values)?;
+			self.tape.forward_window(begin, end, ForwardMode::Inference)?;
+		}
+		Ok(())
+	}
+	/// Settles every position before `end`.
+	fn settle(&self, state: &mut DraftState, ids: &[f64], end: usize) -> Result<()> {
+		if state.settled >= end { return Ok(()); }
+		let held = (end - state.settled) * self.head.stream;
+		require(state.stream.len() >= held, "the draft head has not received the hidden stream of an earlier position")?;
+		self.run(state.settled, &ids[state.settled..end], &state.stream[..held])?;
+		state.stream.drain(..held);
+		state.settled = end;
+		Ok(())
+	}
+	/// Takes the hidden stream from position `begin` on, which the model has just
+	/// run over `ids`. It replaces what the head held of those positions: refused
+	/// drafts, or a prompt that changed after position `begin`.
+	fn follow(&self, ids: &[f64], begin: usize, stream: Vec<f64>) -> Result<()> {
+		let mut state = self.lock()?;
+		if begin == 0 { *state = DraftState { settled: 0, stream: vec![0.0; self.head.stream] }; }
+		state.settled = state.settled.min(begin + 1);
+		let held = (begin + 1 - state.settled) * self.head.stream;
+		state.stream.truncate(held);
+		self.settle(&mut state, ids, begin)?;
+		state.stream.extend(stream);
+		Ok(())
+	}
+	/// The `count` ids the head expects after `ids`. The first follows from the
+	/// model's own stream, every later one from the head's.
+	fn propose(&self, ids: &[f64], count: usize, suppressed: &[u32]) -> Result<Vec<u32>> {
+		let mut drafts = Vec::with_capacity(count);
+		if count == 0 { return Ok(drafts); }
+		let mut state = self.lock()?;
+		self.settle(&mut state, ids, ids.len())?;
+		state.stream.clear();
+		let mut greedy = recipe.sampler().temperature(0.0);
+		greedy.suppressed = suppressed.to_vec();
+		loop {
+			let id = greedy.sample(&self.tape.last_column()?, &[]);
+			drafts.push(id);
+			if drafts.len() == count { return Ok(drafts); }
+			let position = ids.len() + drafts.len() - 1;
+			let row = self.tape.exposed_stream(position as u32 - 1, position as u32)?.ok_or_else(|| RecipeError::new("the draft head exposes no stream"))?;
+			self.run(position, &[f64::from(id)], &row)?;
+		}
+	}
 }
 /// The memory a tensor split's exchanges write and read: the first die's own
 /// memory when every other die reaches it peer to peer, else pinned machine
@@ -21579,18 +21836,22 @@ fn place_model(path: &Path, split: &[usize], devices: &'static [&'static Gpu]) -
 		moved += graph_moved;
 		tapes.push(ranges);
 	}
-	Ok(Placed { source: PlacedSource::Saved(graphs), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: chosen, tapes, resident, movement, moved, exchange: None })
+	Ok(Placed { source: PlacedSource::Saved(graphs), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: chosen, tapes, resident, movement, moved, exchange: None, draft: None })
 }
 /// Place a GGUF-bound model over the selected devices through the same graph
 /// partition and tape construction used by a saved model.
 fn place_bound(model: &Bound, positions: usize, split: &[usize], devices: &'static [&'static Gpu]) -> Result<Placed> {
-	place_bound_observed(model, positions, split, devices, 0)
+	place_bound_observed(model, positions, split, devices, 0, None)
 }
-fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], devices: &'static [&'static Gpu], observations: u8) -> Result<Placed> {
+fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], devices: &'static [&'static Gpu], observations: u8, head: Option<DraftHead>) -> Result<Placed> {
 	require(positions != 0, "a placed bound model has no positions")?;
 	let samples = vec![0.0; positions];
 	let mut graph = bound_graph_on(&model.file, &model.model, &model.plan, &samples, 1, devices[0])?;
 	graph.observations = observations;
+	if let Some(head) = &head { expose_stream(&mut graph, head.stream)?; }
+	// The head goes first, so the model's split sees the memory it leaves.
+	let draft = head.map(|head| Draft::place(head, positions, devices[0])).transpose()?;
+	let beside = draft.as_ref().map_or(0, |draft| draft.tape.resident_bytes());
 	let input = graph.input;
 	let suppressed = match model.file.value("tokenizer.ggml.suppress_tokens") {
 		Some(GgufValue::Array(values)) => values.iter().map(|value| value.integer().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| RecipeError::new("tokenizer suppress_tokens contains an invalid id"))).collect::<Result<Vec<_>>>()?,
@@ -21606,20 +21867,26 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 	};
 	if tensor && devices.len() > 1 && split.is_empty() {
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
-		let (dies, exchange, resident) = place_tensor(&graph, devices, Config::load()?.precision)?;
-		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, movement: vec![0; devices.len()], moved: 0, exchange: Some(exchange) });
+		let (dies, exchange, mut resident) = place_tensor(&graph, devices, Config::load()?.precision)?;
+		resident[0] += beside;
+		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, movement: vec![0; devices.len()], moved: 0, exchange: Some(exchange), draft });
 	}
 	let retained = retained_source(&model.file)?;
-	let (split, ranges, resident, movement, moved) = place_ranges(&graph, split, devices, Config::load()?.precision, &[], retained.as_ref())?;
-	Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split, tapes: vec![ranges], resident, movement, moved, exchange: None })
+	let (split, ranges, mut resident, movement, moved) = place_ranges(&graph, split, devices, Config::load()?.precision, &[], retained.as_ref())?;
+	resident[0] += beside;
+	Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split, tapes: vec![ranges], resident, movement, moved, exchange: None, draft })
 }
 impl Placed {
+	/// The tapes of the model, then the draft head's.
+	fn every_tape(&self) -> impl Iterator<Item = &NativeTape> {
+		self.tapes.iter().flatten().chain(self.draft.iter().map(|draft| &draft.tape))
+	}
 	/// Predicted and measured time for every node that ran, across all tapes.
 	pub fn timings(&self) -> Vec<NodeTiming> {
-		self.tapes.iter().flatten().flat_map(|tape| tape.timing.lock().map(|timing| timing.totals.iter().filter(|total| total.forwards != 0).cloned().collect::<Vec<_>>()).unwrap_or_default()).collect()
+		self.every_tape().flat_map(|tape| tape.timing.lock().map(|timing| timing.totals.iter().filter(|total| total.forwards != 0).cloned().collect::<Vec<_>>()).unwrap_or_default()).collect()
 	}
 	pub fn residency(&self) -> Vec<WeightResidency> {
-		self.tapes.iter().flatten().map(|tape| tape.residency.clone()).collect()
+		self.every_tape().map(|tape| tape.residency.clone()).collect()
 	}
 	fn take_tensors(&self) -> Result<Vec<TensorObservation>> {
 		let mut tensors = Vec::new();
@@ -21652,8 +21919,7 @@ impl Placed {
 			for (sample, id) in samples.iter_mut().zip(ids) { *sample = f64::from(*id); }
 			let begin = narrow(begin, "token window start")? as u32;
 			let end = narrow(ids.len(), "token window end")? as u32;
-			let predictions = self.run_window(&samples, begin, end)?;
-			let logits = self.last_logits(&predictions, begin, end)?;
+			let (predictions, logits) = self.window_logits(&samples, begin, end, None)?;
 			state.ids = ids.to_vec();
 			state.predictions = predictions;
 			state.logits = logits.clone();
@@ -21709,13 +21975,14 @@ impl Placed {
 		report
 	}
 	fn format_report(&self) -> Result<ReportLines> {
-		Ok(ReportLines::new(self.tapes.iter().flatten().map(NativeTape::format_lines).collect::<Result<Vec<_>>>()?.into_iter().flatten()))
+		Ok(ReportLines::new(self.every_tape().map(NativeTape::format_lines).collect::<Result<Vec<_>>>()?.into_iter().flatten()))
 	}
 	fn memory_report(&self) -> Result<ReportLines> {
 		let mut lines = Vec::with_capacity(self.devices.len());
 		for (index, gpu) in self.devices.iter().enumerate() {
 			let mut bytes = [0_usize; 8];
-			for tape in self.tapes.iter().filter_map(|ranges| ranges.get(index)) {
+			let beside = self.draft.iter().filter(|_| index == 0).map(|draft| &draft.tape);
+			for tape in self.tapes.iter().filter_map(|ranges| ranges.get(index)).chain(beside) {
 				bytes[0] += tape.samples.bytes;
 				bytes[1] += tape.weights.bytes;
 				bytes[2] += tape.values.bytes;
@@ -21758,12 +22025,13 @@ impl Placed {
 	fn grid_report(&self) -> Result<ReportLines> {
 		Ok(ReportLines::new(self.tapes.iter().flatten().map(NativeTape::grid_lines).collect::<Result<Vec<_>>>()?.into_iter().flatten()))
 	}
-	fn compile_seconds(&self) -> f64 { self.tapes.iter().flatten().map(|tape| tape.compile_seconds).sum() }
+	fn compile_seconds(&self) -> f64 { self.every_tape().map(|tape| tape.compile_seconds).sum() }
 	/// Actual resident arena sizes, available directly to model scripts.
 	pub fn memory(&self) -> Vec<DeviceMemory> {
-		self.tapes.iter().flatten().map(|tape| DeviceMemory {
+		let tapes = self.tapes.iter().flatten().count();
+		self.every_tape().enumerate().map(|(index, tape)| DeviceMemory {
 			device: tape.program.gpu.name.clone(), input: tape.samples.bytes, weights: tape.weights.bytes,
-			values: tape.values.bytes + self.exchange.as_ref().map_or(0, |buffer| buffer.resident_bytes(tape.program.gpu)), contexts: tape.contexts.bytes, scratch: 0, dead: tape.program.artifact.layout.dead_bytes, dead_buffers: tape.program.artifact.layout.dead_buffers,
+			values: tape.values.bytes + self.exchange.as_ref().filter(|_| index < tapes).map_or(0, |buffer| buffer.resident_bytes(tape.program.gpu)), contexts: tape.contexts.bytes, scratch: 0, dead: tape.program.artifact.layout.dead_bytes, dead_buffers: tape.program.artifact.layout.dead_buffers,
 		}).collect()
 	}
 	pub fn infer(&self, input: &[f64]) -> Vec<f64> {
@@ -21824,26 +22092,58 @@ impl Placed {
 		for (slot, id) in samples.iter_mut().zip(prompt) {
 			*slot = f64::from(*id);
 		}
-		// A delta rule keeps a live state rather than a state at every position.
-		// Indexed attention also updates representatives shared by a whole block.
-		// These states can extend their prefix, but cannot rewind into a changed one.
-		if !prompt.starts_with(&state.ids) && self.tapes.iter().flatten().any(|tape| tape.nodes.iter().any(|node| node.op == Primitive::Delta || node.op == Primitive::Attention && attention_blocks(node) > 0)) {
+		// A delta rule or a depthwise convolution keeps a live state rather than a
+		// state at every position. Indexed attention also updates representatives
+		// shared by a whole block. These states can extend their prefix, but cannot
+		// rewind into a changed one.
+		if !prompt.starts_with(&state.ids) && self.tapes.iter().flatten().any(|tape| !tape.program.artifact.layout.kept.is_empty() || tape.nodes.iter().any(|node| node.op == Primitive::Attention && attention_blocks(node) > 0)) {
 			*state = DecodeState::default();
 		}
-		let result = decode_sequence(&mut samples, prompt, sampler, stop, budget, first.profile, exact, progress, &mut state, emit, |samples, settled, reached| {
-			let predictions = self.run_window_observed(samples, settled, reached, if reached as usize == prompt.len() { progress } else { None }, false)?;
-			let mut sample_logits = self.last_logits(&predictions, settled, reached)?;
+		let result = decode_sequence(&mut samples, prompt, sampler, stop, budget, first.profile, exact, progress, &mut state, self.draft.as_ref().map(|_| self), emit, |samples, settled, reached, last| {
+			let mut outputs = if last == 1 {
+				vec![self.window_logits(samples, settled, reached, if reached as usize == prompt.len() { progress } else { None })?]
+			} else {
+				// The window is the last sampled id and its drafts, and the output has a row for each.
+				let (predictions, output) = (self.run_window(samples, settled, reached)?, self.output_shape()?);
+				(0..last).map(|position| select_last_logits(&predictions, output, position).map(|column| (column.clone(), column))).collect::<Result<Vec<_>>>()?
+			};
 			if let PlacedSource::Bound(_, suppressed) = &self.source {
-				for id in suppressed {
-					if let Some(logit) = sample_logits.get_mut(*id as usize) {
-						*logit = -f64::MAX;
+				for (_, sample_logits) in &mut outputs {
+					for id in suppressed {
+						if let Some(logit) = sample_logits.get_mut(*id as usize) {
+							*logit = -f64::MAX;
+						}
 					}
 				}
 			}
-			Ok((predictions, sample_logits))
+			Ok(outputs)
 		});
 		if result.is_err() { *state = DecodeState::default(); }
 		result
+	}
+	/// The output of a window, and the logits of its last position.
+	fn window_logits(&self, samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>) -> Result<(Vec<f64>, Vec<f64>)> {
+		// A drafting model projects more positions than the last.
+		if self.draft.is_some() {
+			let column = self.run_window_observed(samples, begin, end, progress, true)?;
+			return Ok((column.clone(), column));
+		}
+		let predictions = self.run_window_observed(samples, begin, end, progress, false)?;
+		let logits = self.last_logits(&predictions, begin, end)?;
+		Ok((predictions, logits))
+	}
+	/// The ids the draft head expects after `ids`, at most `limit` and as many as a window takes back.
+	fn propose(&self, ids: &[f64], limit: usize, suppressed: &[u32]) -> Result<Vec<u32>> {
+		self.draft.as_ref().map_or(Ok(Vec::new()), |draft| draft.propose(ids, limit.min(draft_positions()?), suppressed))
+	}
+	fn take_back(&self, begin: u32, kept: u32) -> Result<()> {
+		self.tapes.iter().flatten().try_for_each(|tape| tape.take_back(begin, kept))
+	}
+	/// Hands the draft head the hidden stream of the window that just ran.
+	fn follow(&self, ids: &[f64], begin: u32, end: u32) -> Result<()> {
+		let Some(draft) = &self.draft else { return Ok(()) };
+		let stream = self.tapes.iter().flatten().find_map(|tape| tape.exposed_stream(begin, end).transpose()).ok_or_else(|| RecipeError::new("the model exposes no hidden stream"))??;
+		draft.follow(ids, begin as usize, stream)
 	}
 	/// A window through every die of a tensor split at once: each takes the
 	/// whole input and launches its step, and the dies meet at their exchanges.
@@ -21935,7 +22235,8 @@ impl Placed {
 			}
 		}
 		if self.exchange.is_some() {
-			return self.forward_dies(tapes, samples, begin, end, progress, last_only);
+			let values = self.forward_dies(tapes, samples, begin, end, progress, last_only)?;
+			return self.follow(tokens, begin, end).map(|()| values);
 		}
 		require(begin <= end, "window begins after its end")?;
 		let token_window = tokens.get(begin as usize..end as usize).ok_or_else(|| RecipeError::new("token window is outside the model input"))?;
@@ -21952,6 +22253,7 @@ impl Placed {
 		for (start, count) in first.input_runs(begin, end) {
 			first.write_samples(start, samples.get(start..start + count).ok_or_else(|| RecipeError::new("input window is outside the model input"))?)?;
 		}
+		let entered = (begin, end);
 		let (mut begin, mut end) = (begin, end);
 		for (index, tape) in tapes.iter().enumerate() {
 			let window = (begin, end);
@@ -21984,6 +22286,7 @@ impl Placed {
 				trace(&format!("range window range={index} device={} positions={}..{} window_seconds={window_seconds:.6} hop_seconds={:.6}", tape.device_label()?, window.0, window.1, hop_started.elapsed().as_secs_f64()))?;
 			}
 		}
+		self.follow(tokens, entered.0, entered.1)?;
 		if last_only { last.last_column() } else { last.predictions() }
 	}
 }
@@ -22147,6 +22450,8 @@ struct TensorSite {
 #[derive(Clone)]
 struct Node {
 	observation: Option<TensorSite>,
+	/// Whether each window leaves this node's values readable after it.
+	exposed: bool,
 	op: Primitive,
 	source: i32,
 	second: i32,
@@ -22360,7 +22665,7 @@ fn encode_graph_storage(graph: &mut Graph, config: Config) -> Result<()> {
 }
 fn sequential_operation(operation: &Operation) -> bool {
 	match operation {
-		Operation::Conv(..) | Operation::Pool(..) | Operation::Attention(..) | Operation::Dconv(..) | Operation::Delta(..) | Operation::Ple(..) | Operation::Last | Operation::Recur(..) => true,
+		Operation::Conv(..) | Operation::Pool(..) | Operation::Attention(..) | Operation::Dconv(..) | Operation::Delta(..) | Operation::Ple(..) | Operation::Last(_) | Operation::Join(_) | Operation::Recur(..) => true,
 		Operation::Residual(parts) | Operation::Ensemble(parts) | Operation::MoeBlocks(_, parts) => parts.iter().any(|part| sequential_operation(&part.operation)),
 		Operation::Product(left, right) => left.blocks.iter().chain(&right.blocks).any(|part| sequential_operation(&part.operation)),
 		Operation::Hyper(_, _, blocks, _, _) => blocks.iter().any(|block| sequential_operation(&block.operation)),
@@ -22605,7 +22910,8 @@ fn lower_block(graph: &mut Graph, block: &Block, total: usize, data: &Prepared, 
 		Operation::Moe(experts, top_k, hidden, activation, scoring, renormalize, shared, scale_bits, selection_bias) => lower_gguf_moe(graph, *experts, *top_k, *hidden, *activation, *scoring, *renormalize, *shared, f64::from_bits(*scale_bits), *selection_bias, config)?,
 		Operation::Hyper(lanes, rank, blocks, gate, mean) => lower_hyper(graph, *lanes, *rank, blocks, gate.as_ref(), f64::from_bits(*mean), total, data, targets, rows, gpu, config)?,
 		Operation::Glu(hidden, activation) => lower_glu(graph, *hidden, *activation, config)?,
-		Operation::Last => lower_last(graph)?,
+		Operation::Last(positions) => lower_last(graph, *positions)?,
+		Operation::Join(lanes) => lower_join(graph, *lanes)?,
 		Operation::Identity => {}
 		Operation::Estimator(estimator) => {
 			initialize_graph(graph, config);
@@ -22773,6 +23079,7 @@ fn push_node(graph: &mut Graph, op: Primitive, output: Shape, parameters: usize,
 	let kv_precision = if op == Primitive::Attention { graph.block_kv_precision.unwrap_or(graph.profile.kv) } else { precision };
 	let mut node = Node {
 		observation: None,
+		exposed: false,
 		op,
 		source,
 		second,
@@ -23156,13 +23463,61 @@ fn lower_pool(graph: &mut Graph, size: usize) -> Result<()> {
 	let output = Shape { channels: graph.output.channels, length: graph.output.length.div_ceil(size) };
 	push_node(graph, Primitive::Pool, output, 0, arguments(size as f64, 0.0), -2)
 }
-/// Keep only the final position of the stream reached by each forward window.
+/// Keep only the final positions of the stream reached by each forward window.
 /// The node has no weights or context: its native forward copies the source's
-/// newest position into output position zero, so a following vocabulary
-/// projection works on one row while attention state remains sequence-wide.
-fn lower_last(graph: &mut Graph) -> Result<()> {
-	require(graph.output.channels != 0 && graph.output.length != 0, "last-position selection needs a nonempty stream")?;
-	push_node(graph, Primitive::Last, Shape { channels: graph.output.channels, length: 1 }, 0, arguments(0.0, 0.0), -2)
+/// newest positions to the front of its output, so a following vocabulary
+/// projection works on those rows while attention state remains sequence-wide.
+fn lower_last(graph: &mut Graph, positions: usize) -> Result<()> {
+	require(graph.output.channels != 0 && graph.output.length != 0 && positions != 0, "last-position selection needs a nonempty stream")?;
+	push_node(graph, Primitive::Last, Shape { channels: graph.output.channels, length: positions.min(graph.output.length) }, 0, arguments(0.0, 0.0), -2)
+}
+/// The input of a draft head. The hidden lanes lead its channels, so that one
+/// normalization spans them all; the embedding, one lane wide, follows and takes
+/// its own. One projection, whose weight every lane binds, then turns the
+/// embedding beside a lane into that lane of the head's stream.
+fn lower_join(graph: &mut Graph, lanes: usize) -> Result<()> {
+	let shape = graph.output;
+	let parts = checked_add(lanes, 1, "joined lanes")?;
+	require(lanes != 0 && shape.channels % parts == 0, format!("a draft head input of {} channels does not hold {lanes} lanes and an embedding", shape.channels))?;
+	let width = shape.channels / parts;
+	let [lane, pair, stream] = [width, 2 * width, lanes * width].map(|channels| Shape { channels, length: shape.length });
+	lower_normalize(graph, BlockNormalization::Rms, stream.channels, stream.channels)?;
+	let hidden = graph.source;
+	push_node(graph, Primitive::Read, lane, 0, arguments(parts as f64, parts as f64), -2)?;
+	lower_normalize(graph, BlockNormalization::Rms, width, width)?;
+	push_node(graph, Primitive::Outer, pair, 0, arguments(2.0, 1.0), -2)?;
+	let embedding = graph.source;
+	let mut joined = None;
+	for index in 1..=lanes {
+		reset(graph, hidden, shape);
+		push_node(graph, Primitive::Read, lane, 0, arguments(parts as f64, index as f64), -2)?;
+		push_node(graph, Primitive::Outer, pair, 0, arguments(2.0, 2.0), -2)?;
+		let own = graph.source;
+		binary(graph, embedding, own, pair, ScalarOpcode::Add)?;
+		lower_contraction(graph, width, false)?;
+		push_node(graph, Primitive::Outer, stream, 0, arguments(lanes as f64, index as f64), -2)?;
+		let own = graph.source;
+		joined = Some(match joined {
+			Some(earlier) => binary(graph, earlier, own, stream, ScalarOpcode::Add)?,
+			None => own,
+		});
+	}
+	graph.lanes = if lanes == 1 { 0 } else { lanes };
+	Ok(())
+}
+/// Exposes the hidden stream a draft head reads: what the vocabulary projection
+/// reads or, when a model's stream is wider, its lanes before they collapse.
+fn expose_stream(graph: &mut Graph, channels: usize) -> Result<()> {
+	require(graph.nodes.iter().all(|node| node.op != Primitive::Attention || attention_blocks(node) == 0), "an indexed attention cannot take refused drafts back")?;
+	let missing = || RecipeError::new(format!("the model has no hidden stream of {channels} channels before its vocabulary projection"));
+	let last = graph.nodes.iter().position(|node| node.op == Primitive::Last).ok_or_else(missing)?;
+	let before = |index: usize| usize::try_from(graph.nodes[index].source).map_err(|_| missing());
+	let mut index = before(last)?;
+	let collapsed = graph.nodes[index].output.channels != channels;
+	while graph.nodes[index].output.channels != channels { index = before(index)?; }
+	if collapsed && graph.nodes[index].op == Primitive::Normalize { index = before(index)?; }
+	graph.nodes[index].exposed = true;
+	Ok(())
 }
 fn lower_embed(graph: &mut Graph, vocabulary: usize, width: usize) -> Result<()> {
 	require(vocabulary != 0 && width != 0, "embedding dimensions must be positive")?;
@@ -24928,18 +25283,22 @@ impl EpochOperation {
 enum TapeInput<'a> {
 	Values(&'a [f64]),
 	Ids(&'a [u32]),
+	/// One row of this many values, entered window by window.
+	Stream(usize),
 }
 impl TapeInput<'_> {
 	fn len(self) -> usize {
 		match self {
 			Self::Values(values) => values.len(),
 			Self::Ids(ids) => ids.len(),
+			Self::Stream(elements) => elements,
 		}
 	}
 	fn label(self) -> &'static str {
 		match self {
 			Self::Values(_) => "values",
 			Self::Ids(_) => "token ids",
+			Self::Stream(_) => "stream values",
 		}
 	}
 }
@@ -25104,6 +25463,7 @@ impl NativeTape {
 			}
 			(TapeInput::Ids(_), false) => return Err(RecipeError::new("token ids need a model whose first block is an embedding")),
 			(TapeInput::Values(values), true) => Buffer::upload(gpu, &values.iter().map(|id| token_id(*id, vocabulary)).collect::<Result<Vec<_>>>()?)?,
+			(TapeInput::Stream(_), _) => Buffer::zeroed(gpu, stream_input_bytes(graph)?)?,
 			(TapeInput::Values(values), false) => Buffer::upload_float(gpu, values, layout.input_precision)?,
 		};
 		let Acquired { mut weights, mut residency, mut load, hold: reused_hold } = acquire_weights(gpu, graph, precision.model, inference, rows, source)?;
@@ -25672,7 +26032,7 @@ impl NativeTape {
 					require(size > 0, "native pool size must be positive")?;
 					(begin / size, end.div_ceil(size).min(length))
 				}
-				Primitive::Last => (0, 1),
+				Primitive::Last => (0, (end - begin).min(length)),
 				Primitive::Contraction if node.argument[0] > 1.0 => {
 					let lag = integer_argument(node.argument[0], "contraction kernel")? as u32 - 1;
 					(begin.saturating_sub(lag), end.saturating_sub(lag))
@@ -25718,17 +26078,38 @@ impl NativeTape {
 	}
 	/// Positions `begin..end` of every output channel, channel by channel.
 	fn output_window_values(&self, begin: u32, end: u32) -> Result<Vec<f64>> {
+		self.window_values(self.nodes.len().checked_sub(1).ok_or_else(|| RecipeError::new("native model has no output arena"))?, begin, end)
+	}
+	/// Positions `begin..end` of every channel of node `index`, channel by channel.
+	fn window_values(&self, index: usize, begin: u32, end: u32) -> Result<Vec<f64>> {
 		let layout = &self.program.artifact.layout;
-		let arena = *layout.values.last().ok_or_else(|| RecipeError::new("native model has no output arena"))?;
-		let (precision, bytes) = (layout.output_precision, layout.output_precision.bytes());
+		let (arena, output, precision) = (layout.values[index], self.nodes[index].output, layout.precisions[index]);
+		let bytes = precision.bytes();
 		// A buffer that holds one window keeps its first position at slot zero.
-		let length = window_shape(self.output, self.input.length, layout.window_positions).length;
+		let length = window_shape(output, self.input.length, layout.window_positions).length;
 		let origin = if layout.window_positions < self.input.length { self.window_begin.load(Ordering::Relaxed) } else { 0 };
 		let offset = checked_add(arena, checked_mul((begin - origin) as usize, bytes, "window offset")?, "window offset")?;
-		let encoded = self.values.download_strided_bytes(offset, checked_mul(length, bytes, "window pitch")?, checked_mul((end - begin) as usize, bytes, "window width")?, self.output.channels)?;
+		let encoded = self.values.download_strided_bytes(offset, checked_mul(length, bytes, "window pitch")?, checked_mul((end - begin) as usize, bytes, "window width")?, output.channels)?;
 		let values = encoded.chunks_exact(bytes).map(|chunk| { let mut bits = [0_u8; 8]; bits[..bytes].copy_from_slice(chunk); precision.unpack(u64::from_le_bytes(bits)) }).collect::<Vec<_>>();
 		self.trace_values(&values)?;
 		require(values.iter().all(|value| value.is_finite()), format!("device {} produced a nonfinite prediction", self.program.gpu.name)).map(|_| values)
+	}
+	/// The stream this tape exposes at `begin..end`, one whole position after another.
+	fn exposed_stream(&self, begin: u32, end: u32) -> Result<Option<Vec<f64>>> {
+		let Some(index) = self.nodes.iter().position(|node| node.exposed) else { return Ok(None) };
+		require(self.nodes[index].shard == Shard::default(), "a draft head needs the hidden stream whole, but each die holds a part of it")?;
+		let (values, span) = (self.window_values(index, begin, end)?, (end - begin) as usize);
+		Ok(Some((0..span).flat_map(|position| values.iter().skip(position).step_by(span).copied()).collect()))
+	}
+	/// Ends a window that began at `begin` after `kept` positions of the sequence.
+	/// Keys and values past them are written again; a state the window changed in
+	/// place returns from the copy the window left after position `kept - 1`.
+	fn take_back(&self, begin: u32, kept: u32) -> Result<()> {
+		let slot = kept.checked_sub(begin + 1).ok_or_else(|| RecipeError::new("a window keeps at least its first position"))? as usize;
+		require(slot < draft_positions()?, "the window kept no state after this position")?;
+		for &(live, copies, bytes) in &self.program.artifact.layout.kept { self.contexts.copy_within(copies + slot * bytes, live, bytes)?; }
+		self.reached.store(kept, Ordering::Relaxed);
+		Ok(())
 	}
 	/// The output channels at the last position the latest forward reached.
 	fn last_column(&self) -> Result<Vec<f64>> {
@@ -27415,6 +27796,11 @@ impl Buffer {
 	fn clear(&self) -> Result<()> {
 		self.clear_range(0, self.bytes)
 	}
+	/// `bytes` from offset `from` to offset `to` of this buffer, on its device.
+	fn copy_within(&self, from: usize, to: usize, bytes: usize) -> Result<()> {
+		require(checked_add(from.max(to), bytes, "GPU byte copy")? <= self.bytes, "GPU byte copy exceeds buffer")?;
+		self.runtime.copy(self.pointer + to as u64, self.pointer + from as u64, bytes)
+	}
 	fn clear_range(&self, offset: usize, bytes: usize) -> Result<()> {
 		require(checked_add(offset, bytes, "GPU byte clear")? <= self.bytes, "GPU byte clear exceeds buffer")?;
 		self.runtime.clear(self.pointer + offset as u64, bytes)
@@ -28302,6 +28688,7 @@ const REMOTE_LOAD: u8 = 6;
 const REMOTE_LAUNCH: u8 = 7;
 const REMOTE_MEMORY: u8 = 8;
 const REMOTE_CLEAR: u8 = 9;
+const REMOTE_COPY: u8 = 10;
 const REMOTE_NATIVE_EPOCH: u8 = 1;
 const REMOTE_NATIVE_STEP: u8 = 2;
 struct Wire<R: Read, W: Write> {
@@ -28872,6 +29259,33 @@ impl Gpu {
 	}
 	/// `bytes` from device address `src` to device address `dst` on this device.
 	#[cfg_attr(not(any(amd, nvidia)), allow(unused_unsafe))]
+	fn copy(&self, dst: u64, src: u64, bytes: usize) -> Result<()> {
+		self.activate()?;
+		unsafe {
+			match &self.driver {
+				Driver::Cpu => {
+					ptr::copy(src as *const u8, dst as *mut u8, bytes);
+					Ok(())
+				}
+				#[cfg(nvidia)]
+				Driver::Cuda(driver) => {
+					let copy = CudaCopy2d { src_x: 0, src_y: 0, src_memory: 2, src_host: ptr::null(), src_device: src, src_array: ptr::null_mut(), src_pitch: bytes, dst_x: 0, dst_y: 0, dst_memory: 2, dst_host: ptr::null_mut(), dst_device: dst, dst_array: ptr::null_mut(), dst_pitch: bytes, width: bytes, height: 1 };
+					self.status((driver.copy_2d)(&copy), "device copy")
+				}
+				#[cfg(amd)]
+				Driver::Hsa(driver) => self.status((driver.copy)(dst as Ptr, src as *const c_void, bytes), "device copy"),
+				Driver::Remote(remote) => {
+					let mut channel = remote.channel.lock().map_err(|_| RecipeError::new("remote channel is poisoned"))?;
+					channel.write_u8(REMOTE_COPY)?;
+					channel.write_u64(dst)?;
+					channel.write_u64(src)?;
+					channel.write_u64(bytes as u64)?;
+					channel.flush()?;
+					channel.read_status("device copy")
+				}
+			}
+		}
+	}
 	/// `rows` runs of `width` bytes, `pitch` apart on the device, packed together
 	/// in machine RAM: one copy where the driver has one, else one per run.
 	fn download_strided(&self, dst: Ptr, src: u64, pitch: usize, width: usize, rows: usize) -> Result<()> {
@@ -30272,6 +30686,11 @@ pub fn worker_serve(name: &str) -> Result<()> {
 				let pointer = wire.read_u64()?;
 				let bytes = wire.read_u64()? as usize;
 				wire.status(&gpu.clear(pointer, bytes))?;
+			}
+			REMOTE_COPY => {
+				let (dst, src) = (wire.read_u64()?, wire.read_u64()?);
+				let bytes = wire.read_u64()? as usize;
+				wire.status(&gpu.copy(dst, src, bytes))?;
 			}
 			REMOTE_LOAD => {
 				let bytes = wire.read_u64()? as usize;
@@ -37601,7 +38020,7 @@ impl Train {
 			return self.try_run_rat(model, data, &prepared, command, gpu, config, started);
 		}
 		// Resolve the same last-position and file adaptations that inference binds.
-		let file_model = data.file.as_ref().map(|file| explicit_bound(file, model, true)).transpose()?;
+		let file_model = data.file.as_ref().map(|file| explicit_bound(file, model, 1)).transpose()?;
 		let model = file_model.as_ref().map_or(model, |bound| &bound.model);
 		let bound = file_model.as_ref().map(|bound| bound.file.bound(&bound.plan)).transpose()?;
 		let owned;

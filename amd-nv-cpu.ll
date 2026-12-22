@@ -4018,8 +4018,10 @@ br i1 %more, label %step, label %done step: %lane.offset = mul i64 %lane, %narro
 define internal void @read_forward_body( ptr addrspace(1) %stream, ptr addrspace(1) %gate, ptr addrspace(1) %output, i64 %p, i32 %channels, i32 %length, i32 %lanes, i1 %gated, i32 %pick ) #1 { entry:
 %channels.wide = zext i32 %channels to i64 %length.wide = zext i32 %length to i64 %lanes.wide = zext i32 %lanes to i64
 %narrow = mul i64 %channels.wide, %length.wide %per.row = mul i64 %narrow, %lanes.wide %row = udiv i64 %p, %narrow %within = urem i64 %p, %narrow
-%row.base = mul i64 %row, %per.row %base = add i64 %row.base, %within br label %loop loop:
-%lane = phi i64 [ 0, %entry ], [ %lane.next, %step ] %sum = phi double [ 0.0, %entry ], [ %sum.next, %step ] %more = icmp ult i64 %lane, %lanes.wide
+%row.base = mul i64 %row, %per.row %base = add i64 %row.base, %within
+%picked = icmp ne i32 %pick, 0 %pick.end = zext i32 %pick to i64 %pick.lane = sub i64 %pick.end, 1
+%lane.first = select i1 %picked, i64 %pick.lane, i64 0 %lane.last = select i1 %picked, i64 %pick.end, i64 %lanes.wide br label %loop loop:
+%lane = phi i64 [ %lane.first, %entry ], [ %lane.next, %step ] %sum = phi double [ 0.0, %entry ], [ %sum.next, %step ] %more = icmp ult i64 %lane, %lane.last
 br i1 %more, label %step, label %done step: %lane.offset = mul i64 %lane, %narrow %index = add i64 %base, %lane.offset
 %stream.ptr = getelementptr inbounds double, ptr addrspace(1) %stream, i64 %index %value = load double, ptr addrspace(1) %stream.ptr, align 8
 %gate.ptr = getelementptr inbounds double, ptr addrspace(1) %gate, i64 %index %gate.loaded = load double, ptr addrspace(1) %gate.ptr, align 8
