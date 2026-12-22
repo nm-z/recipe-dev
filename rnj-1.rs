@@ -75,6 +75,10 @@ fn main() {
 	for gap in report.gaps(2.0) {
 		println!("gap node {} kind {} op {} predicted {:.6} s measured {:.6} s ratio {:.2}", gap.node, gap.kind, gap.op, gap.predicted_seconds, gap.measured_seconds, gap.ratio);
 	}
+	for error in report.format_errors() {
+		let median = error.median.map_or_else(|| "n/a".to_owned(), |median| format!("{:.1}%", median * 100.0));
+		println!("format {} device {} {} held-out error {median} shapes {} sums {} predicted {}", error.formats, error.device, if error.window { "window" } else { "step" }, error.shapes, error.sums, error.predicted);
+	}
 	if let Some(comparison) = report.score.as_ref().and_then(|score| score.comparison.as_ref()) {
 		println!("{comparison}");
 		assert!(comparison.ok(), "the logits are outside the bounds of the reference");

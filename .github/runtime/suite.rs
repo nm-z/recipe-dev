@@ -297,12 +297,15 @@ fn decode_split(work: &Path, capped: bool) {
 		let every = file.place_bound(&model, &plan, SPLIT_POSITIONS, &[]).infer(&input);
 		std::fs::write(work.join(format!("split-every-{}.bin", placed.resident_bytes().len())), every.iter().flat_map(|logit| logit.to_le_bytes()).collect::<Vec<_>>()).expect("cannot write the split positions");
 	}
+	let sums = placed.sums();
+	println!("sums {} {}", sums.iter().filter(|sum| !sum.window).map(|sum| sum.rows * sum.terms).sum::<usize>(), sums.iter().all(|sum| sum.predicted_seconds.is_some_and(f64::is_finite)));
 	println!("{ids:?} {}", placed.moved_bytes());
 }
 
 /// One, two and four dies of the processor decode the same ids. For one token
 /// each die writes its part of the feed-forward's sum and reads the parts of
-/// all. The head's rows cross no exchange: the machine alone reads them.
+/// all. The head's rows cross no exchange: the machine alone reads them. The
+/// cost model counts the attention's sums on every die and each other sum once.
 fn check_split(report: &mut Report, work: &Path) {
 	write_split_checkpoint(&work.join("split.gguf"));
 	let decode = |dies: usize, head: &str| {
@@ -311,15 +314,18 @@ fn check_split(report: &mut Report, work: &Path) {
 		assert!(output.status.success(), "the decode on {dies} dies failed: {}", String::from_utf8_lossy(&output.stderr));
 		let text = String::from_utf8_lossy(&output.stdout).into_owned();
 		let (ids, moved) = text.lines().last().and_then(|line| line.rsplit_once(' ')).expect("the split decode printed no ids");
+		let sums = text.lines().find_map(|line| line.strip_prefix("sums ")).expect("the split decode printed no sums").to_owned();
 		let logits = std::fs::read(work.join(format!("split-{dies}.bin"))).expect("cannot read the split logits");
 		let logits = logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
-		(ids.to_owned(), moved.parse::<usize>().expect("the split decode printed no byte count"), logits)
+		(ids.to_owned(), moved.parse::<usize>().expect("the split decode printed no byte count"), logits, sums)
 	};
+	let mut shapes = Vec::new();
 	for (head, names) in [("bare", ["split_two_dies", "split_four_dies"]), ("capped", ["split_two_dies_capped", "split_four_dies_capped"])] {
-		let (ids, _, whole) = decode(1, head);
+		let (ids, _, whole, _) = decode(1, head);
 		let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
 		for (name, dies) in names.into_iter().zip([2, 4]) {
-			let (split_ids, moved, logits) = decode(dies, head);
+			let (split_ids, moved, logits, sums) = decode(dies, head);
+			shapes.push((sums, format!("{} true", SPLIT_WIDTH * (dies * 4 * SPLIT_WIDTH + 3 * SPLIT_HIDDEN + SPLIT_VOCABULARY))));
 			let expected = dies * (1 + dies) * SPLIT_WIDTH * 4;
 			let worst = worst_absolute(&logits, &whole);
 			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
@@ -336,6 +342,7 @@ fn check_split(report: &mut Report, work: &Path) {
 		let worst = worst_absolute(&every(dies), &whole);
 		report.record(name, filled && whole.len() == SPLIT_VOCABULARY * SPLIT_POSITIONS && worst < range * 1e-3, format!("positions={SPLIT_POSITIONS} filled={filled} worst_abs_err={worst:.9} logit_range={range:.6}"));
 	}
+	report.record("split_sums_count_local_weights", shapes.iter().all(|(sums, expected)| sums == expected), format!("measured,expected={shapes:?}"));
 }
 
 fn script_dependencies(work: &Path, report: &mut Report) {

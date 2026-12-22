@@ -565,6 +565,10 @@ infer().run().*
 	(input|out|cached|reply_limit)
 	mtp.(drafted|accepted|verifications)
 	(context|requests)
+	sums[].*
+		(device|node|op|formats|rows|terms|window|predicted_seconds|measured_seconds)
+	format_errors()[].*
+		(device|formats|window|shapes|sums|predicted|median)
 	history[].*
 		(time|prediction|input_ids|output_ids|logits|input|out|cached|reply_limit|mtp|reference|operations|tensors)
 	(dead_buffers|dead_bytes)
