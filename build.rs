@@ -325,13 +325,7 @@ const IDENTITY_WAVE_HELPERS: &str = r#"define internal i32 @recipe.wavefront.wid
 define internal i64 @recipe.clock() #1 { entry: %now = call i64 @recipe.cpu.clock() ret i64 %now }
 define internal RECIPE_STATE @recipe.wave.partner(RECIPE_STATE %value, i32 %index) #1 { entry: ret RECIPE_STATE %value }
 define internal float @recipe.wave.partner.f32(float %value, i32 %index) #1 { entry: ret float %value }"#;
-/// The CPU's int8 dots, per state: the generic byte arithmetic under a float
-/// state, none under a double one.
-/// The int8 activation record of one 32-input step: the step's scale in the
-/// state, then the 32 codes. 36 bytes under a float state, 40 under double.
-fn q8_record(state: &str) -> usize {
-	32 + q8_scale_bytes(state)
-}
+/// The bytes of the step scale an int activation record starts with.
 fn q8_scale_bytes(state: &str) -> usize {
 	if state == "double" { 8 } else { 4 }
 }
@@ -699,7 +693,7 @@ fn cpu_int8_helpers(state: &str) -> String {
 	format!(
 		"define internal i1 @recipe.int8.dots() #1 {{ entry: ret i1 {} }}\n{}{}{}{}{}{}",
 		int_state(state),
-		if int_state(state) { generic_dot4_helpers() } else { String::new() },
+		format!("{}{}", path_helpers(state), if int_state(state) { generic_perm() } else { String::new() }),
 		amd_q4_slice_helper(state, int_state(state)),
 		amd_q6_slice_helper(state, int_state(state)),
 		amd_block32_slice_helper(state, int_state(state)),
@@ -728,28 +722,32 @@ define internal float @recipe.wave.partner.f32(float %value, i32 %index) #1 {{ e
 {dot4}{q4}{q6}{b32}{ints}{rope}",
 		rope = rope_math_helpers(state, false),
 		int8 = int_state(state),
-		dot4 = if int_state(state) { generic_dot4_helpers() } else { String::new() },
+		dot4 = format!("{}{}", path_helpers(state), if int_state(state) { generic_perm() } else { String::new() }),
 		ints = int_partial_helpers(state),
 		q4 = amd_q4_slice_helper(state, int_state(state)),
 		q6 = amd_q6_slice_helper(state, int_state(state)),
 		b32 = amd_block32_slice_helper(state, int_state(state)),
 	)
 }
-/// The four-byte dot products and the byte permute the int8 dots use, as
-/// the backend has them: AMD's sudot4 and perm, and on every other backend
-/// the same arithmetic on the bytes. dot4.su takes unsigned bytes in `a`
-/// against signed bytes in `b`; dot4.ss signed against signed. perm takes
-/// one selector byte per lane, 0-3 a byte of `lo`, 4-7 a byte of `hi`.
-const AMD_DOT4_HELPERS: &str = r#"declare i32 @llvm.amdgcn.sudot4(i1, i32, i1, i32, i32, i1)
-declare i32 @llvm.amdgcn.perm(i32, i32, i32)
-define internal i32 @recipe.dot4.su(i32 %a, i32 %b) #1 { entry: %r = call i32 @llvm.amdgcn.sudot4(i1 false, i32 %a, i1 true, i32 %b, i32 0, i1 false) ret i32 %r }
-define internal i32 @recipe.dot4.ss(i32 %a, i32 %b) #1 { entry: %r = call i32 @llvm.amdgcn.sudot4(i1 true, i32 %a, i1 true, i32 %b, i32 0, i1 false) ret i32 %r }
+/// The byte permute the IQ4 levels are looked up with: AMD's perm, and the
+/// same selection on the bytes on every other backend. It takes one selector
+/// byte per lane, 0-3 a byte of `lo`, 4-7 a byte of `hi`.
+const AMD_PERM: &str = r#"declare i32 @llvm.amdgcn.perm(i32, i32, i32)
 define internal i32 @recipe.perm(i32 %hi, i32 %lo, i32 %sel) #1 { entry: %r = call i32 @llvm.amdgcn.perm(i32 %hi, i32 %lo, i32 %sel) ret i32 %r }
 "#;
-fn generic_dot4_helpers() -> String {
-	let mut ir = String::new();
+/// What a path of a packed sum is made of (`PACKED_PATHS` in recipe.rs): the
+/// width and order its activation codes are staged in, the dots of four and of
+/// sixteen weight codes against them, and the float a weight code becomes. These
+/// are the plain forms, which every target has; the model compiler puts the path
+/// the device measured fastest in their place. The weight codes are unsigned
+/// under `su` and signed under `ss`; the activation codes are signed.
+fn path_helpers(state: &str) -> String {
+	let mut ir = "define internal i1 @recipe.path.halves() #1 { entry: ret i1 false }\ndefine internal i64 @recipe.path.slot(i64 %code) #1 { entry: ret i64 %code }\n".to_owned();
+	for name in ["u", "s"] {
+		ir.push_str(&format!("define internal {state} @recipe.path.number.{name}(i32 %code) #1 {{ entry: %value = call {state} @recipe.state.from.{name}32(i32 %code) ret {state} %value }}\n"));
+	}
 	for (name, signed) in [("su", false), ("ss", true)] {
-		ir.push_str(&format!("define internal i32 @recipe.dot4.{name}(i32 %a, i32 %b) #1 {{ entry:\n"));
+		ir.push_str(&format!("define internal i32 @recipe.path.dot4.{name}(i32 %a, ptr addrspace(3) %staged, i32 %word) #1 {{ entry:\n%at = mul i32 %word, 4\n%b.ptr = getelementptr i8, ptr addrspace(3) %staged, i32 %at\n%b = load i32, ptr addrspace(3) %b.ptr, align 4\n"));
 		let mut sum = "0".to_owned();
 		for byte in 0..4 {
 			let shift = 24 - byte * 8;
@@ -758,9 +756,38 @@ fn generic_dot4_helpers() -> String {
 			ir.push_str(&format!("%b{byte}.s = shl i32 %b, {shift}\n%b{byte} = ashr i32 %b{byte}.s, 24\n%p{byte} = mul i32 %a{byte}, %b{byte}\n%s{byte} = add i32 {sum}, %p{byte}\n"));
 			sum = format!("%s{byte}");
 		}
+		ir.push_str(&format!("ret i32 {sum}\n}}\ndefine internal i32 @recipe.path.dot16.{name}(<4 x i32> %a, ptr addrspace(3) %staged) #1 {{ entry:\n"));
+		let mut sum = "0".to_owned();
+		for word in 0..4 {
+			ir.push_str(&format!("%a{word} = extractelement <4 x i32> %a, i32 {word}\n%d{word} = call i32 @recipe.path.dot4.{name}(i32 %a{word}, ptr addrspace(3) %staged, i32 {word})\n%s{word} = add i32 {sum}, %d{word}\n"));
+			sum = format!("%s{word}");
+		}
 		ir.push_str(&format!("ret i32 {sum}\n}}\n"));
 	}
-	ir.push_str("define internal i32 @recipe.perm(i32 %hi, i32 %lo, i32 %sel) #1 { entry:\n");
+	ir
+}
+/// The activation record of a slice's 32-value group, `%q8.block`, and its
+/// step's scale. A record holds the scale, 32 codes at the path's width, and the
+/// sum of the codes of each half, which every row's minimum term reads.
+fn staged_record(state: &str) -> String {
+	let scale = q8_scale_bytes(state);
+	format!("%record.halves = call i1 @recipe.path.halves()\n%record.codes = select i1 %record.halves, i64 64, i64 32\n%record = add i64 %record.codes, {}\n%q8.offset = mul i64 %q8.group, %record\n%q8.block = getelementptr i8, ptr addrspace(3) %q8, i64 %q8.offset\n%q8.d.state = load {state}, ptr addrspace(3) %q8.block, align {scale}\n", scale + 8)
+}
+/// The sixteen staged codes of the half `%half.wide` of the record at `block`,
+/// `%staged`, and their sum, `%q8.sum`.
+fn staged_half(state: &str, block: &str) -> String {
+	let scale = q8_scale_bytes(state);
+	format!("%staged.halves = call i1 @recipe.path.halves()\n%staged.span = select i1 %staged.halves, i64 32, i64 16\n%staged.codes = mul i64 %half.wide, %staged.span\n%staged.at = add i64 %staged.codes, {scale}\n%staged = getelementptr i8, ptr addrspace(3) {block}, i64 %staged.at\n%staged.sums = mul i64 %staged.span, 2\n%staged.sum.half = mul i64 %half.wide, 4\n%staged.sum.within = add i64 %staged.sums, %staged.sum.half\n%staged.sum.at = add i64 %staged.sum.within, {scale}\n%staged.sum.ptr = getelementptr i8, ptr addrspace(3) {block}, i64 %staged.sum.at\n%q8.sum = load i32, ptr addrspace(3) %staged.sum.ptr, align 4\n")
+}
+/// The four words `%w0.<word>` to `%w3.<word>` of a slice's codes as `%<name>`.
+fn code_vector(name: &str, word: &str) -> String {
+	(0..4).map(|w| {
+		let (from, to) = (if w == 0 { "poison".to_owned() } else { format!("%{name}.{}", w - 1) }, if w == 3 { format!("%{name}") } else { format!("%{name}.{w}") });
+		format!("{to} = insertelement <4 x i32> {from}, i32 %w{w}.{word}, i32 {w}\n")
+	}).collect()
+}
+fn generic_perm() -> String {
+	let mut ir = "define internal i32 @recipe.perm(i32 %hi, i32 %lo, i32 %sel) #1 { entry:\n".to_owned();
 	let mut out = "0".to_owned();
 	for byte in 0..4 {
 		ir.push_str(&format!("%s{byte}.raw = lshr i32 %sel, {}\n%s{byte} = and i32 %s{byte}.raw, 7\n%s{byte}.high = icmp uge i32 %s{byte}, 4\n%s{byte}.low.shift = mul i32 %s{byte}, 8\n%s{byte}.high.index = sub i32 %s{byte}, 4\n%s{byte}.high.shift = mul i32 %s{byte}.high.index, 8\n%s{byte}.from.lo = lshr i32 %lo, %s{byte}.low.shift\n%s{byte}.from.hi = lshr i32 %hi, %s{byte}.high.shift\n%s{byte}.picked = select i1 %s{byte}.high, i32 %s{byte}.from.hi, i32 %s{byte}.from.lo\n%s{byte}.byte = and i32 %s{byte}.picked, 255\n%s{byte}.placed = shl i32 %s{byte}.byte, {}\n%o{byte} = or i32 {out}, %s{byte}.placed\n", byte * 8, byte * 8));
@@ -782,16 +809,16 @@ fn amd_block32_slice_helper(state: &str, full: bool) -> String {
 	let word = |at: usize| u32::from_le_bytes([IQ4_LEVELS[at] as u8, IQ4_LEVELS[at + 1] as u8, IQ4_LEVELS[at + 2] as u8, IQ4_LEVELS[at + 3] as u8]);
 	let (t0, t1, t2, t3) = (word(0), word(4), word(8), word(12));
 	let mut ir = signature;
-	ir.push_str(&format!("%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.bits = load half, ptr addrspace(1) %block, align 2\n%d = call {state} @recipe.state.from.f16(half %d.bits)\n%half.wide = zext i32 %slice to i64\n%q8.half.offset = mul i64 %half.wide, 16\n%q8.d.state = load {state}, ptr addrspace(3) %q8, align {q8_align}\n%nibble.shift = mul i32 %slice, 4\n%byte.half = mul i64 %half.wide, 16\n%is.iq4 = icmp eq i32 %kind, 1\n%is.q41 = icmp eq i32 %kind, 3\n%is.q80 = icmp eq i32 %kind, 4\n%data.q41 = select i1 %is.q41, i64 4, i64 2\n%data.base = select i1 %is.q80, i64 %byte.half, i64 0\n%data = add i64 %data.q41, %data.base\n%m.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2\n%m.bits = load half, ptr addrspace(1) %m.ptr, align 2\n%m.loaded = call {state} @recipe.state.from.f16(half %m.bits)\n%zero = call {state} @recipe.state.from.u1(i1 false)\n%m = select i1 %is.q41, {state} %m.loaded, {state} %zero\n%dot.zero = add i32 0, 0\n%q8.zero = add i32 0, 0\n", q8_align = q8_scale_bytes(state)));
-	let (mut dot_sum, mut q8_sum) = ("%dot.zero".to_owned(), "%q8.zero".to_owned());
+	ir.push_str(&format!("%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.bits = load half, ptr addrspace(1) %block, align 2\n%d = call {state} @recipe.state.from.f16(half %d.bits)\n%half.wide = zext i32 %slice to i64\n%q8.d.state = load {state}, ptr addrspace(3) %q8, align {q8_align}\n%nibble.shift = mul i32 %slice, 4\n%byte.half = mul i64 %half.wide, 16\n%is.iq4 = icmp eq i32 %kind, 1\n%is.q41 = icmp eq i32 %kind, 3\n%is.q80 = icmp eq i32 %kind, 4\n%data.q41 = select i1 %is.q41, i64 4, i64 2\n%data.base = select i1 %is.q80, i64 %byte.half, i64 0\n%data = add i64 %data.q41, %data.base\n%m.ptr = getelementptr i8, ptr addrspace(1) %block, i64 2\n%m.bits = load half, ptr addrspace(1) %m.ptr, align 2\n%m.loaded = call {state} @recipe.state.from.f16(half %m.bits)\n%zero = call {state} @recipe.state.from.u1(i1 false)\n%m = select i1 %is.q41, {state} %m.loaded, {state} %zero\n", q8_align = q8_scale_bytes(state)));
+	ir.push_str(&staged_half(state, "%q8"));
 	for w in 0..4 {
-		ir.push_str(&format!("%w{w}.offset = add i64 %data, {at}\n%w{w}.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{w}.offset\n%w{w}.word = load i32, ptr addrspace(1) %w{w}.ptr, align 2\n%w{w}.shifted = lshr i32 %w{w}.word, %nibble.shift\n%w{w}.codes = and i32 %w{w}.shifted, 252645135\n%w{w}.sel = and i32 %w{w}.codes, 117901063\n%w{w}.lo = call i32 @recipe.perm(i32 {t1}, i32 {t0}, i32 %w{w}.sel)\n%w{w}.hi = call i32 @recipe.perm(i32 {t3}, i32 {t2}, i32 %w{w}.sel)\n%w{w}.top = lshr i32 %w{w}.codes, 3\n%w{w}.top.bits = and i32 %w{w}.top, 16843009\n%w{w}.mask = mul i32 %w{w}.top.bits, 255\n%w{w}.mask.not = xor i32 %w{w}.mask, -1\n%w{w}.hi.masked = and i32 %w{w}.hi, %w{w}.mask\n%w{w}.lo.masked = and i32 %w{w}.lo, %w{w}.mask.not\n%w{w}.levels = or i32 %w{w}.hi.masked, %w{w}.lo.masked\n%w{w}.q8.offset = add i64 %q8.half.offset, {q8at}\n%w{w}.q8.ptr = getelementptr i8, ptr addrspace(3) %q8, i64 %w{w}.q8.offset\n%w{w}.q8 = load i32, ptr addrspace(3) %w{w}.q8.ptr, align 4\n%w{w}.dot.iq4 = call i32 @recipe.dot4.ss(i32 %w{w}.levels, i32 %w{w}.q8)\n%w{w}.dot.q80 = call i32 @recipe.dot4.ss(i32 %w{w}.word, i32 %w{w}.q8)\n%w{w}.dot.q4 = call i32 @recipe.dot4.su(i32 %w{w}.codes, i32 %w{w}.q8)\n%w{w}.dot.signed = select i1 %is.q80, i32 %w{w}.dot.q80, i32 %w{w}.dot.q4\n%w{w}.dot = select i1 %is.iq4, i32 %w{w}.dot.iq4, i32 %w{w}.dot.signed\n%w{w}.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w{w}.q8)\n%w{w}.dot.acc = add i32 {dot_sum}, %w{w}.dot\n%w{w}.q8.acc = add i32 {q8_sum}, %w{w}.sum\n", at = w * 4, q8at = q8_scale_bytes(state) + w * 4));
-		dot_sum = format!("%w{w}.dot.acc");
-		q8_sum = format!("%w{w}.q8.acc");
+		ir.push_str(&format!("%w{w}.offset = add i64 %data, {at}\n%w{w}.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{w}.offset\n%w{w}.word = load i32, ptr addrspace(1) %w{w}.ptr, align 2\n%w{w}.shifted = lshr i32 %w{w}.word, %nibble.shift\n%w{w}.codes = and i32 %w{w}.shifted, 252645135\n%w{w}.sel = and i32 %w{w}.codes, 117901063\n%w{w}.lo = call i32 @recipe.perm(i32 {t1}, i32 {t0}, i32 %w{w}.sel)\n%w{w}.hi = call i32 @recipe.perm(i32 {t3}, i32 {t2}, i32 %w{w}.sel)\n%w{w}.top = lshr i32 %w{w}.codes, 3\n%w{w}.top.bits = and i32 %w{w}.top, 16843009\n%w{w}.mask = mul i32 %w{w}.top.bits, 255\n%w{w}.mask.not = xor i32 %w{w}.mask, -1\n%w{w}.hi.masked = and i32 %w{w}.hi, %w{w}.mask\n%w{w}.lo.masked = and i32 %w{w}.lo, %w{w}.mask.not\n%w{w}.levels = or i32 %w{w}.hi.masked, %w{w}.lo.masked\n%w{w}.signed = select i1 %is.q80, i32 %w{w}.word, i32 %w{w}.levels\n", at = w * 4));
 	}
+	ir.push_str(&code_vector("codes", "codes"));
+	ir.push_str(&code_vector("signed", "signed"));
 	// Q4_0 codes carry an offset of eight; Q4_1 adds its minimum times the
 	// activation sum; IQ4_NL and Q8_0 are signed already.
-	ir.push_str(&format!("%is.q40 = icmp eq i32 %kind, 2\n%q8.eight = mul i32 {q8_sum}, 8\n%dot.q40 = sub i32 {dot_sum}, %q8.eight\n%dot.final = select i1 %is.q40, i32 %dot.q40, i32 {dot_sum}\n%dot.value = call {state} @recipe.state.from.s32(i32 %dot.final)\n%q8.value = call {state} @recipe.state.from.s32(i32 {q8_sum})\n%dot.scaled = call {state} @recipe.state.mul({state} %d, {state} %dot.value)\n%minimum.scaled = call {state} @recipe.state.mul({state} %m, {state} %q8.value)\n%value = call {state} @recipe.state.add({state} %dot.scaled, {state} %minimum.scaled)\n%result = call {state} @recipe.state.mul({state} %q8.d.state, {state} %value)\nret {state} %result\n}}\n"));
+	ir.push_str(&format!("%dot.unsigned = call i32 @recipe.path.dot16.su(<4 x i32> %codes, ptr addrspace(3) %staged)\n%dot.signed = call i32 @recipe.path.dot16.ss(<4 x i32> %signed, ptr addrspace(3) %staged)\n%is.signed = or i1 %is.iq4, %is.q80\n%dot.sum = select i1 %is.signed, i32 %dot.signed, i32 %dot.unsigned\n%is.q40 = icmp eq i32 %kind, 2\n%q8.eight = mul i32 %q8.sum, 8\n%dot.q40 = sub i32 %dot.sum, %q8.eight\n%dot.final = select i1 %is.q40, i32 %dot.q40, i32 %dot.sum\n%dot.value = call {state} @recipe.state.from.s32(i32 %dot.final)\n%q8.value = call {state} @recipe.state.from.s32(i32 %q8.sum)\n%dot.scaled = call {state} @recipe.state.mul({state} %d, {state} %dot.value)\n%minimum.scaled = call {state} @recipe.state.mul({state} %m, {state} %q8.value)\n%value = call {state} @recipe.state.add({state} %dot.scaled, {state} %minimum.scaled)\n%result = call {state} @recipe.state.mul({state} %q8.d.state, {state} %value)\nret {state} %result\n}}\n"));
 	ir
 }
 /// Q5_K adds one bit per group in the 32 bytes before the nibbles.
@@ -811,8 +838,7 @@ fn q45k_word(word: usize) -> String {
 	%high{word}.low = and i32 %high{word}.group, %q5.mask\n\
 	%high{word} = shl i32 %high{word}.low, 4\n")
 }
-/// One 16-value Q4_K or Q5_K slice. The caller assigns adjacent slices to the lanes
-/// of a wave, so this helper keeps only four dot4 words live at once.
+/// One 16-value Q4_K or Q5_K slice; the caller assigns adjacent slices to the lanes of a wave.
 fn amd_q4_slice_helper(state: &str, full: bool) -> String {
 	if !full {
 		return format!("define internal {state} @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice, i1 %q5) #1 {{ entry: call void @llvm.trap() unreachable }}\n");
@@ -839,28 +865,19 @@ fn amd_q4_slice_helper(state: &str, full: bool) -> String {
 	ir.push_str(state);
 	ir.push_str(" %dmin, ");
 	ir.push_str(state);
-	ir.push_str(" %minimum.value)\n%pair = udiv i32 %group, 2\n%pair.wide = zext i32 %pair to i64\n%q4.base.part = mul i64 %pair.wide, 32\n%q4.base = add i64 %q4.base.part, 16\n%group.shift = and i32 %group, 1\n%q4.shift = mul i32 %group.shift, 4\n%half.wide = zext i32 %half to i64\n%q4.half.offset = mul i64 %half.wide, 16\n%q4.base.half = add i64 %q4.base, %q4.half.offset\n%q8.half.offset = mul i64 %half.wide, 16\n%q8.group = zext i32 %group to i64\n");
+	ir.push_str(" %minimum.value)\n%pair = udiv i32 %group, 2\n%pair.wide = zext i32 %pair to i64\n%q4.base.part = mul i64 %pair.wide, 32\n%q4.base = add i64 %q4.base.part, 16\n%group.shift = and i32 %group, 1\n%q4.shift = mul i32 %group.shift, 4\n%half.wide = zext i32 %half to i64\n%q4.half.offset = mul i64 %half.wide, 16\n%q4.base.half = add i64 %q4.base, %q4.half.offset\n%q8.group = zext i32 %group to i64\n");
 	ir.push_str(q45k_bits());
-	ir.push_str(&format!("%q8.offset = mul i64 %q8.group, {q8_record}\n%q8.block = getelementptr i8, ptr addrspace(3) %q8, i64 %q8.offset\n%q8.d.state = load {state}, ptr addrspace(3) %q8.block, align {q8_align}\n", q8_record = q8_record(state), q8_align = q8_scale_bytes(state)));
-	let mut dot_sum = "%dot.zero".to_owned();
-	let mut q8_sum = "%q8.zero".to_owned();
-	ir.push_str("%dot.zero = add i32 0, 0\n%q8.zero = add i32 0, 0\n");
+	ir.push_str(&staged_record(state));
+	ir.push_str(&staged_half(state, "%q8.block"));
 	for word in 0..4 {
-		let q8_offset = q8_scale_bytes(state) + word * 4;
-		let word_offset = word * 4;
 		ir.push_str(&q45k_word(word));
 		ir.push_str(&format!(
-			"%w{word}.q4.offset = add i64 %nibbles, {word_offset}\n%w{word}.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{word}.q4.offset\n%w{word}.q4.word = load i32, ptr addrspace(1) %w{word}.q4.ptr, align 2\n%w{word}.q4.shifted = lshr i32 %w{word}.q4.word, %q4.shift\n%w{word}.q4.low = and i32 %w{word}.q4.shifted, 252645135\n%w{word}.q4.codes = or i32 %w{word}.q4.low, %high{word}\n%w{word}.q8.offset = add i64 %q8.half.offset, {q8_offset}\n%w{word}.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w{word}.q8.offset\n%w{word}.q8.word = load i32, ptr addrspace(3) %w{word}.q8.ptr, align 4\n%w{word}.dot = call i32 @recipe.dot4.su(i32 %w{word}.q4.codes, i32 %w{word}.q8.word)\n%w{word}.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %w{word}.q8.word)\n",
-			q8_offset = q8_offset,
-			word_offset = word_offset,
+			"%w{word}.q4.offset = add i64 %nibbles, {word_offset}\n%w{word}.q4.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{word}.q4.offset\n%w{word}.q4.word = load i32, ptr addrspace(1) %w{word}.q4.ptr, align 2\n%w{word}.q4.shifted = lshr i32 %w{word}.q4.word, %q4.shift\n%w{word}.q4.low = and i32 %w{word}.q4.shifted, 252645135\n%w{word}.q4.codes = or i32 %w{word}.q4.low, %high{word}\n",
+			word_offset = word * 4,
 		));
-		let next_dot = format!("%w{word}.dot.sum");
-		let next_q8 = format!("%w{word}.q8.sum");
-		ir.push_str(&format!("{next_dot} = add i32 {dot_sum}, %w{word}.dot\n{next_q8} = add i32 {q8_sum}, %w{word}.sum\n", next_dot = next_dot, next_q8 = next_q8));
-		dot_sum = next_dot;
-		q8_sum = next_q8;
 	}
-	ir.push_str(&format!("%dot.value = call {state} @recipe.state.from.s32(i32 {dot_sum})\n%q8.value = call {state} @recipe.state.from.s32(i32 {q8_sum})\n%dot.scaled = call {state} @recipe.state.mul({state} %group.d, {state} %dot.value)\n%minimum.scaled = call {state} @recipe.state.mul({state} %group.dmin, {state} %q8.value)\n%value = call {state} @recipe.state.sub({state} %dot.scaled, {state} %minimum.scaled)\n%result = call {state} @recipe.state.mul({state} %q8.d.state, {state} %value)\nret {state} %result\n}}\n", state = state, dot_sum = dot_sum, q8_sum = q8_sum));
+	ir.push_str(&code_vector("codes", "q4.codes"));
+	ir.push_str(&format!("%dot.sum = call i32 @recipe.path.dot16.su(<4 x i32> %codes, ptr addrspace(3) %staged)\n%dot.value = call {state} @recipe.state.from.s32(i32 %dot.sum)\n%q8.value = call {state} @recipe.state.from.s32(i32 %q8.sum)\n%dot.scaled = call {state} @recipe.state.mul({state} %group.d, {state} %dot.value)\n%minimum.scaled = call {state} @recipe.state.mul({state} %group.dmin, {state} %q8.value)\n%value = call {state} @recipe.state.sub({state} %dot.scaled, {state} %minimum.scaled)\n%result = call {state} @recipe.state.mul({state} %q8.d.state, {state} %value)\nret {state} %result\n}}\n"));
 	ir
 }
 /// The int partials of one Q4_K slice under a 256-value step: the slice's
@@ -878,7 +895,7 @@ fn q4_ints_helper(state: &str) -> String {
 	// minimum sum in the low): the variant linker reads a definition's name
 	// up to its first brace, so an aggregate return type is not for it.
 	let head = head.replacen(&format!("define internal {state} @recipe.q4k.slice("), "define internal i64 @recipe.q4k.ints(", 1);
-	format!("{head}%ints.dot = mul i32 %scale.code, %w3.dot.sum\n%ints.min = mul i32 %minimum, %w3.q8.sum\n%ints.dot.wide = sext i32 %ints.dot to i64\n%ints.dot.high = shl i64 %ints.dot.wide, 32\n%ints.min.wide = zext i32 %ints.min to i64\n%ints = or i64 %ints.dot.high, %ints.min.wide\nret i64 %ints\n}}\n")
+	format!("{head}%ints.dot = mul i32 %scale.code, %dot.sum\n%ints.min = mul i32 %minimum, %q8.sum\n%ints.dot.wide = sext i32 %ints.dot to i64\n%ints.dot.high = shl i64 %ints.dot.wide, 32\n%ints.min.wide = zext i32 %ints.min to i64\n%ints = or i64 %ints.dot.high, %ints.min.wide\nret i64 %ints\n}}\n")
 }
 /// The int partials of one four-value word of a Q6_K slice under a 256-value
 /// step: the word's codes times its Q8 codes, times the slice's 8-bit scale
@@ -892,9 +909,9 @@ fn q6_part_helper(state: &str) -> String {
 		return "define internal i64 @recipe.q6k.part(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice, i32 %word) #1 { entry: call void @llvm.trap() unreachable }\n".to_owned();
 	}
 	let full = amd_q6_slice_helper(state, true);
-	let head = full.split("%dot.zero = add i32 0, 0").next().expect("the slice helper computes its prelude before its words");
+	let head = full.split("%w0.ql.offset").next().expect("the slice helper computes its prelude before its words");
 	let head = head.replacen(&format!("define internal {state} @recipe.q6k.slice(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice) #1 {{ entry:"), "define internal i64 @recipe.q6k.part(ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %q8, i32 %slice, i32 %word) #1 { entry:", 1);
-	format!("{head}%word.wide = zext i32 %word to i64\n%word.offset = mul i64 %word.wide, 4\n%p.ql.offset = add i64 %half.ql.base, %word.offset\n%p.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %p.ql.offset\n%p.ql = load i32, ptr addrspace(1) %p.ql.ptr, align 2\n%p.ql.shifted = lshr i32 %p.ql, %ql.shift\n%p.ql.codes = and i32 %p.ql.shifted, 252645135\n%p.qh.offset = add i64 %half.qh.base, %word.offset\n%p.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %p.qh.offset\n%p.qh = load i32, ptr addrspace(1) %p.qh.ptr, align 2\n%p.qh.shifted = lshr i32 %p.qh, %qh.shift\n%p.qh.codes = and i32 %p.qh.shifted, 50529027\n%p.qh.bits = shl i32 %p.qh.codes, 4\n%p.codes = or i32 %p.ql.codes, %p.qh.bits\n%p.q8.offset.base = add i64 %q8.half.offset, {q8_scale}\n%p.q8.offset = add i64 %p.q8.offset.base, %word.offset\n%p.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %p.q8.offset\n%p.q8 = load i32, ptr addrspace(3) %p.q8.ptr, align 4\n%p.dot = call i32 @recipe.dot4.su(i32 %p.codes, i32 %p.q8)\n%p.sum = call i32 @recipe.dot4.su(i32 16843009, i32 %p.q8)\n%p.dot.scaled = mul i32 %scale, %p.dot\n%p.sum.scaled = mul i32 %scale, %p.sum\n%p.dot.wide = sext i32 %p.dot.scaled to i64\n%p.dot.high = shl i64 %p.dot.wide, 32\n%p.sum.wide = zext i32 %p.sum.scaled to i64\n%p.ints = or i64 %p.dot.high, %p.sum.wide\nret i64 %p.ints\n}}\n", q8_scale = q8_scale_bytes(state))
+	format!("{head}%word.wide = zext i32 %word to i64\n%word.offset = mul i64 %word.wide, 4\n%p.ql.offset = add i64 %half.ql.base, %word.offset\n%p.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %p.ql.offset\n%p.ql = load i32, ptr addrspace(1) %p.ql.ptr, align 2\n%p.ql.shifted = lshr i32 %p.ql, %ql.shift\n%p.ql.codes = and i32 %p.ql.shifted, 252645135\n%p.qh.offset = add i64 %half.qh.base, %word.offset\n%p.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %p.qh.offset\n%p.qh = load i32, ptr addrspace(1) %p.qh.ptr, align 2\n%p.qh.shifted = lshr i32 %p.qh, %qh.shift\n%p.qh.codes = and i32 %p.qh.shifted, 50529027\n%p.qh.bits = shl i32 %p.qh.codes, 4\n%p.codes = or i32 %p.ql.codes, %p.qh.bits\n%p.dot = call i32 @recipe.path.dot4.su(i32 %p.codes, ptr addrspace(3) %staged, i32 %word)\n%p.sum = call i32 @recipe.path.dot4.su(i32 16843009, ptr addrspace(3) %staged, i32 %word)\n%p.dot.scaled = mul i32 %scale, %p.dot\n%p.sum.scaled = mul i32 %scale, %p.sum\n%p.dot.wide = sext i32 %p.dot.scaled to i64\n%p.dot.high = shl i64 %p.dot.wide, 32\n%p.sum.wide = zext i32 %p.sum.scaled to i64\n%p.ints = or i64 %p.dot.high, %p.sum.wide\nret i64 %p.ints\n}}\n")
 }
 /// One 16-value Q6_K slice. Q6 scales are already 16 values wide, so the
 /// slice index names the scale directly; the two adjacent slices share one
@@ -908,28 +925,19 @@ fn amd_q6_slice_helper(state: &str, full: bool) -> String {
 	ir.push_str("%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.ptr = getelementptr i8, ptr addrspace(1) %block, i64 208\n%d.bits = load half, ptr addrspace(1) %d.ptr, align 2\n%d = call ");
 	ir.push_str(state);
 	ir.push_str(" @recipe.state.from.f16(half %d.bits)\n%chunk = udiv i32 %slice, 8\n%group = udiv i32 %slice, 2\n%local = urem i32 %group, 4\n%half = and i32 %slice, 1\n%chunk.wide = zext i32 %chunk to i64\n%local.wide = zext i32 %local to i64\n%half.wide = zext i32 %half to i64\n%low.group = and i32 %local, 1\n%low.group.wide = zext i32 %low.group to i64\n%ql.extra = mul i64 %low.group.wide, 32\n%ql.base.part = mul i64 %chunk.wide, 64\n%ql.base = add i64 %ql.base.part, %ql.extra\n%qh.base.part = mul i64 %chunk.wide, 32\n%qh.base = add i64 %qh.base.part, 128\n%ql.shift.group = udiv i32 %local, 2\n%ql.shift = mul i32 %ql.shift.group, 4\n%qh.shift = mul i32 %local, 2\n%q8.group = zext i32 %group to i64\n");
-	ir.push_str(&format!("%q8.offset = mul i64 %q8.group, {q8_record}\n%q8.block = getelementptr i8, ptr addrspace(3) %q8, i64 %q8.offset\n%q8.d.state = load {state}, ptr addrspace(3) %q8.block, align {q8_align}\n", q8_record = q8_record(state), q8_align = q8_scale_bytes(state)));
+	ir.push_str(&staged_record(state));
 	ir.push_str("%scale.offset = add i32 %slice, 192\n%scale.offset.wide = zext i32 %scale.offset to i64\n%scale.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %scale.offset.wide\n%scale.byte = load i8, ptr addrspace(1) %scale.ptr, align 1\n%scale = sext i8 %scale.byte to i32\n%scale.state = call ");
 	ir.push_str(state);
-	ir.push_str(" @recipe.state.from.s32(i32 %scale)\n%half.offset = mul i64 %half.wide, 16\n%half.ql.base = add i64 %ql.base, %half.offset\n%half.qh.base = add i64 %qh.base, %half.offset\n%q8.half.offset = mul i64 %half.wide, 16\n");
-	let mut dot_sum = "%dot.zero".to_owned();
-	let mut q8_sum = "%q8.zero".to_owned();
-	ir.push_str("%dot.zero = add i32 0, 0\n%q8.zero = add i32 0, 0\n");
+	ir.push_str(" @recipe.state.from.s32(i32 %scale)\n%half.offset = mul i64 %half.wide, 16\n%half.ql.base = add i64 %ql.base, %half.offset\n%half.qh.base = add i64 %qh.base, %half.offset\n");
+	ir.push_str(&staged_half(state, "%q8.block"));
 	for word in 0..4 {
-		let q_offset = word * 4;
-		let q8_offset = q8_scale_bytes(state) + word * 4;
 		ir.push_str(&format!(
-			"%w{word}.ql.offset = add i64 %half.ql.base, {q_offset}\n%w{word}.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{word}.ql.offset\n%w{word}.ql = load i32, ptr addrspace(1) %w{word}.ql.ptr, align 2\n%w{word}.ql.shifted = lshr i32 %w{word}.ql, %ql.shift\n%w{word}.ql.codes = and i32 %w{word}.ql.shifted, 252645135\n%w{word}.qh.offset = add i64 %half.qh.base, {q_offset}\n%w{word}.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{word}.qh.offset\n%w{word}.qh = load i32, ptr addrspace(1) %w{word}.qh.ptr, align 2\n%w{word}.qh.shifted = lshr i32 %w{word}.qh, %qh.shift\n%w{word}.qh.codes = and i32 %w{word}.qh.shifted, 50529027\n%w{word}.qh.bits = shl i32 %w{word}.qh.codes, 4\n%w{word}.codes = or i32 %w{word}.ql.codes, %w{word}.qh.bits\n%w{word}.q8.offset = add i64 %q8.half.offset, {q8_offset}\n%w{word}.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.block, i64 %w{word}.q8.offset\n%w{word}.q8 = load i32, ptr addrspace(3) %w{word}.q8.ptr, align 4\n%w{word}.dot.raw = call i32 @recipe.dot4.su(i32 %w{word}.codes, i32 %w{word}.q8)\n%w{word}.sum.raw = call i32 @recipe.dot4.su(i32 16843009, i32 %w{word}.q8)\n",
-			q_offset = q_offset,
-			q8_offset = q8_offset,
+			"%w{word}.ql.offset = add i64 %half.ql.base, {q_offset}\n%w{word}.ql.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{word}.ql.offset\n%w{word}.ql = load i32, ptr addrspace(1) %w{word}.ql.ptr, align 2\n%w{word}.ql.shifted = lshr i32 %w{word}.ql, %ql.shift\n%w{word}.ql.codes = and i32 %w{word}.ql.shifted, 252645135\n%w{word}.qh.offset = add i64 %half.qh.base, {q_offset}\n%w{word}.qh.ptr = getelementptr i8, ptr addrspace(1) %block, i64 %w{word}.qh.offset\n%w{word}.qh = load i32, ptr addrspace(1) %w{word}.qh.ptr, align 2\n%w{word}.qh.shifted = lshr i32 %w{word}.qh, %qh.shift\n%w{word}.qh.codes = and i32 %w{word}.qh.shifted, 50529027\n%w{word}.qh.bits = shl i32 %w{word}.qh.codes, 4\n%w{word}.codes = or i32 %w{word}.ql.codes, %w{word}.qh.bits\n",
+			q_offset = word * 4,
 		));
-		let next_dot = format!("%w{word}.dot.sum");
-		let next_q8 = format!("%w{word}.q8.sum");
-		ir.push_str(&format!("{next_dot} = add i32 {dot_sum}, %w{word}.dot.raw\n{next_q8} = add i32 {q8_sum}, %w{word}.sum.raw\n", next_dot = next_dot, next_q8 = next_q8));
-		dot_sum = next_dot;
-		q8_sum = next_q8;
 	}
-	ir.push_str(&format!("%dot.offset = mul i32 {q8_sum}, 32\n%dot.signed = sub i32 {dot_sum}, %dot.offset\n%dot.value = call {state} @recipe.state.from.s32(i32 %dot.signed)\n%scaled = call {state} @recipe.state.mul({state} %scale.state, {state} %dot.value)\n%value = call {state} @recipe.state.mul({state} %q8.d.state, {state} %scaled)\n%result = call {state} @recipe.state.mul({state} %d, {state} %value)\nret {state} %result\n}}\n", state = state, dot_sum = dot_sum, q8_sum = q8_sum));
+	ir.push_str(&code_vector("codes", "codes"));
+	ir.push_str(&format!("%dot.sum = call i32 @recipe.path.dot16.su(<4 x i32> %codes, ptr addrspace(3) %staged)\n%dot.offset = mul i32 %q8.sum, 32\n%dot.signed = sub i32 %dot.sum, %dot.offset\n%dot.value = call {state} @recipe.state.from.s32(i32 %dot.signed)\n%scaled = call {state} @recipe.state.mul({state} %scale.state, {state} %dot.value)\n%value = call {state} @recipe.state.mul({state} %q8.d.state, {state} %scaled)\n%result = call {state} @recipe.state.mul({state} %d, {state} %value)\nret {state} %result\n}}\n"));
 	ir
 }
 /// The exact block dots: one 16-value slice of a stored block against the
@@ -941,7 +949,7 @@ fn amd_q6_slice_helper(state: &str, full: bool) -> String {
 /// serve every backend; a 32-lane wave takes the int8 helpers above instead.
 fn block_dot_helpers() -> String {
 	let mut ir = String::new();
-	ir.push_str("define internal RECIPE_STATE @recipe.block32.fp32(i32 %kind, ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %tile, i32 %column, i32 %pitch) #1 {\ncheck:\n%valid = icmp eq i32 %kind, 4\nbr i1 %valid, label %entry, label %invalid\ninvalid:\ncall void @llvm.trap()\nunreachable\nentry:\n%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.bits = load half, ptr addrspace(1) %block, align 2\n%d = call RECIPE_STATE @recipe.state.from.f16(half %d.bits)\n%weight.codes = getelementptr i8, ptr addrspace(1) %block, i64 2\n%base = mul i32 %column, 32\n%zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)\nbr label %loop\nloop:\n%i = phi i32 [ 0, %entry ], [ %next, %step ]\n%sum = phi RECIPE_STATE [ %zero, %entry ], [ %added, %step ]\n%more = icmp ult i32 %i, 32\nbr i1 %more, label %step, label %done\nstep:\n%c = add i32 %base, %i\n%within = and i32 %c, 15\n%quad = lshr i32 %within, 2\n%lane = and i32 %c, 3\n%group = lshr i32 %c, 4\n%row = mul i32 %quad, %pitch\n%group.offset = mul i32 %group, 4\n%row.group = add i32 %row, %group.offset\n%slot = add i32 %row.group, %lane\n%ap = getelementptr double, ptr addrspace(3) %tile, i32 %slot\n%a = load double, ptr addrspace(3) %ap, align 8\n%value = call RECIPE_STATE @recipe.decode(double %a)\n%wp = getelementptr i8, ptr addrspace(1) %weight.codes, i32 %i\n%w = load i8, ptr addrspace(1) %wp, align 1\n%wi = sext i8 %w to i32\n%weight = call RECIPE_STATE @recipe.state.from.s32(i32 %wi)\n%product = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %weight, RECIPE_STATE %value)\n%added = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %sum, RECIPE_STATE %product)\n%next = add i32 %i, 1\nbr label %loop\ndone:\n%result = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %d, RECIPE_STATE %sum)\nret RECIPE_STATE %result\n}\n");
+	ir.push_str("define internal RECIPE_STATE @recipe.block32.fp32(i32 %kind, ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %tile, i32 %column, i32 %pitch) #1 {\ncheck:\n%valid = icmp eq i32 %kind, 4\nbr i1 %valid, label %entry, label %invalid\ninvalid:\ncall void @llvm.trap()\nunreachable\nentry:\n%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.bits = load half, ptr addrspace(1) %block, align 2\n%d = call RECIPE_STATE @recipe.state.from.f16(half %d.bits)\n%weight.codes = getelementptr i8, ptr addrspace(1) %block, i64 2\n%base = mul i32 %column, 32\n%zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)\nbr label %loop\nloop:\n%i = phi i32 [ 0, %entry ], [ %next, %step ]\n%sum = phi RECIPE_STATE [ %zero, %entry ], [ %added, %step ]\n%more = icmp ult i32 %i, 32\nbr i1 %more, label %step, label %done\nstep:\n%c = add i32 %base, %i\n%within = and i32 %c, 15\n%quad = lshr i32 %within, 2\n%lane = and i32 %c, 3\n%group = lshr i32 %c, 4\n%row = mul i32 %quad, %pitch\n%group.offset = mul i32 %group, 4\n%row.group = add i32 %row, %group.offset\n%slot = add i32 %row.group, %lane\n%ap = getelementptr double, ptr addrspace(3) %tile, i32 %slot\n%a = load double, ptr addrspace(3) %ap, align 8\n%value = call RECIPE_STATE @recipe.decode(double %a)\n%wp = getelementptr i8, ptr addrspace(1) %weight.codes, i32 %i\n%w = load i8, ptr addrspace(1) %wp, align 1\n%wi = sext i8 %w to i32\n%weight = call RECIPE_STATE @recipe.path.number.s(i32 %wi)\n%product = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %weight, RECIPE_STATE %value)\n%added = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %sum, RECIPE_STATE %product)\n%next = add i32 %i, 1\nbr label %loop\ndone:\n%result = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %d, RECIPE_STATE %sum)\nret RECIPE_STATE %result\n}\n");
 	ir.push_str("define internal RECIPE_STATE @recipe.block32.i16(i32 %kind, ptr addrspace(1) %weights, i64 %offset, ptr addrspace(3) %activation, i32 %slice) #1 {\ncheck:\n%valid = icmp eq i32 %kind, 4\nbr i1 %valid, label %entry, label %invalid\ninvalid:\ncall void @llvm.trap()\nunreachable\nentry:\n%block = getelementptr i8, ptr addrspace(1) %weights, i64 %offset\n%d.bits = load half, ptr addrspace(1) %block, align 2\n%d = call RECIPE_STATE @recipe.state.from.f16(half %d.bits)\n%s = load RECIPE_STATE, ptr addrspace(3) %activation, align RECIPE_STATE_ALIGN\n%codes = getelementptr i8, ptr addrspace(3) %activation, i64 RECIPE_STATE_ALIGN\n%weight.codes = getelementptr i8, ptr addrspace(1) %block, i64 2\nbr label %loop\nloop:\n%i = phi i32 [ 0, %entry ], [ %next, %step ]\n%sum = phi i32 [ 0, %entry ], [ %added, %step ]\n%more = icmp ult i32 %i, 32\nbr i1 %more, label %step, label %done\nstep:\n%wp = getelementptr i8, ptr addrspace(1) %weight.codes, i32 %i\n%w = load i8, ptr addrspace(1) %wp, align 1\n%ap = getelementptr i16, ptr addrspace(3) %codes, i32 %i\n%a = load i16, ptr addrspace(3) %ap, align 2\n%wi = sext i8 %w to i32\n%ai = sext i16 %a to i32\n%product = mul i32 %wi, %ai\n%added = add i32 %sum, %product\n%next = add i32 %i, 1\nbr label %loop\ndone:\n%integer = call RECIPE_STATE @recipe.state.from.s32(i32 %sum)\n%scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %d, RECIPE_STATE %integer)\n%result = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %scaled, RECIPE_STATE %s)\nret RECIPE_STATE %result\n}\n");
 	ir.push_str(&format!("@recipe_block32_iq4_levels = private unnamed_addr constant [16 x i8] [{}]\ndeclare i32 @llvm.fshr.i32(i32, i32, i32)\n", IQ4_LEVELS.iter().map(|level| format!("i8 {level}")).collect::<Vec<_>>().join(", ")));
 	// The activations of one slice: sixteen model values, one per channel, at
@@ -1010,7 +1018,7 @@ fn block_dot_helpers() -> String {
 		}
 		for i in 0..16 {
 			let (quad, step) = (i % 4, i / 4);
-			ir.push_str(&format!("{}%code{i}.state = call RECIPE_STATE @recipe.state.from.s32(i32 %code{i})\n%acc{quad}.{} = call RECIPE_STATE @recipe.state.madd(RECIPE_STATE %acc{quad}.{step}, RECIPE_STATE %code{i}.state, RECIPE_STATE %x{i})\n%xsum{quad}.{} = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %xsum{quad}.{step}, RECIPE_STATE %x{i})\n", code(i), step + 1, step + 1));
+			ir.push_str(&format!("{}%code{i}.state = call RECIPE_STATE @recipe.path.number.s(i32 %code{i})\n%acc{quad}.{} = call RECIPE_STATE @recipe.state.madd(RECIPE_STATE %acc{quad}.{step}, RECIPE_STATE %code{i}.state, RECIPE_STATE %x{i})\n%xsum{quad}.{} = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %xsum{quad}.{step}, RECIPE_STATE %x{i})\n", code(i), step + 1, step + 1));
 		}
 		ir.push_str("%acc01 = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %acc0.4, RECIPE_STATE %acc1.4)\n%acc23 = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %acc2.4, RECIPE_STATE %acc3.4)\n%acc16 = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %acc01, RECIPE_STATE %acc23)\n%xsum01 = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %xsum0.4, RECIPE_STATE %xsum1.4)\n%xsum23 = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %xsum2.4, RECIPE_STATE %xsum3.4)\n%xsum16 = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %xsum01, RECIPE_STATE %xsum23)\n");
 	};
@@ -1954,7 +1962,7 @@ fn compile_amd(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, temp
 		let base = suffix.split("-kv").next().unwrap_or_default();
 		let state = template_state(base);
 		let helpers = if state == "double" { AMD_WAVE_HELPERS_DOUBLE } else { AMD_WAVE_HELPERS };
-		let dot = if int_state(state) { AMD_DOT4_HELPERS } else { "" };
+		let dot = format!("{}{}", path_helpers(state), if int_state(state) { AMD_PERM } else { "" });
 		let ints = int_partial_helpers(state);
 		let helpers = format!("{}\n{}{}{}{}{}{}", helpers, dot, amd_q4_slice_helper(state, int_state(state)), amd_q6_slice_helper(state, int_state(state)), amd_block32_slice_helper(state, int_state(state)), ints, rope_math_helpers(state, false));
 		let contents = with_glibc_declares(contents.replace("; RECIPE_WAVE_HELPERS", &helpers));

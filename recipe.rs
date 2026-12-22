@@ -2655,7 +2655,7 @@ impl ContractFormat {
 	}
 }
 #[derive(Clone, Copy)]
-enum TargetMatch { Cpu, Amd(&'static str), NvidiaAtLeast(u32), Nvidia }
+enum TargetMatch { Cpu, Amd(&'static str), Nvidia }
 fn nvidia_sm(architecture: &str) -> Option<u32> {
 	architecture.strip_prefix("sm_").or_else(|| architecture.strip_prefix("sm")).and_then(|value| value.parse().ok())
 }
@@ -2665,7 +2665,6 @@ impl TargetMatch {
 			(Self::Cpu, BackendTarget::Cpu { .. }) => true,
 			(Self::Amd("gfx12"), BackendTarget::Amd { architecture }) => matches!(architecture.as_str(), "gfx1200" | "gfx1201"),
 			(Self::Amd(prefix), BackendTarget::Amd { architecture }) => architecture.starts_with(prefix),
-			(Self::NvidiaAtLeast(minimum), BackendTarget::Nvidia { architecture }) => nvidia_sm(architecture).is_some_and(|sm| sm >= minimum),
 			(Self::Nvidia, BackendTarget::Nvidia { .. }) => true,
 			_ => false,
 		}
@@ -2682,8 +2681,8 @@ struct CapabilityRow {
 	formats: &'static [FormatCapability],
 }
 const CPU_CAPABILITIES: &[FormatCapability] = &[
-	FormatCapability { format: ContractFormat::Int4, vector: Some("scalar packed dot"), matrix: None },
-	FormatCapability { format: ContractFormat::Int8, vector: Some("scalar packed dot"), matrix: None },
+	FormatCapability { format: ContractFormat::Int4, vector: Some("packed dot"), matrix: None },
+	FormatCapability { format: ContractFormat::Int8, vector: Some("packed dot"), matrix: None },
 	FormatCapability { format: ContractFormat::Int16, vector: Some("scalar i16 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Int32, vector: Some("fp32 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Fp8, vector: None, matrix: None },
@@ -2693,21 +2692,9 @@ const CPU_CAPABILITIES: &[FormatCapability] = &[
 	FormatCapability { format: ContractFormat::Bf16, vector: Some("generic IR"), matrix: None },
 	FormatCapability { format: ContractFormat::Tf32, vector: None, matrix: None },
 ];
-const NVIDIA_WIDEN_CAPABILITIES: &[FormatCapability] = &[
+const NVIDIA_CAPABILITIES: &[FormatCapability] = &[
 	FormatCapability { format: ContractFormat::Int4, vector: None, matrix: None },
-	FormatCapability { format: ContractFormat::Int8, vector: Some("fp32 dot of packed i8 codes"), matrix: None },
-	FormatCapability { format: ContractFormat::Int16, vector: Some("scalar i16 x i8"), matrix: None },
-	FormatCapability { format: ContractFormat::Int32, vector: Some("fp32 x i8"), matrix: None },
-	FormatCapability { format: ContractFormat::Fp8, vector: None, matrix: None },
-	FormatCapability { format: ContractFormat::Fp16, vector: Some("generic IR"), matrix: None },
-	FormatCapability { format: ContractFormat::Fp32, vector: Some("generic IR"), matrix: None },
-	FormatCapability { format: ContractFormat::Fp64, vector: Some("generic IR"), matrix: None },
-	FormatCapability { format: ContractFormat::Bf16, vector: Some("generic IR"), matrix: None },
-	FormatCapability { format: ContractFormat::Tf32, vector: None, matrix: None },
-];
-const NVIDIA_DP4A_CAPABILITIES: &[FormatCapability] = &[
-	FormatCapability { format: ContractFormat::Int4, vector: None, matrix: None },
-	FormatCapability { format: ContractFormat::Int8, vector: Some("dp4a"), matrix: None },
+	FormatCapability { format: ContractFormat::Int8, vector: Some("packed dot"), matrix: None },
 	FormatCapability { format: ContractFormat::Int16, vector: Some("scalar i16 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Int32, vector: Some("fp32 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Fp8, vector: None, matrix: None },
@@ -2718,8 +2705,8 @@ const NVIDIA_DP4A_CAPABILITIES: &[FormatCapability] = &[
 	FormatCapability { format: ContractFormat::Tf32, vector: None, matrix: None },
 ];
 const AMD_GFX11_CAPABILITIES: &[FormatCapability] = &[
-	FormatCapability { format: ContractFormat::Int4, vector: Some("sudot4 with int8 activations"), matrix: Some((NativeMatrix::Gfx11, "wmma iu4")) },
-	FormatCapability { format: ContractFormat::Int8, vector: Some("sudot4"), matrix: Some((NativeMatrix::Gfx11, "wmma iu8")) },
+	FormatCapability { format: ContractFormat::Int4, vector: Some("packed dot with int8 activations"), matrix: Some((NativeMatrix::Gfx11, "wmma iu4")) },
+	FormatCapability { format: ContractFormat::Int8, vector: Some("packed dot"), matrix: Some((NativeMatrix::Gfx11, "wmma iu8")) },
 	FormatCapability { format: ContractFormat::Int16, vector: Some("scalar i16 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Int32, vector: Some("fp32 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Fp8, vector: None, matrix: None },
@@ -2730,8 +2717,8 @@ const AMD_GFX11_CAPABILITIES: &[FormatCapability] = &[
 	FormatCapability { format: ContractFormat::Tf32, vector: None, matrix: None },
 ];
 const AMD_GFX12_CAPABILITIES: &[FormatCapability] = &[
-	FormatCapability { format: ContractFormat::Int4, vector: Some("sudot4 with int8 activations"), matrix: Some((NativeMatrix::Gfx12, "wmma iu8 after int4 unpack")) },
-	FormatCapability { format: ContractFormat::Int8, vector: Some("sudot4"), matrix: Some((NativeMatrix::Gfx12, "wmma iu8")) },
+	FormatCapability { format: ContractFormat::Int4, vector: Some("packed dot with int8 activations"), matrix: Some((NativeMatrix::Gfx12, "wmma iu8 after int4 unpack")) },
+	FormatCapability { format: ContractFormat::Int8, vector: Some("packed dot"), matrix: Some((NativeMatrix::Gfx12, "wmma iu8")) },
 	FormatCapability { format: ContractFormat::Int16, vector: Some("scalar i16 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Int32, vector: Some("fp32 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Fp8, vector: None, matrix: None },
@@ -2742,8 +2729,8 @@ const AMD_GFX12_CAPABILITIES: &[FormatCapability] = &[
 	FormatCapability { format: ContractFormat::Tf32, vector: None, matrix: None },
 ];
 const AMD_GENERIC_CAPABILITIES: &[FormatCapability] = &[
-	FormatCapability { format: ContractFormat::Int4, vector: Some("dot4 with int8 activations"), matrix: None },
-	FormatCapability { format: ContractFormat::Int8, vector: Some("dot4"), matrix: None },
+	FormatCapability { format: ContractFormat::Int4, vector: Some("packed dot with int8 activations"), matrix: None },
+	FormatCapability { format: ContractFormat::Int8, vector: Some("packed dot"), matrix: None },
 	FormatCapability { format: ContractFormat::Int16, vector: Some("scalar i16 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Int32, vector: Some("fp32 x i8"), matrix: None },
 	FormatCapability { format: ContractFormat::Fp8, vector: None, matrix: None },
@@ -2757,8 +2744,7 @@ const CAPABILITY_ROWS: &[CapabilityRow] = &[
 	CapabilityRow { target: TargetMatch::Amd("gfx12"), formats: AMD_GFX12_CAPABILITIES },
 	CapabilityRow { target: TargetMatch::Amd("gfx11"), formats: AMD_GFX11_CAPABILITIES },
 	CapabilityRow { target: TargetMatch::Amd("gfx"), formats: AMD_GENERIC_CAPABILITIES },
-	CapabilityRow { target: TargetMatch::NvidiaAtLeast(61), formats: NVIDIA_DP4A_CAPABILITIES },
-	CapabilityRow { target: TargetMatch::Nvidia, formats: NVIDIA_WIDEN_CAPABILITIES },
+	CapabilityRow { target: TargetMatch::Nvidia, formats: NVIDIA_CAPABILITIES },
 	CapabilityRow { target: TargetMatch::Cpu, formats: CPU_CAPABILITIES },
 ];
 fn capability_row(target: &BackendTarget) -> Result<&'static CapabilityRow> {
@@ -2788,6 +2774,8 @@ pub(crate) struct NativeModelIr {
 	/// Every arithmetic a block named other than the run's: its template links
 	/// beside the run's with this suffix on every definition.
 	variants: Vec<NativeVariant>,
+	/// The path of the packed sums the run's own template computes.
+	path: Option<usize>,
 	rows: usize,
 	schedule: NativeSchedule,
 	plans: Vec<NodePlan>,
@@ -2814,7 +2802,7 @@ impl NativeModelIr {
 			if !inference || int_conv || node.int_bits == 0 || node.int_bits == 32 {
 				continue;
 			}
-			let needed = node.input.channels.div_ceil(32).saturating_mul(32 * usize::from(node.int_bits.max(8) / 8) + NativePrecision::new(node.precision, node.acc)?.state.bytes());
+			let needed = int_record_bytes(node.input.channels, node.int_bits, node.path, NativePrecision::new(node.precision, node.acc)?.state);
 			require(needed <= tile_bytes, format!("{} computes in int{} over {} inputs, whose activation codes take {needed} bytes of the {tile_bytes}-byte tile; increase contraction-cpu-shared-values", node.identity(index), node.int_bits, node.input.channels))?;
 		}
 		require(rows != 0, "native model rows must be positive")?;
@@ -2822,13 +2810,16 @@ impl NativeModelIr {
 		let (weight_offsets, _) = native_weight_arena(graph, precision, inference)?;
 		let precision = NativePrecision::new(precision, graph.profile.acc)?;
 		let mut variants: Vec<NativeVariant> = Vec::new();
+		// The run's own template takes the path of the first sum in its arithmetic.
+		let own_path = graph.nodes.iter().find_map(|node| node.path.filter(|_| node.kv_precision == node.precision && NativePrecision::new(node.precision, node.acc).is_ok_and(|native| native.source == precision.source)));
 		for node in &graph.nodes {
 			let native = NativePrecision::new(node.precision, node.acc)?;
-			let base = native.source == precision.source && node.kv_precision == node.precision;
-			if !base && !variants.iter().any(|variant| variant.precision.source == native.source && variant.kv == node.kv_precision) {
+			let base = native.source == precision.source && node.kv_precision == node.precision && (node.path.is_none() || node.path == own_path);
+			if !base && !variants.iter().any(|variant| variant.takes(native.source, node)) {
 				let own = if native.source == precision.source { String::new() } else { variant_suffix(native.source) };
 				let suffix = if node.kv_precision == node.precision { own } else { format!("{own}_kv{}", kv_key(node.kv_precision)?) };
-				variants.push(NativeVariant { suffix, precision: native, kv: node.kv_precision });
+				let suffix = node.path.map_or(suffix.clone(), |path| format!("{suffix}_path{path}"));
+				variants.push(NativeVariant { path: node.path, suffix, precision: native, kv: node.kv_precision });
 			}
 		}
 		let mut plans = Vec::with_capacity(graph.nodes.len());
@@ -2878,7 +2869,7 @@ impl NativeModelIr {
 				packed: kept,
 			});
 		}
-		Ok(Self { graph: graph.clone(), layout, precision, variants, rows, schedule, plans, storage_bytes, inference })
+		Ok(Self { graph: graph.clone(), layout, precision, variants, path: own_path, rows, schedule, plans, storage_bytes, inference })
 	}
 	/// The suffix on every template symbol a node calls: empty for the run's own
 	/// arithmetic, the variant's suffix for any other.
@@ -2890,7 +2881,10 @@ impl NativeModelIr {
 	}
 	fn variant(&self, node: &Node) -> &str {
 		let source = self.node_source(node);
-		self.variants.iter().find(|variant| variant.precision.source == source && variant.kv == node.kv_precision).map_or("", |variant| variant.suffix.as_str())
+		if source == self.precision.source && node.kv_precision == node.precision && (node.path.is_none() || node.path == self.path) {
+			return "";
+		}
+		self.variants.iter().find(|variant| variant.takes(source, node)).map_or("", |variant| variant.suffix.as_str())
 	}
 	/// The node's gradient offset in elements of its accumulator type.
 	fn gradient_base(&self, plan: &NodePlan) -> Result<usize> {
@@ -2935,7 +2929,15 @@ struct NativeVariant {
 	precision: NativePrecision,
 	/// The key-value cache format the variant's attention bodies store.
 	kv: Compute,
+	path: Option<usize>,
 	suffix: String,
+}
+impl NativeVariant {
+	/// Whether `node`, whose arithmetic has the template key `source`, computes
+	/// with this variant's definitions. A node without a path calls none of them.
+	fn takes(&self, source: &str, node: &Node) -> bool {
+		self.precision.source == source && self.kv == node.kv_precision && (node.path.is_none() || node.path == self.path)
+	}
 }
 /// The template key of a cache format a block may name.
 fn kv_key(kv: Compute) -> Result<&'static str> {
@@ -3066,6 +3068,8 @@ fn link_variant(module: &str, text: &str, suffix: &str) -> String {
 
 static TEMPLATES: &[(&str, &str, &str, std::ops::Range<usize>)] = include!(concat!(env!("OUT_DIR"), "/template-index.rs"));
 
+/// Every line of the kernel templates once; a template is a list of spans of it.
+static TEMPLATE_LINES: &str = include_str!(concat!(env!("OUT_DIR"), "/template-lines"));
 fn template_source(backend: &str, key: &str) -> Result<String> {
 	let key = if key.is_empty() { "default" } else { key };
 	let (_, _, name, span) = TEMPLATES.iter().find(|(target, variant, ..)| *target == backend && *variant == key)
@@ -3074,7 +3078,7 @@ fn template_source(backend: &str, key: &str) -> Result<String> {
 		let path = PathBuf::from(root).join(name);
 		return fs::read_to_string(&path).map_err(|error| RecipeError::new(format!("cannot read native LLVM template {}: {error}", path.display())));
 	}
-	let lines = include_str!(concat!(env!("OUT_DIR"), "/template-lines"));
+	let lines = TEMPLATE_LINES;
 	let spans = include_bytes!(concat!(env!("OUT_DIR"), "/template-spans"));
 	let mut ir = String::new();
 	for run in spans[span.clone()].chunks_exact(8) {
@@ -3297,56 +3301,344 @@ fn strip_definition(mut ir: String, name: &str) -> String {
 	ir
 }
 
-/// Replaces the portable four-byte products in every linked arithmetic variant
-/// with Pascal's named signed and mixed-sign dot instructions. The weight bytes
-/// remain packed and the intrinsic contributes directly to the i32 block sum.
-fn nvidia_dp4a_helpers(mut ir: String, variants: &[NativeVariant]) -> String {
-	let suffixes = std::iter::once("").chain(variants.iter().map(|variant| variant.suffix.as_str())).collect::<Vec<_>>();
-	for suffix in &suffixes {
-		ir = strip_definition(ir, &format!("recipe.dot4.su{suffix}"));
-		ir = strip_definition(ir, &format!("recipe.dot4.ss{suffix}"));
-	}
-	ir.push_str("declare i32 @llvm.nvvm.idp4a.u.s(i32, i32, i32)\ndeclare i32 @llvm.nvvm.idp4a.s.s(i32, i32, i32)\n");
-	for suffix in suffixes {
-		ir.push_str(&format!(
-			"define internal i32 @recipe.dot4.su{suffix}(i32 %a, i32 %b) #1 {{ entry: %r = call i32 @llvm.nvvm.idp4a.u.s(i32 %a, i32 %b, i32 0) ret i32 %r }}\n\
-define internal i32 @recipe.dot4.ss{suffix}(i32 %a, i32 %b) #1 {{ entry: %r = call i32 @llvm.nvvm.idp4a.s.s(i32 %a, i32 %b, i32 0) ret i32 %r }}\n"
-		));
-	}
-	ir
+/// One lossless way to compute a packed sum: how its activation codes are
+/// staged, how many weight codes a register carries into the multiply, and the
+/// instruction that multiplies. The paths of a sum give the same integer sums
+/// and the same floats, so they differ in time only, and the device's own clock
+/// chooses between them (`Gpu::measured_paths`).
+struct PackedPath {
+	name: &'static str,
+	/// Whether it serves the int activation codes of an int(n) sum, or the float
+	/// activations of every other packed sum.
+	integer: bool,
+	/// Whether the activation codes are staged as int16 halves.
+	halves: bool,
+	/// Whether the target has its instructions.
+	on: fn(&BackendTarget) -> bool,
+	/// The definitions that take the place of the template's plain ones.
+	helpers: fn(&mut PathHelpers),
 }
-
-/// Pre-Pascal NVIDIA has no integer dot instruction. Keep the same packed i8
-/// codes and scales, but widen each four-byte product into fp32 registers. The
-/// largest four-product partial is exactly representable, so the returned i32
-/// block sum has the same integer value as the named int8 operation.
-fn nvidia_float_dot4_helpers(mut ir: String, variants: &[NativeVariant]) -> String {
-	let suffixes = std::iter::once("").chain(variants.iter().map(|variant| variant.suffix.as_str())).collect::<Vec<_>>();
-	for suffix in &suffixes {
-		ir = strip_definition(ir, &format!("recipe.dot4.su{suffix}"));
-		ir = strip_definition(ir, &format!("recipe.dot4.ss{suffix}"));
+fn on_every_target(_: &BackendTarget) -> bool {
+	true
+}
+fn on_cpu(target: &BackendTarget) -> bool {
+	target.backend() == Backend::Cpu
+}
+fn on_gpu(target: &BackendTarget) -> bool {
+	!on_cpu(target)
+}
+fn on_ssse3(target: &BackendTarget) -> bool {
+	matches!(target, BackendTarget::Cpu { target } if cpu_identity(target).is_ok_and(|(.., features)| features.split(',').any(|feature| feature == "+ssse3")))
+}
+fn on_nvidia(target: &BackendTarget) -> bool {
+	target.backend() == Backend::Nvidia
+}
+/// dp4a came with sm_61.
+fn on_dp4a(target: &BackendTarget) -> bool {
+	matches!(target, BackendTarget::Nvidia { architecture } if nvidia_sm(architecture).is_some_and(|sm| sm >= 61))
+}
+/// The major version of a gfx target: all but its last two characters.
+fn amd_major(target: &BackendTarget) -> Option<u32> {
+	let BackendTarget::Amd { architecture } = target else { return None };
+	let digits = architecture.strip_prefix("gfx")?;
+	digits.get(..digits.len().checked_sub(2)?)?.parse().ok()
+}
+/// Packed 16-bit arithmetic came with gfx9.
+fn on_packed_int16(target: &BackendTarget) -> bool {
+	amd_major(target).is_some_and(|major| major >= 9)
+}
+/// The dot of bytes with a sign for each operand came with gfx11.
+fn on_sudot4(target: &BackendTarget) -> bool {
+	amd_major(target).is_some_and(|major| major >= 11)
+}
+/// The paths of every device. A device tries those its instruction set has, and
+/// a new path is one entry here.
+const PACKED_PATHS: &[PackedPath] = &[
+	// The template's own form: every byte widened, one 32-bit multiply for each.
+	PackedPath { name: "int32", integer: true, halves: false, on: on_every_target, helpers: |_| {} },
+	// Sixteen widened products in one vector: pmaddwd, vpdpbusd or sdot, whichever the CPU has.
+	PackedPath { name: "vector", integer: true, halves: false, on: on_cpu, helpers: PathHelpers::vector },
+	PackedPath { name: "pmaddubsw", integer: true, halves: false, on: on_ssse3, helpers: PathHelpers::pmaddubsw },
+	PackedPath { name: "fp32", integer: true, halves: false, on: on_gpu, helpers: PathHelpers::fp32 },
+	PackedPath { name: "int16", integer: true, halves: false, on: on_nvidia, helpers: PathHelpers::int16 },
+	PackedPath { name: "int16-halves", integer: true, halves: true, on: |target| on_nvidia(target) || on_packed_int16(target), helpers: PathHelpers::int16_halves },
+	PackedPath { name: "packed-int16", integer: true, halves: true, on: on_packed_int16, helpers: PathHelpers::packed_int16 },
+	PackedPath { name: "dp4a", integer: true, halves: false, on: on_dp4a, helpers: PathHelpers::dp4a },
+	PackedPath { name: "sudot4", integer: true, halves: false, on: on_sudot4, helpers: PathHelpers::sudot4 },
+	// A weight code becomes a float by the conversion instruction, or as the low
+	// mantissa bits of a float whose bias one subtraction takes off again.
+	PackedPath { name: "convert", integer: false, halves: false, on: on_every_target, helpers: |_| {} },
+	PackedPath { name: "mantissa", integer: false, halves: false, on: on_every_target, helpers: PathHelpers::mantissa },
+];
+/// Writes a path's definitions for the template linked under one suffix.
+struct PathHelpers {
+	backend: Backend,
+	suffix: String,
+	/// The intrinsics the definitions call, by name and declaration.
+	declares: Vec<(&'static str, &'static str)>,
+	/// The definitions by the name they replace.
+	definitions: Vec<(String, String)>,
+	/// The body being written, and its next value.
+	body: String,
+	next: usize,
+}
+impl PathHelpers {
+	fn value(&mut self, instruction: String) -> String {
+		let name = format!("%v{}", self.next);
+		self.next += 1;
+		self.body.push_str(&format!("{name} = {instruction}\n"));
+		name
 	}
-	for suffix in suffixes {
+	fn staged_type(&self) -> &'static str {
+		if self.backend == Backend::Cpu { "ptr" } else { "ptr addrspace(3)" }
+	}
+	/// Ends the body as `@recipe.path.<name>`, `signature` its return type and parameters.
+	fn define(&mut self, name: &str, returns: &str, parameters: &str, result: &str) {
+		let symbol = format!("recipe.path.{name}{}", self.suffix);
+		let body = std::mem::take(&mut self.body);
+		self.next = 0;
+		self.definitions.push((symbol.clone(), format!("define internal {returns} @{symbol}({parameters}) #1 {{ entry:\n{body}ret {returns} {result}\n}}\n")));
+	}
+	/// The four bytes of `word` widened to i32.
+	fn bytes(&mut self, word: &str, signed: bool) -> [String; 4] {
+		[0, 1, 2, 3].map(|byte| {
+			if signed {
+				let high = self.value(format!("shl i32 {word}, {}", 24 - byte * 8));
+				self.value(format!("ashr i32 {high}, 24"))
+			} else {
+				let low = self.value(format!("lshr i32 {word}, {}", byte * 8));
+				self.value(format!("and i32 {low}, 255"))
+			}
+		})
+	}
+	/// Defines the dots of four and of sixteen codes. `word` adds the products of
+	/// one word of weight codes with the activation codes staged from its pointer
+	/// on, `width` bytes a word apart, to a running sum that begins as `zero`, and
+	/// `finish` turns that sum into the i32 the caller reads.
+	fn dots(&mut self, width: usize, zero: &str, word: fn(&mut Self, bool, &str, &str, String) -> String, finish: fn(&mut Self, bool, String) -> String) {
+		let staged = self.staged_type();
 		for (name, signed) in [("su", false), ("ss", true)] {
-			ir.push_str(&format!("define internal i32 @recipe.dot4.{name}{suffix}(i32 %a, i32 %b) #1 {{ entry:\n"));
-			let mut sum = String::new();
-			for byte in 0..4 {
-				let shift = 24 - byte * 8;
-				if signed {
-					ir.push_str(&format!("%a{byte}.s = shl i32 %a, {shift}\n%a{byte} = ashr i32 %a{byte}.s, 24\n"));
-				} else {
-					ir.push_str(&format!("%a{byte}.s = lshr i32 %a, {}\n%a{byte} = and i32 %a{byte}.s, 255\n", byte * 8));
+			let at = self.value(format!("mul i32 %word, {width}"));
+			let codes = self.value(format!("getelementptr i8, {staged} %staged, i32 {at}"));
+			let sum = word(self, signed, "%a", &codes, zero.to_owned());
+			let result = finish(self, signed, sum);
+			self.define(&format!("dot4.{name}"), "i32", &format!("i32 %a, {staged} %staged, i32 %word"), &result);
+			let mut sum = zero.to_owned();
+			for index in 0..4 {
+				let a = self.value(format!("extractelement <4 x i32> %a, i32 {index}"));
+				let codes = self.value(format!("getelementptr i8, {staged} %staged, i32 {}", index * width));
+				sum = word(self, signed, &a, &codes, sum);
+			}
+			let result = finish(self, signed, sum);
+			self.define(&format!("dot16.{name}"), "i32", &format!("<4 x i32> %a, {staged} %staged"), &result);
+		}
+	}
+	/// Sixteen products in one vector and their sum. LLVM matches the reduction to
+	/// the widest dot the target has; the four-code form is the same on four lanes.
+	fn vector(&mut self) {
+		self.declares.extend([("llvm.vector.reduce.add.v16i32", "declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)"), ("llvm.vector.reduce.add.v4i32", "declare i32 @llvm.vector.reduce.add.v4i32(<4 x i32>)")]);
+		for (name, extend) in [("su", "zext"), ("ss", "sext")] {
+			let at = self.value("mul i32 %word, 4".to_owned());
+			let codes = self.value(format!("getelementptr i8, ptr %staged, i32 {at}"));
+			for (dot, lanes, weights, parameters) in [("dot4", 4, "i32", "i32 %a, ptr %staged, i32 %word"), ("dot16", 16, "<4 x i32>", "<4 x i32> %a, ptr %staged")] {
+				let codes = if lanes == 4 { codes.as_str() } else { "%staged" };
+				let a = self.value(format!("bitcast {weights} %a to <{lanes} x i8>"));
+				let b = self.value(format!("load <{lanes} x i8>, ptr {codes}, align 4"));
+				let a = self.value(format!("{extend} <{lanes} x i8> {a} to <{lanes} x i32>"));
+				let b = self.value(format!("sext <{lanes} x i8> {b} to <{lanes} x i32>"));
+				let products = self.value(format!("mul <{lanes} x i32> {a}, {b}"));
+				let sum = self.value(format!("call i32 @llvm.vector.reduce.add.v{lanes}i32(<{lanes} x i32> {products})"));
+				self.define(&format!("{dot}.{name}"), "i32", parameters, &sum);
+			}
+		}
+	}
+	/// Unsigned bytes by signed bytes, two products to an i16 lane. A lane holds
+	/// them exactly: an unsigned weight code is at most 63, and a signed weight
+	/// gives its sign to the activation code, whose magnitude is at most 127.
+	fn pmaddubsw(&mut self) {
+		self.vector();
+		self.definitions.retain(|(name, _)| !name.contains("dot16"));
+		self.declares.extend([
+			("llvm.x86.ssse3.pmadd.ub.sw.128", "declare <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8>, <16 x i8>)"),
+			("llvm.x86.ssse3.psign.b.128", "declare <16 x i8> @llvm.x86.ssse3.psign.b.128(<16 x i8>, <16 x i8>)"),
+			("llvm.x86.sse2.pmadd.wd", "declare <4 x i32> @llvm.x86.sse2.pmadd.wd(<8 x i16>, <8 x i16>)"),
+		]);
+		for (name, signed) in [("su", false), ("ss", true)] {
+			let mut a = self.value("bitcast <4 x i32> %a to <16 x i8>".to_owned());
+			let mut b = self.value("load <16 x i8>, ptr %staged, align 4".to_owned());
+			if signed {
+				b = self.value(format!("call <16 x i8> @llvm.x86.ssse3.psign.b.128(<16 x i8> {b}, <16 x i8> {a})"));
+				a = self.value(format!("call <16 x i8> @llvm.x86.ssse3.psign.b.128(<16 x i8> {a}, <16 x i8> {a})"));
+			}
+			let pairs = self.value(format!("call <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8> {a}, <16 x i8> {b})"));
+			let quads = self.value(format!("call <4 x i32> @llvm.x86.sse2.pmadd.wd(<8 x i16> {pairs}, <8 x i16> <i16 1, i16 1, i16 1, i16 1, i16 1, i16 1, i16 1, i16 1>)"));
+			let sum = self.value(format!("call i32 @llvm.vector.reduce.add.v4i32(<4 x i32> {quads})"));
+			self.define(&format!("dot16.{name}"), "i32", "<4 x i32> %a, ptr %staged", &sum);
+		}
+	}
+	/// Every code widened into an fp32 register. Sixteen products stay under 2^24,
+	/// so the float sum is the integer.
+	fn fp32(&mut self) {
+		self.declares.push(("llvm.fma.f32", "declare float @llvm.fma.f32(float, float, float)"));
+		self.dots(4, "0.0", |path, signed, a, codes, mut sum| {
+			let staged = path.staged_type();
+			let b = path.value(format!("load i32, {staged} {codes}, align 4"));
+			let (a, b) = (path.bytes(a, signed), path.bytes(&b, true));
+			for (a, b) in a.iter().zip(&b) {
+				let a = path.value(format!("sitofp i32 {a} to float"));
+				let b = path.value(format!("sitofp i32 {b} to float"));
+				sum = path.value(format!("call float @llvm.fma.f32(float {a}, float {b}, float {sum})"));
+			}
+			sum
+		}, |path, _, sum| path.value(format!("fptosi float {sum} to i32")));
+	}
+	/// Every byte widened to 16 bits and one 16 by 16 to 32-bit multiply-add for
+	/// each, a single XMAD on Maxwell, where a 32-bit multiply takes several.
+	fn int16(&mut self) {
+		self.dots(4, "0", |path, signed, a, codes, mut sum| {
+			let staged = path.staged_type();
+			let b = path.value(format!("load i32, {staged} {codes}, align 4"));
+			let (a, b) = (path.bytes(a, signed), path.bytes(&b, true));
+			for (a, b) in a.iter().zip(&b) {
+				let a = path.value(format!("trunc i32 {a} to i16"));
+				let b = path.value(format!("trunc i32 {b} to i16"));
+				sum = path.value(format!("call i32 asm \"mad.wide.s16 $0, $1, $2, $3;\", \"=r,h,h,r\"(i16 {a}, i16 {b}, i32 {sum})"));
+			}
+			sum
+		}, |_, _, sum| sum);
+	}
+	/// The staging of the int16 halves: the codes 0 and 2 of a word share a
+	/// register, and 1 and 3 the next, as one mask leaves the bytes of a word of
+	/// weight codes. So no code of either side is unpacked for its multiply.
+	fn stage_halves(&mut self) {
+		self.define("halves", "i1", "", "true");
+		let quad = self.value("and i64 %code, -4".to_owned());
+		let low = self.value("and i64 %code, 1".to_owned());
+		let word = self.value(format!("shl i64 {low}, 1"));
+		let high = self.value("lshr i64 %code, 1".to_owned());
+		let half = self.value(format!("and i64 {high}, 1"));
+		let within = self.value(format!("or i64 {word}, {half}"));
+		let slot = self.value(format!("or i64 {quad}, {within}"));
+		self.define("slot", "i64", "i64 %code", &slot);
+	}
+	/// The even and the odd bytes of a word of weight codes as two registers of
+	/// int16 halves, 256 times the code where the codes are signed.
+	fn weight_halves(&mut self, a: &str, signed: bool) -> [String; 2] {
+		if signed {
+			let up = self.value(format!("shl i32 {a}, 8"));
+			[up, a.to_owned()].map(|word| self.value(format!("and i32 {word}, -16711936")))
+		} else {
+			let down = self.value(format!("lshr i32 {a}, 8"));
+			[a.to_owned(), down].map(|word| self.value(format!("and i32 {word}, 16711935")))
+		}
+	}
+	/// The two registers of staged halves a word of weight codes meets.
+	fn staged_halves(&mut self, codes: &str) -> [String; 2] {
+		let staged = self.staged_type();
+		[0, 4].map(|at| {
+			let pointer = self.value(format!("getelementptr i8, {staged} {codes}, i32 {at}"));
+			self.value(format!("load i32, {staged} {pointer}, align 4"))
+		})
+	}
+	/// Two 16 by 16 to 32-bit multiply-adds on the halves of two registers.
+	fn int16_halves(&mut self) {
+		self.stage_halves();
+		self.dots(8, "0", |path, signed, a, codes, mut sum| {
+			let (weights, staged) = (path.weight_halves(a, signed), path.staged_halves(codes));
+			for (a, b) in weights.iter().zip(&staged) {
+				if path.backend == Backend::Nvidia {
+					sum = path.value(format!("call i32 asm \"{{ .reg .b16 al, ah, bl, bh; .reg .b32 s; mov.b32 {{al, ah}}, $1; mov.b32 {{bl, bh}}, $2; mad.wide.s16 s, al, bl, $3; mad.wide.s16 $0, ah, bh, s; }}\", \"=r,r,r,r\"(i32 {a}, i32 {b}, i32 {sum})"));
+					continue;
 				}
-				ir.push_str(&format!("%b{byte}.s = shl i32 %b, {shift}\n%b{byte} = ashr i32 %b{byte}.s, 24\n%a{byte}.f = sitofp i32 %a{byte} to float\n%b{byte}.f = sitofp i32 %b{byte} to float\n%p{byte} = fmul float %a{byte}.f, %b{byte}.f\n"));
-				if byte == 0 {
-					sum = "%p0".to_owned();
-				} else {
-					ir.push_str(&format!("%s{byte} = fadd float {sum}, %p{byte}\n"));
-					sum = format!("%s{byte}");
+				for high in [false, true] {
+					let [a, b] = [a, b].map(|word| {
+						let half = if high { path.value(format!("lshr i32 {word}, 16")) } else { word.clone() };
+						let half = path.value(format!("trunc i32 {half} to i16"));
+						path.value(format!("sext i16 {half} to i32"))
+					});
+					let product = path.value(format!("mul i32 {a}, {b}"));
+					sum = path.value(format!("add i32 {sum}, {product}"));
 				}
 			}
-			ir.push_str(&format!("%result = fptosi float {sum} to i32\nret i32 %result\n}}\n"));
+			sum
+		}, |path, signed, sum| if signed { path.value(format!("ashr exact i32 {sum}, 8")) } else { sum });
+	}
+	/// Two products at a time in 16-bit lanes, v_pk_mad_i16. A word gives each
+	/// lane two products, at most 2 * 128 * 127, so a lane holds them exactly and
+	/// widens into the sum after each word.
+	fn packed_int16(&mut self) {
+		self.stage_halves();
+		self.dots(8, "0", |path, signed, a, codes, sum| {
+			let (weights, staged) = (path.weight_halves(a, signed), path.staged_halves(codes));
+			let mut lanes = "zeroinitializer".to_owned();
+			for (a, b) in weights.iter().zip(&staged) {
+				let mut a = path.value(format!("bitcast i32 {a} to <2 x i16>"));
+				if signed {
+					a = path.value(format!("ashr <2 x i16> {a}, <i16 8, i16 8>"));
+				}
+				let b = path.value(format!("bitcast i32 {b} to <2 x i16>"));
+				let products = path.value(format!("mul <2 x i16> {a}, {b}"));
+				lanes = path.value(format!("add <2 x i16> {lanes}, {products}"));
+			}
+			let pair = path.value(format!("bitcast <2 x i16> {lanes} to i32"));
+			let raised = path.value(format!("shl i32 {pair}, 16"));
+			let low = path.value(format!("ashr i32 {raised}, 16"));
+			let high = path.value(format!("ashr i32 {pair}, 16"));
+			let sum = path.value(format!("add i32 {sum}, {low}"));
+			path.value(format!("add i32 {sum}, {high}"))
+		}, |_, _, sum| sum);
+	}
+	/// Pascal's dot of four bytes with an accumulator.
+	fn dp4a(&mut self) {
+		self.declares.extend([("llvm.nvvm.idp4a.u.s", "declare i32 @llvm.nvvm.idp4a.u.s(i32, i32, i32)"), ("llvm.nvvm.idp4a.s.s", "declare i32 @llvm.nvvm.idp4a.s.s(i32, i32, i32)")]);
+		self.dots(4, "0", |path, signed, a, codes, sum| {
+			let staged = path.staged_type();
+			let b = path.value(format!("load i32, {staged} {codes}, align 4"));
+			path.value(format!("call i32 @llvm.nvvm.idp4a.{}.s(i32 {a}, i32 {b}, i32 {sum})", if signed { "s" } else { "u" }))
+		}, |_, _, sum| sum);
+	}
+	/// gfx11's dot of four bytes with an accumulator and a sign for each side.
+	fn sudot4(&mut self) {
+		self.declares.push(("llvm.amdgcn.sudot4", "declare i32 @llvm.amdgcn.sudot4(i1, i32, i1, i32, i32, i1)"));
+		self.dots(4, "0", |path, signed, a, codes, sum| {
+			let staged = path.staged_type();
+			let b = path.value(format!("load i32, {staged} {codes}, align 4"));
+			path.value(format!("call i32 @llvm.amdgcn.sudot4(i1 {signed}, i32 {a}, i1 true, i32 {b}, i32 {sum}, i1 false)"))
+		}, |_, _, sum| sum);
+	}
+	/// A code under 2^22 added to the bits of 2^23, or of 1.5 * 2^23 where it is
+	/// signed, is that float plus the code, so one exact subtraction leaves it.
+	fn mantissa(&mut self) {
+		for (name, bits, base) in [("u", 0x4b00_0000, "8388608.0"), ("s", 0x4b40_0000, "12582912.0")] {
+			let raised = self.value(format!("add i32 %code, {bits}"));
+			let float = self.value(format!("bitcast i32 {raised} to float"));
+			let value = self.value(format!("fsub float {float}, {base}"));
+			self.define(&format!("number.{name}"), "float", "i32 %code", &value);
 		}
+	}
+}
+/// The staged activation records of an int sum over `terms` inputs: for every 32
+/// of them the step's scale, the codes at their path's width, and two i32 sums.
+fn int_record_bytes(terms: usize, int_bits: u8, path: Option<usize>, state: Compute) -> usize {
+	let width = if path.is_some_and(|path| PACKED_PATHS[path].halves) { 2 } else { usize::from(int_bits.max(8) / 8) };
+	terms.div_ceil(32).saturating_mul(32 * width + state.bytes() + 8)
+}
+/// Puts a path's definitions in the place of the ones the template linked under
+/// `suffix` carries.
+fn install_path(mut ir: String, backend: Backend, suffix: &str, path: Option<usize>) -> String {
+	let Some(path) = path else { return ir };
+	let mut helpers = PathHelpers { backend, suffix: suffix.to_owned(), declares: Vec::new(), definitions: Vec::new(), body: String::new(), next: 0 };
+	(PACKED_PATHS[path].helpers)(&mut helpers);
+	ir.push('\n');
+	for (name, declaration) in helpers.declares {
+		if !ir.contains(&format!("@{name}(")) {
+			ir.push_str(declaration);
+			ir.push('\n');
+		}
+	}
+	for (name, definition) in helpers.definitions {
+		ir = strip_definition(ir, &name);
+		ir.push_str(&definition);
 	}
 	ir
 }
@@ -4250,7 +4542,7 @@ mod quantized {
 		fn number(&mut self, value: Self::Int, signed: bool) -> Self::Value {
 			let ty = self.precision.state_type;
 			let value = self.instruction(format!("trunc i64 {value} to i32"));
-			self.instruction(format!("call {ty} @recipe.state.from.{}32{}(i32 {value})", if signed { "s" } else { "u" }, self.suffix))
+			self.instruction(format!("call {ty} @recipe.path.number.{}{}(i32 {value})", if signed { "s" } else { "u" }, self.suffix))
 		}
 		fn literal(&self, value: f64) -> Self::Value {
 			native_literal(self.precision.state, self.precision.state_type, value)
@@ -7516,8 +7808,7 @@ impl NativeModelIr {
 		let tile_bytes = self.schedule.shared_values as usize * self.schedule.element.bytes();
 		let _ = backend;
 		if plan.node.int_bits != 0 && plan.node.int_bits != 32 {
-			// Each record holds a state-width scale and 32 int8 or int16 codes.
-			matches!(precision.state_type, "float" | "double") && plan.node.input.channels.div_ceil(32).saturating_mul(32 * usize::from(plan.node.int_bits.max(8) / 8) + precision.state.bytes()) <= tile_bytes
+			matches!(precision.state_type, "float" | "double") && int_record_bytes(plan.node.input.channels, plan.node.int_bits, plan.node.path, precision.state) <= tile_bytes
 		} else {
 			// The column is staged in chunks of whole 256-value blocks.
 			256 * precision.model.bytes() <= tile_bytes
@@ -7837,7 +8128,7 @@ impl NativeModelIr {
 				// rows and terms this device computes.
 				let (local_rows, local_terms) = (rows.local(node.output.channels), terms.local(node.input.channels));
 				format!(
-					" stored_formats={formats} stored_bytes={bytes} packed={} shard_rows={}:{}:{} shard_terms={}:{}:{} local_rows={} local_terms={} run_key={}",
+					" stored_formats={formats} stored_bytes={bytes} packed={} shard_rows={}:{}:{} shard_terms={}:{}:{} local_rows={} local_terms={} run_key={} path={}",
 					plan.packed,
 					rows.first,
 					rows.count,
@@ -7847,7 +8138,8 @@ impl NativeModelIr {
 					terms.period,
 					local_rows,
 					local_terms,
-					self.run_key(index).as_deref().unwrap_or("none")
+					self.run_key(index).as_deref().unwrap_or("none"),
+					node.path.map_or("none", |path| PACKED_PATHS[path].name)
 				)
 			};
 			trace(&format!("precision node {index} {} {} kv {} device={device}{detail}", node.identity(index), node.precision.label(), node.kv_precision.label()))?;
@@ -8237,7 +8529,7 @@ impl NativeModelIr {
 		Ok(ir)
 	}
 
-	pub(crate) fn emit(&self, backend: Backend, matrix: Option<NativeMatrix>, loss: Option<LossFunction>, epoch: bool, nvidia_dp4a: bool, nvidia_widen: bool) -> Result<String> {
+	pub(crate) fn emit(&self, backend: Backend, matrix: Option<NativeMatrix>, loss: Option<LossFunction>, epoch: bool) -> Result<String> {
 		let register_count = self.schedule.register_count;
 		let substitute = |template: String, element: usize| {
 			template
@@ -8268,10 +8560,9 @@ impl NativeModelIr {
 			let linked = link_variant(&ir, &template, &variant.suffix);
 			ir.push_str(&linked);
 		}
-		if nvidia_dp4a {
-			ir = nvidia_dp4a_helpers(ir, &self.variants);
-		} else if nvidia_widen {
-			ir = nvidia_float_dot4_helpers(ir, &self.variants);
+		ir = install_path(ir, backend, "", self.path);
+		for variant in &self.variants {
+			ir = install_path(ir, backend, &variant.suffix, variant.path);
 		}
 		let quantized_definitions = self.emit_quantized_decoders(backend)?;
 		let weight_decode = self.emit_weight_decode(backend)?;
@@ -9676,9 +9967,7 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 		model.trace_precision_nodes(device)?;
 	}
 	let matrix = resolve_capability(target, ContractFormat::of(model.precision.model, 0)?)?.matrix.map(|(method, _)| method).filter(|_| model.schedule.matrix);
-	let dp4a = matches!(target, BackendTarget::Nvidia { architecture } if nvidia_sm(architecture).is_some_and(|sm| sm >= 61));
-	let widen = matches!(target, BackendTarget::Nvidia { .. }) && !dp4a;
-	let ir = model.emit(target.backend(), matrix, loss, epoch, dp4a, widen)?;
+	let ir = model.emit(target.backend(), matrix, loss, epoch)?;
 	let step = ir.lines().any(|line| line.starts_with("define ") && line.contains("@recipe_model_step("));
 	let llvm = llvm_names(&ir);
 	let key = native_artifact_key(target, &ir)?;
@@ -16170,6 +16459,20 @@ impl StoredWeight {
 		}
 		Ok(values)
 	}
+	/// The first `count` elements, which end on a block, sharing their bytes.
+	fn leading(&self, count: usize) -> Result<Self> {
+		let (mut left, mut bytes, mut segments) = (count, 0, Vec::new());
+		for (format, span) in self.format_segments() {
+			let take = span.min(left);
+			if take == 0 { break; }
+			let spec = format.spec().filter(|spec| spec.stride != 0 && take % spec.block == 0).ok_or_else(|| RecipeError::new(format!("{take} values of {} end inside a block", quantization(format.0))))?;
+			bytes = checked_add(bytes, take / spec.block * spec.stride, "leading weight bytes")?;
+			segments.push((format, take));
+			left -= take;
+		}
+		require(left == 0, format!("a stored weight of {} values has no leading {count}", self.count))?;
+		Ok(Self { format: self.format, count, bytes: self.bytes.view(0, bytes), codebook: Vec::new(), arithmetic: Vec::new(), segments })
+	}
 	/// The formats and element counts in the order their bytes occupy `bytes`.
 	/// Older in-memory callers may leave this empty, so retain the single-span
 	/// representation as a compatibility fallback.
@@ -22168,6 +22471,9 @@ struct Node {
 	/// The inputs that share one step under int(n): 32, or what the block or
 	/// the table named.
 	int_step: u32,
+	/// The path a packed sum computes by, an entry of `PACKED_PATHS`: none until
+	/// the device it runs on has timed them.
+	path: Option<usize>,
 	/// The arithmetic this node computes in.
 	precision: Compute,
 	/// The accumulator its sums and reductions carry: fp32, or fp64 when the
@@ -22788,6 +23094,7 @@ fn push_node(graph: &mut Graph, op: Primitive, output: Shape, parameters: usize,
 		packed: false,
 		int_bits: 0,
 		int_step,
+		path: None,
 		precision,
 		acc,
 		kv_precision,
@@ -28540,11 +28847,113 @@ impl Gpu {
 			_ => Ok(()),
 		}
 	}
+	/// `graph` with the path of every packed sum set to the one this device ran
+	/// fastest, or `None` when no sum has a choice left. A path is timed once per
+	/// machine, on the sum's own weights and shape, before the model is compiled:
+	/// each candidate runs alone as a one-sum graph through the same schedule,
+	/// kernels and tape, and one whose sums differ from the plain path's is never
+	/// taken. The times stay in `~/.cache/recipe/paths`.
+	fn measured_paths(&'static self, graph: &Graph, precision: Compute) -> Result<Option<Graph>> {
+		if graph.nodes.iter().any(|node| node.path.is_some()) {
+			return Ok(None);
+		}
+		let mut sums = Vec::new();
+		for index in 0..graph.nodes.len() {
+			if let Some(sum) = packed_sum(self, graph, index)? {
+				sums.push(sum);
+			}
+		}
+		if sums.is_empty() {
+			return Ok(None);
+		}
+		let identity = self.path_identity()?;
+		let file = home_directory()?.join(".cache").join("recipe").join("paths").join(format!("{:016x}.tsv", fnv(&identity)));
+		// One probe at a time: dies that compile side by side ask for the same sums.
+		let mut kept = PATH_TIMES.lock().map_err(|_| RecipeError::new("path times are poisoned"))?;
+		let times = kept.entry(file.clone()).or_insert_with(|| load_path_times(&file, &identity));
+		let mut probes = Vec::new();
+		for sum in &sums {
+			let known = |class: &str| times.iter().any(|time| time.class == class) || probes.iter().any(|(probe, ..): &(&PackedSum, usize, Graph)| probe.class == class);
+			if !known(&sum.class) {
+				for &path in &sum.paths {
+					probes.push((sum, path, path_probe(graph, sum, path)?));
+				}
+			}
+		}
+		if !probes.is_empty() {
+			// The compiles share the machine's threads; the runs have the device alone.
+			let (next, threads) = (AtomicUsize::new(0), std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(probes.len()));
+			std::thread::scope(|scope| {
+				let compiles = (0..threads).map(|_| scope.spawn(|| -> Result<()> {
+					while let Some((_, _, probe)) = probes.get(next.fetch_add(1, Ordering::Relaxed)) {
+						self.native_prepare(probe, 1, precision, None, false)?;
+					}
+					Ok(())
+				})).collect::<Vec<_>>();
+				compiles.into_iter().try_for_each(|compile| compile.join().map_err(|_| RecipeError::new("a path compile panicked"))?)
+			})?;
+			let mut reference = (String::new(), Vec::new());
+			for (sum, path, probe) in &probes {
+				let (seconds, outputs) = self.time_path(probe, precision)?;
+				if reference.0 != sum.class {
+					reference = (sum.class.clone(), outputs.clone());
+				}
+				let bytes = probe.stored[0].as_ref().map_or(0, |weight| weight.bytes.len());
+				let time = PathTime { class: sum.class.clone(), path: *path, seconds, bandwidth: bytes as f64 / seconds / 1e9, lossless: same_sums(&reference.1, &outputs, probe.nodes[0].precision) };
+				trace(&format!("path {} on {}: {} {:.3} us, {:.2} GB/s, lossless {}", PACKED_PATHS[*path].name, self.name, time.class, seconds * 1e6, time.bandwidth, time.lossless))?;
+				times.push(time);
+			}
+			store_path_times(&file, &identity, times)?;
+		}
+		let mut chosen = graph.clone();
+		for sum in &sums {
+			chosen.nodes[sum.index].path = fastest_path(times, &sum.class);
+		}
+		Ok(Some(chosen))
+	}
+	/// Runs a one-sum probe a position at a time, as decode does: its best kernel
+	/// time, and its outputs for activations over the whole range and for equal
+	/// ones, whose codes all have the largest magnitude.
+	fn time_path(&'static self, probe: &Graph, precision: Compute) -> Result<(f64, Vec<f64>)> {
+		let mut random = 0x9e37_79b9_7f4a_7c15;
+		let samples = (0..probe.input.channels).flat_map(|_| [(next_random(&mut random) >> 11) as f64 / (1_u64 << 52) as f64 - 1.0, 1.0]).collect::<Vec<_>>();
+		let tape = NativeTape::new(probe, TapeInput::Values(&samples), &samples, &[], self, precision, None)?;
+		// The lane tuner would draw another team width for each step.
+		*tape.tuner.lock().map_err(|_| RecipeError::new("lane tuner lock poisoned"))? = None;
+		let mut outputs = Vec::new();
+		for position in 0..2 {
+			tape.forward_window(position, position + 1, ForwardMode::Inference)?;
+			outputs.extend(tape.last_column()?);
+		}
+		let mut seconds = f64::INFINITY;
+		for _ in 0..PATH_PASSES {
+			tape.forward_window(0, 1, ForwardMode::Inference)?;
+			seconds = seconds.min(tape.kernel_seconds()?);
+		}
+		require(seconds.is_finite() && seconds > 0.0, "a path's kernel time must be finite and positive")?;
+		Ok((seconds, outputs))
+	}
+	/// What the path times hold for: the machine's kind of device, its compiler
+	/// and features, and the kernels they were compiled from.
+	fn path_identity(&self) -> Result<String> {
+		static KERNELS: OnceLock<u64> = OnceLock::new();
+		let kernels = KERNELS.get_or_init(|| fnv(TEMPLATE_LINES));
+		let paths = (0..PACKED_PATHS.len()).map(|path| format!("{}{}", PACKED_PATHS[path].name, install_path(String::new(), self.backend, "", Some(path)))).collect::<String>();
+		let label = device_label(self)?;
+		let processor = match &self.driver {
+			Driver::Cpu => format!("{} workers={}", cpu_model(), cpu_worker_threads()?),
+			Driver::Remote(remote) if self.backend == Backend::Cpu => format!("workers={}", remote.worker_threads),
+			_ => format!("memory={}", self.memory),
+		};
+		Ok(format!("{} {processor} {} kernels={kernels:016x} paths={:016x} configuration={:016x}", label.trim_end_matches(|character: char| character.is_ascii_digit()), native_target_label(&self.native_target), fnv(&paths), fnv(env!("RECIPE_NATIVE_CONFIGURATION"))))
+	}
 	/// The schedule and compiled artifact of a graph on this device, without
 	/// loading it: the artifact lands in the native cache, so ranges compile in
 	/// parallel before each loads on its own device.
 	#[allow(clippy::type_complexity)]
 	fn native_compile(&'static self, graph: &Graph, rows: usize, precision: Compute, loss: Option<LossFunction>, epoch: bool) -> Result<(NativeArtifact, NativeSchedule, Vec<Option<NativeContractionShapes>>, u32, u32, Compute, u32)> {
+		let measured = if loss.is_none() { self.measured_paths(graph, precision)? } else { None };
+		let graph = measured.as_ref().unwrap_or(graph);
 		validate_capabilities(&self.native_target, graph)?;
 		let cpu = self.backend == Backend::Cpu;
 		let vector_waves = if cpu {
@@ -31680,6 +32089,130 @@ fn store_schedule_cache(path: &Path, identity: &str, contractions: &[Option<Nati
 		let _ = fs::remove_file(&temporary);
 	}
 	published
+}
+/// The timed steps of a path, of which the fastest counts: load on the machine
+/// only slows a step down.
+const PATH_PASSES: usize = 8;
+/// One packed sum of a graph as a matrix product: its index, what its path times
+/// hold for, its shape, and the paths its device has for it.
+struct PackedSum {
+	index: usize,
+	class: String,
+	terms: usize,
+	rows: usize,
+	paths: Vec<usize>,
+}
+/// The packed sum of node `index` when its device has more than one path for it.
+/// An expert sum multiplies one expert's matrix at a time.
+fn packed_sum(gpu: &Gpu, graph: &Graph, index: usize) -> Result<Option<PackedSum>> {
+	let node = &graph.nodes[index];
+	let Some(stored) = packed_weight(graph, index, true).filter(|_| node.int_bits != 16) else { return Ok(None) };
+	let integer = matches!(node.int_bits, 4 | 8);
+	let width = |count: usize| if count != 0 { count } else { node.argument[2] as usize };
+	let (terms, rows) = match node.op {
+		Primitive::Contraction if node.argument[0] == 0.0 || !integer && node.argument[0] == 1.0 => (node.shard.terms.local(node.input.channels), node.shard.rows.local(node.output.channels)),
+		Primitive::ExpertIn if !integer => (node.shard.terms.local(node.input.channels), width(node.shard.rows.count)),
+		Primitive::ExpertOut if !integer => (width(node.shard.terms.count), node.shard.rows.local(node.output.channels)),
+		_ => return Ok(None),
+	};
+	// Formats that store values, not codes, have nothing to unpack, and a codebook
+	// format belongs to its whole tensor.
+	if !stored.codebook.is_empty() || graph.requantize.get(index).and_then(Option::as_ref).is_some_and(|source| !source.codebook.is_empty()) {
+		return Ok(None);
+	}
+	let (mut left, mut formats) = (checked_mul(terms, rows, "packed sum weights")?, Vec::new());
+	for (format, count) in stored.format_segments() {
+		let take = count.min(left);
+		if take == 0 { break; }
+		let Some(spec) = format.spec().filter(|spec| spec.block > 1 && spec.stride != 0 && take % spec.block == 0) else { return Ok(None) };
+		formats.push(format!("{}:{take}", spec.codec.quantization().name));
+		left -= take;
+	}
+	if left != 0 || formats.is_empty() {
+		return Ok(None);
+	}
+	let state = NativePrecision::new(node.precision, node.acc)?.state;
+	// The tile leaves 256 values of the shared store to the kernel's own use.
+	let room = (gpu.shared_limit as usize).saturating_sub(256 * state.bytes());
+	let paths = PACKED_PATHS.iter().enumerate().filter(|(index, path)| {
+		path.integer == integer && (path.on)(&gpu.native_target) && (integer || state == Compute::FP32) && (!path.halves || int_record_bytes(terms, node.int_bits, Some(*index), state) <= room)
+	}).map(|(index, _)| index).collect::<Vec<_>>();
+	let activations = if integer { format!("int{} of {}", node.int_bits, node.int_step) } else { node.precision.label() };
+	let class = format!("{} terms={terms} rows={rows} activations={activations} state={}", formats.join("+"), state.label());
+	Ok((paths.len() > 1).then_some(PackedSum { index, class, terms, rows, paths }))
+}
+/// `sum` alone over two positions, computed by `path`: the node with its own
+/// weights and arithmetic, its bias row and its place in the graph left out.
+fn path_probe(graph: &Graph, sum: &PackedSum, path: usize) -> Result<Graph> {
+	let weights = checked_mul(sum.terms, sum.rows, "packed sum weights")?;
+	let leading = |weights_of: &[Option<StoredWeight>]| weights_of.get(sum.index).and_then(Option::as_ref).map(|weight| weight.leading(weights)).transpose();
+	let mut probe = Graph::new(Shape { channels: sum.terms, length: 2 }, graph.epsilon);
+	(probe.profile, probe.config, probe.source) = (graph.profile, graph.config, 0);
+	probe.output = Shape { channels: sum.rows, length: 2 };
+	probe.stored.push(leading(&graph.stored)?);
+	probe.requantize.push(leading(&graph.requantize)?);
+	probe.nodes.push(Node {
+		observation: None,
+		op: Primitive::Contraction,
+		source: -1,
+		second: -2,
+		input: probe.input,
+		output: probe.output,
+		offset: 0,
+		parameters: weights,
+		argument: contraction_arguments(0, false),
+		program_offset: 0,
+		program_count: 0,
+		shard: Shard::default(),
+		path: Some(path),
+		..graph.nodes[sum.index].clone()
+	});
+	Ok(probe)
+}
+/// Whether two paths gave the same sums: equal but for the last bits of the type
+/// they are written in, where a compiler may fuse the scales' multiply and add.
+fn same_sums(reference: &[f64], values: &[f64], precision: Compute) -> bool {
+	let step = if precision.bytes() > 2 { f64::from(f32::EPSILON) } else if precision == Compute::BF16 { 1.0 / 128.0 } else { 1.0 / 1024.0 };
+	let largest = reference.iter().fold(0.0_f64, |largest, value| largest.max(value.abs()));
+	reference.len() == values.len() && reference.iter().zip(values).all(|(reference, value)| (reference - value).abs() <= 16.0 * step * largest)
+}
+/// The time of one path for one class of packed sums.
+struct PathTime {
+	class: String,
+	path: usize,
+	seconds: f64,
+	/// Weight bytes each second, in GB.
+	bandwidth: f64,
+	lossless: bool,
+}
+/// The path times of every device type this process has asked for, by their file.
+static PATH_TIMES: Mutex<BTreeMap<PathBuf, Vec<PathTime>>> = Mutex::new(BTreeMap::new());
+fn fastest_path(times: &[PathTime], class: &str) -> Option<usize> {
+	times.iter().filter(|time| time.class == class && time.lossless).min_by(|left, right| left.seconds.total_cmp(&right.seconds)).map(|time| time.path)
+}
+/// The times a file keeps, or none when it is absent or was written for another
+/// identity.
+fn load_path_times(file: &Path, identity: &str) -> Vec<PathTime> {
+	let text = fs::read_to_string(file).unwrap_or_default();
+	let mut lines = text.lines();
+	if lines.next() != Some(identity) {
+		return Vec::new();
+	}
+	lines.skip(1).map_while(|line| {
+		let [class, path, microseconds, bandwidth, lossless, _] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+		Some(PathTime { class: class.to_owned(), path: PACKED_PATHS.iter().position(|known| known.name == path)?, seconds: microseconds.parse::<f64>().ok()? / 1e6, bandwidth: bandwidth.parse().ok()?, lossless: lossless == "yes" })
+	}).collect()
+}
+fn store_path_times(file: &Path, identity: &str, times: &[PathTime]) -> Result<()> {
+	let answer = |value: bool| if value { "yes" } else { "no" };
+	let mut text = format!("{identity}\nsum\tpath\tmicroseconds\tGB/s\tlossless\tchosen\n");
+	for time in times {
+		text.push_str(&format!("{}\t{}\t{:.3}\t{:.3}\t{}\t{}\n", time.class, PACKED_PATHS[time.path].name, time.seconds * 1e6, time.bandwidth, answer(time.lossless), answer(fastest_path(times, &time.class) == Some(time.path))));
+	}
+	let failed = |error: std::io::Error| RecipeError::new(format!("cannot keep path times in {}: {error}", file.display()));
+	fs::create_dir_all(file.parent().ok_or_else(|| RecipeError::new("path time file has no directory"))?).map_err(failed)?;
+	let temporary = file.with_extension(format!("{}.new", std::process::id()));
+	fs::write(&temporary, text).and_then(|()| replace_schedule_cache(&temporary, file)).map_err(failed)
 }
 /// The gradient tile of the contraction with the most gradient work. Ties keep
 /// the first node, the rule the compiled schedule already applies.
