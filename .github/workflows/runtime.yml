@@ -283,12 +283,16 @@ jobs:
           cargo build --release --lib --bin recipe
           file target/release/recipe
 
-      - name: Parse and compile every kernel module
+      # A branch named run/* carries one script, .github/runtime/run.sh, for a model
+      # run or a measurement. It starts in the checkout after the build, with the
+      # program in target/release/recipe; what it writes into evidence/ is uploaded.
+      - name: Run the script of a run branch
+        if: startsWith(github.ref_name, 'run/')
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/candidate"
-          out="$(dirname "$(ls -t target/release/build/recipe-*/out/recipe-amd-f32.ll | head -1)")"
-          bash "$GITHUB_WORKSPACE/controller/.github/runtime/kernel-ir.sh" "$out" recipe.rs Cargo.toml
+          mkdir -p evidence
+          bash "$GITHUB_WORKSPACE/controller/.github/runtime/run.sh"
 
       - name: Execute the runtime suite on the CPU backend
         run: |
@@ -362,11 +366,79 @@ jobs:
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
+  # 1b. linux/kernels -- every kernel template of the CPU, AMD and NVIDIA
+  # backends, and the code that only a build with these backends compiles.
+  # build.rs writes the GPU templates only where it finds their tools: clang has
+  # both code generators, and the device libraries are the vendors' own.
+  # ---------------------------------------------------------------------------
+  linux-kernels:
+    name: linux/kernels
+    needs: prepare
+    if: ${{ !startsWith(github.ref_name, 'run/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: archlinux:base-devel
+    permissions:
+      contents: read
+    env:
+      NVCC: cuda_nvcc-linux-x86_64-12.4.131-archive.tar.xz
+      NVCC_SHA256: 7ffba1ada0e4b8c17e451ac7a60d386aa2642ecd08d71202a0b100c98bd74681
+    steps:
+      - name: Install the toolchain and the device libraries
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed git rust clang llvm lld tar gzip ruby rocm-device-libs
+          mkdir -p /opt/rocm/lib/llvm/bin /opt/cuda
+          ln -s /usr/bin/clang /opt/rocm/lib/llvm/bin/clang
+          curl -fsSL "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/$NVCC" -o /tmp/nvcc.tar.xz
+          echo "$NVCC_SHA256  /tmp/nvcc.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/nvcc.tar.xz -C /opt/cuda --strip-components=1
+          ls /opt/rocm/amdgcn/bitcode/ocml.bc /opt/cuda/nvvm/libdevice/libdevice.10.bc
+
+      - name: Check out the controller
+        uses: actions/checkout@v4
+        with:
+          path: controller
+          persist-credentials: false
+
+      - name: Download the immutable source snapshot
+        uses: actions/download-artifact@v4
+        with:
+          name: recipe-source-snapshot
+          path: snapshot
+
+      - name: Verify and extract the source snapshot
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum snapshot/recipe-source.tar.gz | cut -d' ' -f1)"
+          [ "$actual" = "${{ needs.prepare.outputs.snapshot_sha256 }}" ] || { echo "snapshot checksum mismatch" >&2; exit 1; }
+          mkdir -p "$GITHUB_WORKSPACE/candidate"
+          tar -xzf snapshot/recipe-source.tar.gz -C "$GITHUB_WORKSPACE/candidate"
+
+      - name: Check the library with every backend
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/candidate"
+          cargo check --lib --bin recipe
+
+      - name: Parse and compile every kernel module
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/candidate"
+          # The folder has another depth from cargo 1.100 on.
+          index="$(find target/debug/build -name template-index.rs)"
+          [ -f "$index" ] || { echo "expected one build output, got $index" >&2; exit 1; }
+          bash "$GITHUB_WORKSPACE/controller/.github/runtime/kernel-ir.sh" "$(dirname "$index")" recipe.rs Cargo.toml
+
+  # ---------------------------------------------------------------------------
   # 2. recipe/linux-gpu -- NVIDIA L4 through Camber, driven by this controller.
   # ---------------------------------------------------------------------------
   linux-gpu:
     name: linux/nv admission
     needs: prepare
+    # A run branch carries one model run or measurement for the linux/cpu job.
+    if: ${{ !startsWith(github.ref_name, 'run/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -420,7 +492,7 @@ jobs:
         run: |
           set -euo pipefail
           if bash "$GITHUB_WORKSPACE/controller/.github/runtime/camber-run.sh"; then
-            jq -e '.executed == 8 and .failed == 0 and (.checks | length) == 8 and all(.checks[]; .passed == true)' evidence/suite.json >/dev/null
+            jq -e '.executed > 0 and .failed == 0 and (.checks | length) == .executed and all(.checks[]; .passed == true)' evidence/suite.json >/dev/null
             echo 'gpu_passed=true' >> "$GITHUB_OUTPUT"
           else
             result=$?
@@ -485,7 +557,7 @@ jobs:
   linux-nv:
     name: linux/nv
     needs: [prepare, linux-gpu]
-    if: always() && needs.linux-gpu.outputs.admission_blocked != 'true'
+    if: always() && needs.linux-gpu.outputs.admission_blocked != 'true' && !startsWith(github.ref_name, 'run/')
     runs-on: ubuntu-24.04
     steps:
       - name: Require completed NVIDIA execution
@@ -498,11 +570,13 @@ jobs:
             echo 'The NVIDIA runtime suite did not pass.' >&2
             exit 1
           }
-          echo 'The NVIDIA runtime suite passed all eight checks.'
+          echo 'The NVIDIA runtime suite passed every check.'
 
   windows-cpu:
     name: win/cpu
     needs: prepare
+    # A run branch carries one model run or measurement for the linux/cpu job.
+    if: ${{ !startsWith(github.ref_name, 'run/') }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -903,6 +977,8 @@ jobs:
   macos-cpu:
     name: mac/cpu
     needs: prepare
+    # A run branch carries one model run or measurement for the linux/cpu job.
+    if: ${{ !startsWith(github.ref_name, 'run/') }}
     runs-on: macos-15
     timeout-minutes: 45
     env:

@@ -34,7 +34,7 @@ delta-chunk = 8
 # window positions whose carried state a decode keeps, so it takes back rejected drafts without running again
 draft-positions = 4
 topology-probe-bytes = 4194304
-# weight bytes a position must read of a split region to pay for its exchange
+# weight bytes a position must read of a split region to pay for the sums its dies send each other
 tensor-split-region-bytes = 8388608
 # scattered lookup-table rows a window reads at once
 lookup-readers = 16
@@ -127,6 +127,11 @@ huber-threshold = 1.0
 output-tolerance = 0.00000001
 gradient-tolerance = 0.00001
 backend-tolerance = 0.00001
+# shares of the reference's logit range at each position: the largest error of any logit, and
+# the largest rise of the error over a text of at least this many positions
+logit-error-bound = 0.1
+logit-error-growth = 0.02
+logit-error-growth-positions = 1024
 
 [encoding] # [sign, exp, man]
 fp8-e4m3 = [1, 4, 3]

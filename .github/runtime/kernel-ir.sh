@@ -7,7 +7,7 @@ out=$1
 recipe=$2
 manifest=$3
 work=$(mktemp -d)
-fail=0
+trap 'rm -rf "$work"' EXIT
 
 value() { sed -n "s/^$1 *= *\([0-9]*\).*/\1/p" "$manifest" | head -1; }
 register_m=$(value contraction-register-m)
@@ -62,28 +62,28 @@ end
 exit(problems.zero? ? 0 : 1)
 RUBY
 
-count=0
-for file in "$out"/recipe-*.ll; do
+check() {
+	local file=$1 fail=0 name body module target message symbol call ret args declared
 	name=$(basename "$file" .ll)
+	module=$work/$name.ll
 	case $name in recipe-cpu*) body='#1';; *) body='#3';; esac
-	sed -e "s/RECIPE_WORKGROUP_SIZE/256/g;s/RECIPE_REGISTER_COUNT/$((register_m * register_n))/g;s/RECIPE_REGISTER_M/$register_m/g;s/RECIPE_REGISTER_N/$register_n/g;s/RECIPE_FRAGMENT_K/$fragment_k/g;s/RECIPE_CHUNK_K/$chunk_k/g;s/RECIPE_CHUNK_VALUES/$chunk_k/g;s/RECIPE_CHUNK_BIAS_VALUES/$register_n/g;s/RECIPE_SCRATCH_ROW_MASK/1023/g;s/RECIPE_SCRATCH_ROW_CLEAR/-1024/g;s/RECIPE_GRADIENT_SCRATCH_BASE/0/g" -e "s/RECIPE_CONTRACTION_BODY/$body/g" "$file" > "$work/module.ll"
+	sed -e "s/RECIPE_WORKGROUP_SIZE/256/g;s/RECIPE_REGISTER_COUNT/$((register_m * register_n))/g;s/RECIPE_REGISTER_M/$register_m/g;s/RECIPE_REGISTER_N/$register_n/g;s/RECIPE_FRAGMENT_K/$fragment_k/g;s/RECIPE_CHUNK_K/$chunk_k/g;s/RECIPE_CHUNK_VALUES/$chunk_k/g;s/RECIPE_CHUNK_BIAS_VALUES/$register_n/g;s/RECIPE_SCRATCH_ROW_MASK/1023/g;s/RECIPE_SCRATCH_ROW_CLEAR/-1024/g;s/RECIPE_GRADIENT_SCRATCH_BASE/0/g" -e "s/RECIPE_CONTRACTION_BODY/$body/g" "$file" > "$module"
 	declared=" "
 	while :; do
-		message=$(llvm-as "$work/module.ll" -o "$work/module.bc" 2>&1) && break
+		message=$(llvm-as "$module" -o "${module%.ll}.bc" 2>&1) && break
 		symbol=$(printf '%s\n' "$message" | sed -n "s/.*use of undefined value '@\([^']*\)'.*/\1/p" | head -1)
 		case $declared in *" $symbol "*) symbol=;; esac
 		if [ -z "$symbol" ] || ! grep -F "@$symbol(" "$recipe" | grep -q define; then
 			printf '== %s\n%s\n' "$name" "$(printf '%s\n' "$message" | head -3)"
-			fail=1
-			continue 2
+			rm -f "$module"; return 1
 		fi
-		call=$(grep -m1 -o "call [^@]*@$symbol([^)]*)" "$work/module.ll")
+		call=$(grep -m1 -o "call [^@]*@$symbol([^)]*)" "$module")
 		ret=$(printf '%s' "$call" | sed "s/^call \(.*\) @.*/\1/")
 		args=$(printf '%s' "$call" | sed "s/.*@$symbol(\(.*\))/\1/" | awk -F', ' '{ for (i = 1; i <= NF; i++) { n = split($i, w, " "); t = ""; for (j = 1; j < n; j++) t = t (j > 1 ? " " : "") w[j]; printf "%s%s", (i > 1 ? ", " : ""), t } }')
-		printf 'declare %s @%s(%s)\n' "$ret" "$symbol" "$args" >> "$work/module.ll"
+		printf 'declare %s @%s(%s)\n' "$ret" "$symbol" "$args" >> "$module"
 		declared="$declared$symbol "
 	done
-	if ! message=$(ruby "$work/calls.rb" "$work/module.ll"); then
+	if ! message=$(ruby "$work/calls.rb" "$module"); then
 		printf '== %s (calls)\n%s\n' "$name" "$(printf '%s\n' "$message" | head -5)"
 		fail=1
 	fi
@@ -94,12 +94,26 @@ for file in "$out"/recipe-*.ll; do
 		recipe-nvidia*) target="-mcpu=sm_70";;
 		*) target=;;
 	esac
-	if ! message=$(llc -O1 $target "$work/module.bc" -filetype=null 2>&1); then
+	if ! message=$(llc -O1 $target "${module%.ll}.bc" -filetype=null 2>&1); then
 		printf '== %s (llc)\n%s\n' "$name" "$(printf '%s\n' "$message" | head -4)"
 		fail=1
 	fi
-	count=$((count + 1))
+	rm -f "$module" "${module%.ll}.bc"
+	return $fail
+}
+export -f check
+export work recipe register_m register_n fragment_k chunk_k
+
+shopt -s nullglob
+fail=0
+for backend in cpu amd nvidia; do
+	modules=("$out"/recipe-$backend*.ll)
+	echo "kernel modules of $backend: ${#modules[@]}"
+	if [ ${#modules[@]} = 0 ]; then
+		echo "build.rs wrote no $backend module into $out"
+		fail=1
+		continue
+	fi
+	printf '%s\0' "${modules[@]}" | xargs -0 -n 1 -P "$(nproc)" bash -c 'check "$1"' _ || fail=1
 done
-echo "kernel modules checked: $count"
-[ "$count" -gt 0 ] || fail=1
 exit $fail
