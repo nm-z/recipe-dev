@@ -1782,6 +1782,11 @@ pub(crate) struct NativeLayout {
 	/// device clock per node, written by thread 0 as each node begins; a
 	/// traced forward reads them back and logs the time between nodes.
 	pub clocks: Option<usize>,
+	/// Under a traced run, the byte offset in the context arena of two i64 words
+	/// for the forward's entry and two after each node: the grid barriers the
+	/// program has passed so far, and the sum over them of the device clock from
+	/// the first workgroup's arrival to the last's.
+	pub barriers: Option<usize>,
 	/// The byte offset in the context arena of each Send and Recv node's link:
 	/// the addresses of its slot's flag and data as this device reaches them,
 	/// how many windows the node has counted, and under a trace the device
@@ -2548,6 +2553,7 @@ impl NativeLayout {
 		let clocks = if tracing() || tuned || (inference && timed) {
 			Some(context_plan.allocate(&[(checked_mul(graph.nodes.len().max(1) + 1, 8, "node clocks")?, BufferLifetime::Retained)], 8, 0, false)?)
 		} else { None };
+		let barriers = if tracing() { Some(context_plan.allocate(&[(checked_mul(graph.nodes.len() + 1, 16, "node barriers")?, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		// A new sequence keeps the links: the flags of the slots go on from their counts.
 		let links = graph.nodes.iter().map(|node| {
 			if matches!(node.op, Primitive::Send | Primitive::Recv) {
@@ -2563,7 +2569,7 @@ impl NativeLayout {
 		let split_bytes = graph.nodes.iter().filter(|node| matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut)).map(|node| node.output.channels.saturating_mul(node.input.channels.div_ceil(32)).saturating_mul(8)).max().unwrap_or(0);
 		let split_scratch = if inference && split_bytes != 0 { Some(context_plan.allocate(&[(split_bytes, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		let (dead_bytes, dead_buffers) = if inference { BufferPlan::unreused_dead_storage(&[&value_plan, &context_plan])? } else { (0, 0) };
-		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, links, last_column, split_scratch, knobs, kept })
+		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, barriers, links, last_column, split_scratch, knobs, kept })
 	}
 }
 
@@ -3088,7 +3094,7 @@ fn link_variant(module: &str, text: &str, suffix: &str) -> String {
 	// thread-local barrier state the entry initializes: one copy serves every
 	// variant, so the variant's own definitions of it go and its calls resolve
 	// to the module's.
-	let shared = |name: &str| name.starts_with("recipe.cpu.") || name == "grid_barrier" || name == "global_id" || name == "recipe.workgroup.size.x" || name == "recipe.wavefront.width";
+	let shared = |name: &str| name.starts_with("recipe.cpu.") || name.starts_with("grid_") || name == "global_id" || name == "recipe.workgroup.size.x" || name == "recipe.wavefront.width";
 	let mut renamed = text.to_owned();
 	for name in names.iter().filter(|name| shared(name)) {
 		renamed = strip_definition(renamed, name);
@@ -3470,11 +3476,15 @@ fn prune_internal_definitions(mut ir: String) -> String {
 	ir
 }
 
-fn barrier(backend: Backend) -> &'static str {
-	match backend {
-		Backend::Cpu => "call void @recipe.cpu.barrier()\n",
-		Backend::Amd | Backend::Nvidia => "call void @grid_barrier(i32 %threads)\n",
-	}
+fn barrier(_: Backend) -> &'static str {
+	"call void @grid_barrier(i32 %threads)\n"
+}
+
+/// Copies the grid's barriers and arrival spreads so far into the two i64 words
+/// at `slot`. Thread 0 has not arrived at the next barrier, so none adds to them.
+fn barrier_stamp(backend: Backend, prefix: &str, slot: usize) -> String {
+	let pointer = pointer_type(backend);
+	format!("%{prefix}.zero = icmp eq i32 %tid, 0\nbr i1 %{prefix}.zero, label %{prefix}.mark, label %{prefix}.done\n{prefix}.mark:\n%{prefix}.words = call {pointer} @grid_words()\n%{prefix}.from = getelementptr i64, {pointer} %{prefix}.words, i64 3\n%{prefix}.value = load <2 x i64>, {pointer} %{prefix}.from, align 8\n%{prefix}.ptr = getelementptr i8, {pointer} %contexts, i64 {slot}\nstore <2 x i64> %{prefix}.value, {pointer} %{prefix}.ptr, align 8\nbr label %{prefix}.done\n{prefix}.done:\n")
 }
 
 fn clock_stamp(backend: Backend, prefix: &str, slot: usize) -> String {
@@ -5103,10 +5113,9 @@ impl NativeModelIr {
 							concat!(
 								"call void @delta_live_body{v}( {pointer} {source}, {pointer} {second}, {pointer} {value}, {pointer} {context}, i64 {wide}, ",
 								"i32 {key_heads}, i32 {key_width}, i32 {heads}, i32 {width}, i32 {length}, i32 {pairs}, ",
-								"i32 %begin, i32 %end, i1 {tiled}, {ty} {scale}, i32 {origin}, {pointer} {kept}, i32 {slots} )\n"
+								"i32 %begin, i32 %end, {ty} {scale}, i32 {origin}, {pointer} {kept}, i32 {slots} )\n"
 							),
 							origin = if self.layout.window_positions < self.graph.input.length { "%begin" } else { "0" },
-							tiled = node.argument[5] == 1.0,
 							kept = kept,
 							slots = slots,
 							v = v,
@@ -5129,7 +5138,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::Delta) => {
-					require(node.argument[5] == 0.0 && (node.argument[6] == 0.0 || node.argument[6] == 1.0), "a delta block with tiled key heads or a scaled output runs at inference only")?;
+					require(node.argument[6] == 0.0 || node.argument[6] == 1.0, "a delta block with a scaled output runs at inference only")?;
 					// One row and head per element: a `[heads, 1]` shape walked whole.
 					let shape = delta_shape(node, self.rows)?;
 					let pairs = Shape { channels: shape.heads as usize, length: 1 };
@@ -5200,6 +5209,7 @@ impl NativeModelIr {
 					let online_order = self.inference && self.graph.profile.online_softmax != AttentionOrder::Full;
 					let round_values = self.graph.profile.online_softmax == AttentionOrder::OnlineKv;
 					require(!online_order || node.output.channels <= 256 * heads.max(1) as usize, "online attention head width exceeds 256")?;
+					let sliding = attention_window(node);
 					let attention = if !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
 					let geometry = self.indexer_geometry(index)?;
 					let selectors = attention_selectors(node, &self.node_precision(node), geometry.mode, geometry.dims, geometry.pooled, geometry.base)?;
@@ -5266,11 +5276,11 @@ impl NativeModelIr {
 					} else {
 						(extent.m.to_string(), extent.n.to_string())
 					};
-					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}") } else { String::new() }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
+					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding}") } else { format!(", i32 {sliding}") }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
 					if fast_attention {
 						let prefix = format!("n{index}.attention.step");
 						let kv_heads = integer_argument(node.argument[1], "attention key-value heads")?;
-						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0 )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
+						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0, i32 {sliding} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
 						ir.push_str(&format!("br i1 %{prefix}.one, label %{prefix}.fast, label %{prefix}.generic\n{prefix}.fast:\n{fast_call}br label %{prefix}.done\n{prefix}.generic:\n{normal_call}br label %{prefix}.done\n{prefix}.done:\n"));
 					} else {
 						ir.push_str(&normal_call);
@@ -5652,6 +5662,8 @@ impl NativeModelIr {
 				(true, Primitive::Attention) => {
 					let extent = self.schedule.attention[index].ok_or_else(|| RecipeError::new("native attention schedule is absent"))?;
 					let attention = "attention_reverse_body";
+					let sliding = attention_window(node);
+					require(sliding == 0, format!("attention sliding window is {sliding}, but this graph has {} positions; the reverse pass has no sliding mask", node.output.length))?;
 					let geometry = self.indexer_geometry(index)?;
 					let selectors = attention_selectors(node, &self.node_precision(node), geometry.mode, geometry.dims, geometry.pooled, geometry.base)?;
 					let (heads, from, channels) = (integer_argument(node.argument[0], "attention heads")?, node.output.elements(), node.output.channels);
@@ -6052,6 +6064,9 @@ impl NativeModelIr {
 			// work rather than the next node's entry or the prior node's tail.
 			if let Some(clocks) = self.layout.clocks.filter(|_| !reverse) {
 				ir.push_str(&clock_stamp(backend, &format!("clk.n{index}"), clocks + index * 8));
+			}
+			if let Some(barriers) = self.layout.barriers.filter(|_| !reverse) {
+				ir.push_str(&barrier_stamp(backend, &format!("met.n{index}"), barriers + (index + 1) * 16));
 			}
 			if reverse {
 				self.emit_cast_adjoints(backend, index, &mut ir)?;
@@ -8350,6 +8365,7 @@ impl NativeModelIr {
 		let (kernel, thread) = native_entry(backend)?;
 		let timing_start = |prefix: &str, slot: usize| format!("%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.write, label %{prefix}.done\n{prefix}.write:\n%{prefix}.clock = call i64 @recipe.clock()\n%{prefix}.base = getelementptr i8, {pointer} %contexts, i64 {slot}\nstore i64 %{prefix}.clock, {pointer} %{prefix}.base, align 8\nbr label %{prefix}.done\n{prefix}.done:\n");
 		let timing_end = |prefix: &str, slot: usize| format!("%{prefix}.clock = call i64 @recipe.clock()\n%{prefix}.base = getelementptr i8, {pointer} %contexts, i64 {slot}\n%{prefix}.prior = atomicrmw umax {pointer} %{prefix}.base, i64 %{prefix}.clock monotonic\n");
+		let barriers_start = self.layout.barriers.map(|slot| barrier_stamp(backend, "met.start", slot)).unwrap_or_default();
 		let inference_forward = self.emit_fixed_primitives(backend, matrix.is_some(), false, false)?;
 		let mut body = String::new();
 		let forward_args = format!("{pointer} %samples, {pointer} %weights, {pointer} %values, {pointer} %contexts, i32 %rows, i32 %threads, i32 %begin, i32 %end");
@@ -8357,6 +8373,7 @@ impl NativeModelIr {
 		body.push_str(&blocks.definitions);
 		body.push_str(&format!("define internal void @recipe_model_inference_forward_body({forward_args}) #1 {{\nentry:\n%tid = {thread}\n"));
 		body.push_str(&timing_start("timing.inference.start", self.layout.timing));
+		body.push_str(&barriers_start);
 		body.push_str(&prelude);
 		body.push_str(&blocks.calls);
 		body.push_str(&self.emit_last_column(backend)?);
@@ -8366,6 +8383,7 @@ impl NativeModelIr {
 			let training_forward = self.emit_fixed_primitives(backend, matrix.is_some(), false, true)?;
 			body.push_str(&format!("define internal void @recipe_model_training_forward_body({forward_args}) #3 {{\nentry:\n%tid = {thread}\n"));
 			body.push_str(&timing_start("timing.training.start", self.layout.timing));
+			body.push_str(&barriers_start);
 			body.push_str(&training_forward);
 			body.push_str(&timing_end("timing.training.end", self.layout.timing + 8));
 			body.push_str("ret void\n}\n");
@@ -8424,6 +8442,10 @@ impl NativeModelIr {
 			body.push_str("ret void\n}\n");
 		}
 		ir.push_str(&body);
+		if self.layout.barriers.is_some() {
+			// The measured barrier passes the plain one under its own argument's name, so that call stays.
+			ir = ir.replace("call void @grid_barrier(i32 %threads)", "call void @grid_barrier_measured(i32 %threads)");
+		}
 		let ir = self.specialize_lane_bodies(ir)?;
 		// A value table several decoders read is defined once.
 		let mut defined = BTreeSet::new();
@@ -14027,8 +14049,7 @@ struct AttentionBlock {
 	index: Option<Indexer>,
 	/// `attn` projects back to the input width; `attn_heads` leaves the head plane for composition.
 	project: bool,
-	/// A sliding layer attends fully only up to this many positions. Longer
-	/// contexts are rejected until the attention kernel carries the mask.
+	/// Positions a query of a sliding layer reads, itself among them. Zero reads the whole prefix.
 	window: usize,
 	/// Whether the Rope node binds one proportional-frequency factor per pair.
 	factors: bool,
@@ -15111,7 +15132,8 @@ impl Model {
 		self.head(width)
 	}
 	/// Key and query heads of the preceding `delta` block, at `width` each. Every
-	/// key head serves `heads / count` value heads.
+	/// key head serves `heads / count` value heads: value head `h` reads key head
+	/// `h % count`, as GGUF files store them.
 	pub fn keys(&self, count: usize, width: usize) -> Self {
 		self.delta_block("keys", |delta| (delta.key_heads, delta.key_width) = (count, width))
 	}
@@ -17733,6 +17755,7 @@ impl RopeSelector for RopePairs {
 /// its own.
 struct Architecture {
 	name: String,
+	sliding: SlidingDefaults,
 	rope: RopePairs,
 	delta_activation: Option<(Activation, Activation)>,
 	delta_gates: Option<(Activation, Activation)>,
@@ -17755,6 +17778,7 @@ enum PleGateChoice { SignedRootSigmoid }
 #[derive(Default)]
 struct ArchitectureDraft {
 	name: String,
+	sliding: SlidingDefaults,
 	rope: Option<RopePairs>,
 	convolution: Option<Activation>,
 	output: Option<Activation>,
@@ -17801,7 +17825,7 @@ impl ArchitectureDraft {
 				gate: match self.ple_gate.unwrap() { PleGateChoice::SignedRootSigmoid => PleGate::SignedRootSigmoid { floor_bits: self.ple_floor.unwrap(), width_scaled: self.ple_width_scaled.unwrap() } },
 			})
 		} else { None };
-		Ok(Architecture { name: self.name, rope, delta_activation: self.convolution.zip(self.output), delta_gates: self.delta_decay.zip(self.delta_write), delta_norms: self.qk_norm.zip(self.value_norm), ple_math, feed_forward_activation: self.feed_forward_activation, expert_activation: self.expert_activation, expert_scoring: self.expert_scoring, expert_renormalize: self.expert_renormalize, expert_scale: self.expert_scale, expert_shared: self.expert_shared, expert_shared_gate: self.expert_shared_gate, conventions: self.conventions })
+		Ok(Architecture { name: self.name, sliding: self.sliding, rope, delta_activation: self.convolution.zip(self.output), delta_gates: self.delta_decay.zip(self.delta_write), delta_norms: self.qk_norm.zip(self.value_norm), ple_math, feed_forward_activation: self.feed_forward_activation, expert_activation: self.expert_activation, expert_scoring: self.expert_scoring, expert_renormalize: self.expert_renormalize, expert_scale: self.expert_scale, expert_shared: self.expert_shared, expert_shared_gate: self.expert_shared_gate, conventions: self.conventions })
 	}
 }
 fn architecture_activation(value: &str) -> Result<Activation> {
@@ -17940,6 +17964,12 @@ fn architectures() -> Result<Vec<Architecture>> {
 		match key.trim() {
 			"rope-pairs" => current.rope = Some(match value { "halves" => RopePairs::Halves, "neighbours" => RopePairs::Neighbours, _ => return Err(RecipeError::new(format!("architecture {:?} has invalid rope pairing {value:?}", current.name))) }),
 			"delta-convolution" => current.convolution = Some(architecture_activation(value)?),
+			"global-attention-period" => current.sliding.period = Some(value.parse().map_err(|_| RecipeError::new("global attention period must be a positive integer"))?),
+			"sliding-rope-base" => {
+				let base = value.parse::<f64>().map_err(|_| RecipeError::new("invalid sliding rotary base"))?;
+				require(base.is_finite() && base > 0.0, "sliding rotary base must be positive and finite")?;
+				current.sliding.rope_base = Some(base);
+			}
 			"delta-output" => current.output = Some(architecture_activation(value)?),
 			"delta-decay" => current.delta_decay = Some(architecture_activation(value)?),
 			"delta-write" => current.delta_write = Some(architecture_activation(value)?),
@@ -18133,7 +18163,7 @@ impl<'a> Builder<'a> {
 			RecipeError::new(format!("architecture {architecture:?} is not in the table; the table knows {known}"))
 		})?;
 		let mut builder = Self { file, architecture, rope: row.rope, delta_activation: row.delta_activation, delta_gates: row.delta_gates, delta_norms: row.delta_norms, ple_math: row.ple_math, feed_forward_activation: row.feed_forward_activation, expert_activation: row.expert_activation, expert_scoring: row.expert_scoring, expert_renormalize: row.expert_renormalize, expert_scale: row.expert_scale, expert_shared: row.expert_shared, expert_shared_gate: row.expert_shared_gate, conventions: row.conventions.clone(), plan: Binding::default() };
-		let dimensions = builder.dimensions()?;
+		let dimensions = builder.dimensions(row.sliding)?;
 		let blocks = builder.integer("block_count")?;
 		let embedding = builder.tensor("token_embd.weight", "the embedding")?;
 		require(
@@ -18272,24 +18302,13 @@ impl<'a> Builder<'a> {
 			}
 		}
 	}
-	fn layer_booleans(&self, suffix: &str, default: bool, layers: usize) -> Result<Vec<bool>> {
-		match self.file.value(&self.key(suffix)) {
-			None => Ok(vec![default; layers]),
-			Some(GgufValue::Array(values)) => {
-				require(values.len() == layers, format!("{}.{} holds {} values for {layers} layers", self.architecture, suffix, values.len()))?;
-				values.iter().map(|value| match value { GgufValue::Bool(value) => Ok(*value), _ => Err(RecipeError::new(format!("{}.{} contains a non-boolean layer value", self.architecture, suffix))) }).collect()
-			}
-			Some(GgufValue::Bool(value)) => Ok(vec![*value; layers]),
-			Some(_) => Err(RecipeError::new(format!("{}.{} is not a boolean or boolean array", self.architecture, suffix))),
-		}
-	}
-	fn dimensions(&self) -> Result<Dimensions> {
+	fn dimensions(&self, sliding: SlidingDefaults) -> Result<Dimensions> {
 		let layers = self.integer("block_count")?;
 		let width = self.integer("embedding_length")?;
 		let heads = self.integer("attention.head_count")?;
 		let kv = self.layer_integers("attention.head_count_kv", heads, layers)?;
 		require(heads != 0 && width % heads == 0 || self.present("attention.key_length"), format!("{heads} heads do not partition a stream of {width}"))?;
-		let swa = self.layer_booleans("attention.sliding_window_pattern", false, layers)?;
+		let swa = sliding.pattern(self.file, self.architecture, layers)?;
 		let full_head = self.integer_or("attention.key_length", width / heads.max(1))?;
 		let full_value = self.integer_or("attention.value_length", full_head)?;
 		require(full_value == full_head, format!("attention keys are {full_head} wide and values {full_value}; the attention block takes one head width"))?;
@@ -18301,7 +18320,7 @@ impl<'a> Builder<'a> {
 		let swa_rope_dims = self.integer_or("rope.dimension_count_swa", full_rope_dims)?;
 		let rope_dims = swa.iter().map(|swa| if *swa { swa_rope_dims } else { full_rope_dims }).collect::<Vec<_>>();
 		let full_rope_base = if self.present("rope.freq_base") { self.file.float_at(&self.key("rope.freq_base"))? } else { 10000.0 };
-		let swa_rope_base = if self.present("rope.freq_base_swa") { self.file.float_at(&self.key("rope.freq_base_swa"))? } else { full_rope_base };
+		let swa_rope_base = sliding.base(self.file, self.architecture, full_rope_base)?;
 		let rope_base = swa.iter().map(|swa| if *swa { swa_rope_base } else { full_rope_base }).collect::<Vec<_>>();
 		let window = self.integer_or("attention.sliding_window", 0)?;
 		let shortconv = self.file.value(&self.key("shortconv.l_cache")).map(|_| self.integer("shortconv.l_cache")).transpose()?;
@@ -18871,7 +18890,38 @@ pub struct PleKeys {
 	pub eos_token_id: usize,
 	pub image_token_id: usize,
 }
+/// What an architecture fixes for sliding layers where the file is silent: the period of its full layers and the rotary base of the others.
+#[derive(Clone, Copy, Default)]
+struct SlidingDefaults {
+	period: Option<std::num::NonZeroUsize>,
+	rope_base: Option<f64>,
+}
+impl SlidingDefaults {
+	/// The sliding layers. A number in the file is a period, as in llama.cpp; the architecture's period needs a window in the file.
+	fn pattern(self, file: &Gguf, prefix: &str, layers: usize) -> Result<Vec<bool>> {
+		let key = format!("{prefix}.attention.sliding_window_pattern");
+		let every = |period: usize| (1..=layers).map(|layer| period == 0 || layer % period != 0).collect::<Vec<_>>();
+		match file.value(&key) {
+			None => {
+				let windowed = file.value(&format!("{prefix}.attention.sliding_window")).and_then(|value| value.integer()).is_some_and(|window| window > 0);
+				Ok(self.period.filter(|_| windowed).map_or_else(|| vec![false; layers], |period| every(period.get())))
+			}
+			Some(GgufValue::Array(values)) => {
+				require(values.len() == layers, format!("{key} holds {} values for {layers} layers", values.len()))?;
+				values.iter().map(|value| match value { GgufValue::Bool(value) => Ok(*value), _ => Err(RecipeError::new(format!("{key} contains a non-boolean layer value"))) }).collect()
+			}
+			Some(GgufValue::Bool(value)) => Ok(vec![*value; layers]),
+			Some(value) => value.integer().and_then(|period| usize::try_from(period).ok()).map(every).ok_or_else(|| RecipeError::new(format!("{key} is not a period, a boolean or a boolean array"))),
+		}
+	}
+	fn base(self, file: &Gguf, prefix: &str, global_base: f64) -> Result<f64> {
+		let key = format!("{prefix}.rope.freq_base_swa");
+		if file.value(&key).is_some() { file.float_at(&key) } else { Ok(self.rope_base.unwrap_or(global_base)) }
+	}
+}
 pub struct AttentionKeys {
+	/// True for each layer that uses sliding attention, in model order.
+	pub sliding_window_pattern: Vec<bool>,
 	pub compress_ratios: Vec<usize>,
 	pub indexer: IndexerKeys,
 	pub head_count: usize,
@@ -18879,6 +18929,8 @@ pub struct AttentionKeys {
 	pub key_length: usize,
 	pub value_length: usize,
 	pub layer_norm_rms_epsilon: f64,
+	/// Positions a sliding layer attends over, or zero where the file names none.
+	pub sliding_window: usize,
 }
 pub struct IndexerKeys {
 	pub head_count: usize,
@@ -18898,6 +18950,8 @@ pub struct SsmKeys {
 }
 pub struct RopeKeys {
 	pub freq_base: f64,
+	/// Sliding rotary base from the file, architecture defaults or full attention.
+	pub freq_base_swa: f64,
 	pub dimension_count: usize,
 	pub scaling: RopeScalingKeys,
 }
@@ -18920,6 +18974,7 @@ impl ArchitectureKeys {
 			_ => panic!("attention.compress_ratios must be an array"),
 		};
 		let policy = architectures().unwrap_or_else(|error| panic!("{error}")).into_iter().find(|row| row.name == prefix);
+		let sliding = policy.as_ref().map_or_else(SlidingDefaults::default, |row| row.sliding);
 		let expert_count = count("expert_count");
 		let expert_gating_func = match file.value(&format!("{prefix}.expert_gating_func")) {
 			Some(value) => value.integer().and_then(|value| usize::try_from(value).ok()).expect("expert_gating_func is invalid"),
@@ -18968,9 +19023,12 @@ impl ArchitectureKeys {
 				key_length,
 				value_length: or(count("attention.value_length"), key_length),
 				layer_norm_rms_epsilon: real("attention.layer_norm_rms_epsilon", 0.0),
+				sliding_window: count("attention.sliding_window"),
+				sliding_window_pattern: sliding.pattern(file, prefix, count("block_count")).unwrap_or_else(|error| panic!("{error}")),
 			},
 			rope: RopeKeys {
 				freq_base: real("rope.freq_base", 10000.0),
+				freq_base_swa: sliding.base(file, prefix, real("rope.freq_base", 10000.0)).unwrap_or_else(|error| panic!("{error}")),
 				dimension_count: or(count("rope.dimension_count"), key_length),
 				scaling: RopeScalingKeys {
 					factor: real("rope.scaling.factor", 1.0),
@@ -21685,7 +21743,7 @@ fn split_regions(graph: &Graph, dies: usize) -> Result<Vec<SplitRegion>> {
 			match producer.op {
 				Primitive::Elementwise | Primitive::Dconv => {}
 				Primitive::Normalize if normalize_mode(producer.argument[0]).is_ok_and(|mode| mode.per_row()) && normalize_width(producer) < producer.output.channels => widths.push(normalize_width(producer)),
-				Primitive::Delta if producer.argument[5] == 1.0 => {
+				Primitive::Delta => {
 					let (key_heads, key_width, _, width) = delta_extent(producer)?;
 					if key_width != width {
 						whole = false;
@@ -24848,7 +24906,6 @@ fn lower_delta(graph: &mut Graph, delta: DeltaBlock, config: Config) -> Result<(
 fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<BlockNormalization>) -> Result<()> {
 	let AttentionBlock { mut heads, width, mut keys, mut values, rope, yarn, index, project, window, factors, unscaled, attn_factor } = attention;
 	let ordinary_precision = graph.block_precision;
-	require(window == 0 || graph.output.length <= window, format!("attention sliding window is {window}, but this graph has {} positions; contexts beyond the window need the sliding mask", graph.output.length))?;
 	require(window == 0 || index.is_none(), "sliding attention and sparse indexing cannot share one block")?;
 	require(!unscaled || index.is_none(), "unscaled attention and sparse indexing cannot share one block")?;
 	require(heads != 0, "attention head partition is invalid")?;
@@ -25012,6 +25069,12 @@ fn lower_normalize_parameters(graph: &mut Graph, normalization: BlockNormalizati
 fn attention_blocks(node: &Node) -> usize {
 	let block = if node.argument[3] > 0.0 { node.argument[3] as usize } else { 0 };
 	if block == 0 { 0 } else { node.output.length.div_ceil(block) }
+}
+/// Positions a query of this node reads, itself among them. Zero where the block
+/// names no window or no query of this graph reaches past it.
+fn attention_window(node: &Node) -> usize {
+	let window = if node.argument[3] < 0.0 { -node.argument[3] as usize } else { 0 };
+	if window < node.output.length { window } else { 0 }
 }
 /// The indexer carries raw keys, one causal representative for each position,
 /// and one filled count for each block. Scores precede these retained regions.
@@ -26979,7 +27042,7 @@ impl NativeTape {
 				tuner.observe(&stamps);
 			}
 			if tracing() {
-				let unit = match self.program.backend { NativeBackend::Cpu(_) => "cycles", _ => "ticks" };
+				let unit = match self.program.gpu.backend { Backend::Amd => "ticks", Backend::Cpu | Backend::Nvidia => "ns" };
 				let mut line = format!("clocks window {begin}..{end} {unit}");
 				for index in 0..count {
 					let prior = if index == 0 { ticks[0] } else { node_ticks[index - 1] };
@@ -26987,6 +27050,18 @@ impl NativeTape {
 				}
 				line.push_str(&format!(" device={}", self.device_label()?));
 				trace(&line)?;
+				if let Some(slot) = self.program.artifact.layout.barriers {
+					let words = self.contexts.download_range::<i64>(slot / 8, (count + 1) * 2)?;
+					let measured = self.timing.lock().map_err(|_| RecipeError::new("node timing is poisoned"))?.measured.clone();
+					let mut line = format!("barriers window {begin}..{end} {unit}");
+					let mut prior = 0;
+					for at in measured.into_iter().map(|index| index + 1) {
+						line.push_str(&format!(" n{}:{}/{}", at - 1, words[at * 2] - words[prior * 2], words[at * 2 + 1] - words[prior * 2 + 1]));
+						prior = at;
+					}
+					line.push_str(&format!(" total:{}/{} device={}", words[prior * 2] - words[0], words[prior * 2 + 1] - words[1], self.device_label()?));
+					trace(&line)?;
+				}
 				for (index, link) in self.program.artifact.layout.links.iter().enumerate().filter_map(|(index, link)| link.map(|link| (index, link))) {
 					let node = &self.nodes[index];
 					if node.op != Primitive::Recv { continue; }
@@ -31083,8 +31158,15 @@ unsafe fn native_cpu_value<T: Copy>(arguments: &[Ptr], index: usize) -> T {
 	unsafe { *arguments[index].cast::<T>() }
 }
 
+/// The barrier of one CPU launch, and before it the words that `@grid_words`
+/// names: a traced kernel measures its arrivals there, as on a GPU.
+#[repr(C)]
+struct NativeCpuBarrier {
+	_words: [std::sync::atomic::AtomicI64; 5],
+	barrier: std::sync::Barrier,
+}
 unsafe extern "C" fn native_cpu_barrier(context: Ptr) {
-	unsafe { &*context.cast::<std::sync::Barrier>() }.wait();
+	unsafe { &*context.cast::<NativeCpuBarrier>() }.barrier.wait();
 }
 /// The CPU kernels' `@recipe.clock`: nanoseconds on the machine's monotonic
 /// clock, so a kernel's own start and end marks time its work in seconds.
@@ -31162,7 +31244,7 @@ unsafe fn launch_native_cpu_entry(forward: NativeForward, epoch: Option<NativeCp
 unsafe fn launch_native_cpu(cpu: &NativeCpuProgram, entry: NativeEntry, arguments: &[Ptr], threads: u32) -> Result<()> {
 	require(threads != 0, "native CPU worker count is empty")?;
 	let slots = arguments.iter().map(|argument| *argument as usize).collect::<Vec<_>>();
-	let barrier = std::sync::Barrier::new(threads as usize);
+	let barrier = NativeCpuBarrier { _words: [0, -1, 0, 0, 0].map(std::sync::atomic::AtomicI64::new), barrier: std::sync::Barrier::new(threads as usize) };
 	let context = ptr::from_ref(&barrier) as usize;
 	let wait = native_cpu_barrier as *const () as usize;
 	let clock = native_cpu_clock as *const () as usize;

@@ -276,6 +276,8 @@ feed-forward-activation = "silu"
 
 [architecture.gemma3]
 layer-output-scale = "optional"
+global-attention-period = "6"
+sliding-rope-base = "10000"
 attention-gate = "none"
 attention-projection = "split"
 ffn-projection = "split"
