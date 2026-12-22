@@ -17358,10 +17358,7 @@ impl Gguf {
 	/// Derives which die of `costs` computes which part of a script-defined GGUF
 	/// model, bound as `place` binds it. The dies need not be in this machine.
 	pub fn derive(&self, blocks: &Model, positions: usize, costs: &DieCosts) -> DiePlan {
-		let model = with_last_projection(blocks).for_file(self);
-		conventional_plan(self, &model)
-			.and_then(|plan| derive_bound(&Bound { file: self.clone(), blocks: model.blocks.len(), tensors: plan.tensors(), vocabulary: 0, model, plan }, positions, costs))
-			.unwrap_or_else(|error| panic!("{error}"))
+		explicit_bound(self, blocks, true).and_then(|bound| derive_bound(&bound, positions, costs)).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// Places the exact script graph with its complete ordered tensor plan. No Builder selects tensors or inserts operations.
 	pub fn place_bound(&self, model: &Model, plan: &Binding, positions: usize, split: &[usize]) -> Placed {
@@ -19022,6 +19019,12 @@ impl Infer {
 			selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices))
 		})();
 		result.unwrap_or_else(|error| panic!("{error}"))
+	}
+	/// Derives which die of `costs` computes which part of the model, bound as `place`
+	/// binds it. The dies need not be in this machine.
+	pub fn derive(&self, model: &Model, data: &Data, positions: usize, costs: &DieCosts) -> DiePlan {
+		let file = data.file.as_ref().ok_or_else(|| RecipeError::new("a derivation requires GGUF data"));
+		file.and_then(|file| derive_bound(&explicit_bound(file, model, true)?, positions, costs)).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// Supplies each prompt token's rotary axes. Generated tokens continue after the largest preceding axis.
 	pub fn positions(mut self, positions: impl AsRef<[u32]>) -> Self { self.positions = Some(positions.as_ref().to_vec()); self }
@@ -21197,7 +21200,13 @@ fn run_dies(links: &Links, tapes: &[NativeTape], begin: u32, end: u32, reached: 
 	// The die that failed says why; the others only that they did not start.
 	let refused = |run: &Result<()>| run.as_ref().is_err_and(|error| error.to_string().contains(START_REFUSED));
 	let (stopped, ended): (Vec<_>, Vec<_>) = runs.into_iter().partition(refused);
-	ended.into_iter().chain(stopped).collect()
+	ended.into_iter().chain(stopped).collect::<Result<()>>()?;
+	if tracing() {
+		for (die, tape) in tapes.iter().enumerate() {
+			trace(&format!("die window die={die} device={} positions={begin}..{end} window_seconds={:.9}", tape.device_label()?, f64::from_bits(tape.last_device_seconds.load(Ordering::Acquire))))?;
+		}
+	}
+	Ok(())
 }
 /// The whole output of a tensor split over `tapes`, in channel order: `read`
 /// takes each die's rows of it, until the dies read make it whole.
