@@ -19,6 +19,7 @@ fn field(bundle: &Path, name: &str) -> Vec<String> {
 }
 fn size(values: &[f64]) -> f64 { values.iter().map(|value| value * value).sum::<f64>().sqrt() }
 fn gradient(model: &Model, data: &Data, rate: f64, bundle: &Path) -> Vec<Vec<f64>> {
+	std::fs::remove_file(bundle).ok();
 	recipe.train().seed(17).lr(rate).epochs(1).save(bundle).run(model, data);
 	let mut moments = field(bundle, "moments").iter().flat_map(|line| line.split_whitespace()).map(|value| value.parse::<f64>().unwrap()).collect::<Vec<_>>();
 	field(bundle, "tensor").iter().map(|tensor| moments.drain(..tensor.split(' ').nth(1).unwrap().parse::<usize>().unwrap()).collect::<Vec<_>>()).collect()
@@ -77,6 +78,7 @@ fn main() {
 			let first = gradient(&model, &data, 0.5, &bundle);
 			if wide.is_empty() { wide = first.clone(); }
 			for stop in [1.0, 0.0] {
+				std::fs::remove_file(&bundle).ok();
 				let report = recipe.train().seed(17).lr(0.5).stop(stop).epochs(400).save(&bundle).run(&model, &data);
 				let mut worst = 0.0f64;
 				for x in [-8.0, 0.0, 7.875] { worst = worst.max((recipe.predict(&bundle, &[x * scale])[0] / scale - 3.0 * x - 7.0).abs()); }

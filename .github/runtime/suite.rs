@@ -428,6 +428,12 @@ fn bundle_field(bundle: &Path, field: &str) -> Vec<String> {
 	document.lines().filter_map(|line| line.trim().strip_prefix(field)?.strip_prefix(' ')).map(str::to_owned).collect()
 }
 
+/// Trains one epoch into a new bundle. An existing bundle would stay when its loss is lower.
+fn save_first_epoch(model: &Model, data: &Data, bundle: &Path) -> TrainingReport {
+	if bundle.exists() { std::fs::remove_file(bundle).expect("cannot remove an earlier bundle"); }
+	recipe.train().seed(SEED).epochs(1).save(bundle).run(model, data)
+}
+
 /// The gradient of a bundle saved after one epoch, tensor by tensor. The optimizer's
 /// first moment is then the gradient times one constant, in the accumulator's precision.
 fn saved_gradient(bundle: &Path) -> Vec<Vec<f64>> {
@@ -502,7 +508,7 @@ fn contract(name: &str, root: &Path, work: &Path) {
 		"sharded-fp16" | "sharded-bf16" => {
 			let model = recipe.model().no(bias).layer(1);
 			let model = if name.ends_with("bf16") { model.bf(16) } else { model.fp(16) };
-			let trained = recipe.train().seed(SEED).epochs(1).save(shard_bundle(work, name, selected_devices().len())).run(&model.loss(mse), &features());
+			let trained = save_first_epoch(&model.loss(mse), &features(), &shard_bundle(work, name, selected_devices().len()));
 			println!("trained on {}", trained.memory.iter().filter(|line| !line.contains("memory: input 0 bytes")).count());
 		}
 		_ => {
@@ -582,7 +588,7 @@ fn check_narrow_backward(report: &mut Report, work: &Path) {
 	] {
 		let measure = |format: &str| {
 			let (model, bundle) = (sequence_model(family, format), work.join(format!("{family}-{format}.ogdl")));
-			recipe.train().seed(SEED).epochs(1).save(&bundle).run(&model, &data);
+			save_first_epoch(&model, &data, &bundle);
 			let trained = recipe.train().seed(SEED).lr(0.02).stop(0.0).epochs(200).run(&model, &data);
 			(saved_gradient(&bundle), trained.final_loss() / trained.initial_loss())
 		};
