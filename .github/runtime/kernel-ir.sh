@@ -1,105 +1,47 @@
 #!/bin/bash
-# Assembles, call-checks and compiles every kernel module build.rs generates, for each target and precision.
-# The runtime appends a few definitions per model; each is declared from its first call site, and only when recipe.rs defines it.
-# Usage: kernel-ir.sh <build out directory> <recipe.rs> <Cargo.toml>
-set -u
-out=$1
-recipe=$2
-manifest=$3
+# Run branch of issue #1092, never merged: compile time and logits with one function for each block and for each distinct block.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$PWD
+base=2019a68c9565406f21b500bc5a82d446b7d14a28
 work=$(mktemp -d)
-fail=0
-
-value() { sed -n "s/^$1 *= *\([0-9]*\).*/\1/p" "$manifest" | head -1; }
-register_m=$(value contraction-register-m)
-register_n=$(value contraction-register-n)
-fragment_k=$(value contraction-fragment-k)
-chunk_k=$(value contraction-chunk-k)
-
-# Opaque pointers let a call with the wrong argument count or types pass llvm-as; a device then faults on it.
-cat > "$work/calls.rb" <<'RUBY'
-text = File.read(ARGV[0]).lines.map { |l| l.sub(/;.*$/, "") }.join
-ATTRIBUTES = /\b(nocapture|readonly|writeonly|readnone|noalias|nonnull|nounwind|inreg|zeroext|signext|immarg|align \d+|dereferenceable\(\d+\)|noundef)\b/
-def split_top(text)
-	parts, depth, current = [], 0, +""
-	text.each_char do |c|
-		depth += 1 if "(<{[".include?(c)
-		depth -= 1 if ")>}]".include?(c)
-		if c == "," && depth == 0
-			parts << current
-			current = +""
-		else
-			current << c
-		end
-	end
-	parts << current unless current.strip.empty? && parts.empty?
-	parts.map { |p| p.strip.gsub(/\s+/, " ") }
-end
-signatures = {}
-text.scan(/^(?:define|declare) ([^@\n]*?)@([\w.$]+)\(((?:[^()]|\([^()]*\))*)\)/m) do |ret, name, params|
-	next if params.include?("...")
-	signatures[name] = [ret.gsub(/\b(internal|dso_local|private|linkonce_odr|noundef|hidden|nounwind)\b/, "").gsub(/\s+/, " ").strip,
-		split_top(params).map { |p| p.gsub(ATTRIBUTES, "").gsub(/\s+/, " ").strip.sub(/ %[\w.$]+\z/, "") }]
-end
-problems = 0
-text.scan(/\b(?:call|invoke) ((?:[\w.]+ )*?)((?:<[^>]*>|\{[^}]*\}|[\w.]+(?: addrspace\(\d+\))?\*?)) @([\w.$]+)\(((?:[^()]|\([^()]*\))*)\)/m) do |_, ret, name, args|
-	signature = signatures[name] or next
-	given = split_top(args).map { |a| a.gsub(ATTRIBUTES, "").gsub(/\s+/, " ").strip.sub(/ (%[\w.$]+|-?[\w.+\-]+|true|false|null|poison|undef|zeroinitializer)\z/, "") }
-	if given.size != signature[1].size
-		puts "#{name}: call passes #{given.size} arguments, definition takes #{signature[1].size}"
-		problems += 1
-		next
-	end
-	given.zip(signature[1]).each_with_index do |(g, e), i|
-		next if g == e
-		puts "#{name}: argument #{i + 1} is #{g}, definition takes #{e}"
-		problems += 1
-	end
-	if ret.strip != signature[0]
-		puts "#{name}: call returns #{ret.strip}, definition returns #{signature[0]}"
-		problems += 1
-	end
-end
-exit(problems.zero? ? 0 : 1)
-RUBY
-
-count=0
-for file in "$out"/recipe-*.ll; do
-	name=$(basename "$file" .ll)
-	case $name in recipe-cpu*) body='#1';; *) body='#3';; esac
-	sed -e "s/RECIPE_WORKGROUP_SIZE/256/g;s/RECIPE_REGISTER_COUNT/$((register_m * register_n))/g;s/RECIPE_REGISTER_M/$register_m/g;s/RECIPE_REGISTER_N/$register_n/g;s/RECIPE_FRAGMENT_K/$fragment_k/g;s/RECIPE_CHUNK_K/$chunk_k/g;s/RECIPE_CHUNK_VALUES/$chunk_k/g;s/RECIPE_CHUNK_BIAS_VALUES/$register_n/g;s/RECIPE_SCRATCH_ROW_MASK/1023/g;s/RECIPE_SCRATCH_ROW_CLEAR/-1024/g;s/RECIPE_GRADIENT_SCRATCH_BASE/0/g" -e "s/RECIPE_CONTRACTION_BODY/$body/g" "$file" > "$work/module.ll"
-	declared=" "
-	while :; do
-		message=$(llvm-as "$work/module.ll" -o "$work/module.bc" 2>&1) && break
-		symbol=$(printf '%s\n' "$message" | sed -n "s/.*use of undefined value '@\([^']*\)'.*/\1/p" | head -1)
-		case $declared in *" $symbol "*) symbol=;; esac
-		if [ -z "$symbol" ] || ! grep -F "@$symbol(" "$recipe" | grep -q define; then
-			printf '== %s\n%s\n' "$name" "$(printf '%s\n' "$message" | head -3)"
-			fail=1
-			continue 2
-		fi
-		call=$(grep -m1 -o "call [^@]*@$symbol([^)]*)" "$work/module.ll")
-		ret=$(printf '%s' "$call" | sed "s/^call \(.*\) @.*/\1/")
-		args=$(printf '%s' "$call" | sed "s/.*@$symbol(\(.*\))/\1/" | awk -F', ' '{ for (i = 1; i <= NF; i++) { n = split($i, w, " "); t = ""; for (j = 1; j < n; j++) t = t (j > 1 ? " " : "") w[j]; printf "%s%s", (i > 1 ? ", " : ""), t } }')
-		printf 'declare %s @%s(%s)\n' "$ret" "$symbol" "$args" >> "$work/module.ll"
-		declared="$declared$symbol "
+mkdir -p "$work/murky/data" "$root/evidence/ir"
+tar -cf - --exclude=./target --exclude=./data --exclude=./evidence . | tar -xf - -C "$work/murky"
+curl -fsSL -o "$work/murky/recipe.rs" "https://raw.githubusercontent.com/nm-z/recipe-dev/$base/recipe.rs" || exit 2
+diff "$work/murky/recipe.rs" recipe.rs | wc -l
+(cd "$work/murky" && cargo build --release --lib --bin recipe 2>&1 | tail -n 2) || exit 2
+fetch() { curl -fsSL --retry 5 -o "$work/$1.gguf" "https://huggingface.co/$2" && echo "$3  $work/$1.gguf" | sha256sum -c; }
+fetch qwen3 unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf e150ed544dfe6016930c026a93913a5e3184181ebfe6ab2223ae01dd0491784c || exit 2
+fetch qwen3.5 unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517 || exit 2
+printf 'The capital of France is' > "$work/prompt"
+echo "$(nproc) processors, $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1)"
+# The compiler Recipe starts, with its time and a copy of the module it reads.
+real=$(readlink -f /usr/bin/clang)
+rm /usr/bin/clang
+cat > /usr/bin/clang <<W
+#!/bin/bash
+start=\$(date +%s%N)
+$real "\$@"
+code=\$?
+last=\${!#}
+case \$last in *.ll) echo "\$(( (\$(date +%s%N) - start) / 1000000 )) ms, \$(stat -c %s "\$last") bytes, \$(grep -c '^define internal void @recipe_model_block' "\$last") block functions, \$(grep -c '^call void @recipe_model_block' "\$last") block calls" >> "\$CLANG_LOG"; cp "\$last" "\$CLANG_LOG.ll" ;; esac
+exit \$code
+W
+chmod +x /usr/bin/clang
+one() { # NAME TREE MODEL
+	rm -rf ~/.cache/recipe/native
+	export CLANG_LOG=$work/$1.clang
+	RECIPE_CORPUS_GGUF=$work/$3.gguf RECIPE_CORPUS_STEPS=96 RECIPE_CORPUS_NODES=$work/$1.nodes RECIPE_REFERENCE_WRITE=$work/$1.record \
+		RNJ_PROMPT_FILE=$work/prompt RNJ_RAW_PROMPT=1 RECIPE_FORCE_CPU=1 \
+		"$2/target/release/recipe" run "$here/corpus.rs" --device cpu --ctx 128 > "$work/$1.log" 2>&1 || { echo "$1 failed"; tail -n 20 "$work/$1.log"; cp "$CLANG_LOG.ll" "$root/evidence/ir/$1.ll"; return 1; }
+	printf '%s\t%s\t%s\t%s\n' "$1" "$(tr '\n' ';' < "$CLANG_LOG")" "$(sed -n 's/^speed\t//p' "$work/$1.log")" "$(sha256sum "$work/$1.record" | cut -c1-16)"
+}
+for model in qwen3 qwen3.5; do
+	for round in 1 2; do
+		one "$model-murky-$round" "$work/murky" "$model"
+		one "$model-shared-$round" "$root" "$model"
 	done
-	if ! message=$(ruby "$work/calls.rb" "$work/module.ll"); then
-		printf '== %s (calls)\n%s\n' "$name" "$(printf '%s\n' "$message" | head -5)"
-		fail=1
-	fi
-	case $name in
-		recipe-amd-gfx12*) target="-mcpu=gfx1200";;
-		recipe-amd-gfx11*) target="-mcpu=gfx1100";;
-		recipe-amd*) target="-mcpu=gfx900";;
-		recipe-nvidia*) target="-mcpu=sm_70";;
-		*) target=;;
-	esac
-	if ! message=$(llc -O1 $target "$work/module.bc" -filetype=null 2>&1); then
-		printf '== %s (llc)\n%s\n' "$name" "$(printf '%s\n' "$message" | head -4)"
-		fail=1
-	fi
-	count=$((count + 1))
+	for tree in murky shared; do gzip -9 < "$work/$model-$tree-1.clang.ll" > "$root/evidence/ir/$model-$tree.ll.gz"; done
+	cmp "$work/$model-murky-1.record" "$work/$model-shared-1.record" && echo "$model: the logits are equal bit for bit"
 done
-echo "kernel modules checked: $count"
-[ "$count" -gt 0 ] || fail=1
-exit $fail
+rm /usr/bin/clang && ln -s "$real" /usr/bin/clang

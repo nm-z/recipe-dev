@@ -2549,12 +2549,14 @@ struct NodePlan {
 	weight_offset: usize,
 	gradient_offset: usize,
 	packed: bool,
+	/// The first node every table that selects by node number treats as this one.
+	twin: usize,
 }
 
 impl NodePlan {
 	/// The decoder selector a consuming kernel passes back, or zero for a dense node.
-	fn decode(&self, index: usize) -> usize {
-		if self.packed { index + 1 } else { 0 }
+	fn decode(&self) -> usize {
+		if self.packed { self.twin + 1 } else { 0 }
 	}
 }
 
@@ -2882,9 +2884,36 @@ impl NativeModelIr {
 				requantize,
 				weight_offset: weight_offsets[index],
 				packed: kept,
+				twin: index,
 			});
 		}
-		Ok(Self { graph: graph.clone(), layout, precision, variants, rows, schedule, plans, storage_bytes, inference })
+		let mut model = Self { graph: graph.clone(), layout, precision, variants, rows, schedule, plans, storage_bytes, inference };
+		// Kernels that select by node number take the same path for two nodes that
+		// agree in all of this, so both pass the first one's number and equal
+		// blocks get equal code.
+		let tail = model.tail_start();
+		let mut first = HashMap::new();
+		for index in 0..model.plans.len() {
+			let NodePlan { node, stored, packed, .. } = &model.plans[index];
+			let weight = stored.as_ref().map(|weight| (weight.format_segments().iter().map(|(format, count)| (format.0, *count)).collect::<Vec<_>>(), weight.count, weight.bytes.len(), weight.codebook.iter().map(|value| value.to_bits()).collect::<Vec<_>>()));
+			let key = format!(
+				"{:?}",
+				(
+					(node.op as i32, node.input, node.output, node.parameters, node.argument.map(f64::to_bits), node.shard),
+					(model.variant(node), node.precision, node.int_bits, node.int_step, tail.is_some_and(|tail| index > tail)),
+					(packed, weight, model.run_key(index)),
+				)
+			);
+			let twin = *first.entry(key).or_insert(index);
+			model.plans[index].twin = twin;
+		}
+		Ok(model)
+	}
+	/// The projection after the last attention, behind which an inference graph
+	/// computes its last row alone.
+	fn tail_start(&self) -> Option<usize> {
+		let attention = self.plans.iter().rposition(|plan| plan.node.op == Primitive::Attention)?;
+		self.plans.iter().enumerate().position(|(index, plan)| index > attention && plan.node.op == Primitive::Contraction)
 	}
 	/// The suffix on every template symbol a node calls: empty for the run's own
 	/// arithmetic, the variant's suffix for any other.
@@ -4595,7 +4624,7 @@ impl NativeModelIr {
 							"call void @convolution_int8_body{v}({pointer} {source}, {pointer} {weights}, {pointer} {output}, i64 {wide}, i64 {row}, i32 {length}, i32 {filters}, i32 {positions}, i32 {kernel}, i32 {terms}, i32 {step}, i32 {decode}, i1 {bias}, i1 {relu})\n",
 							source = pointers.source, weights = pointers.weights, output = pointers.value,
 							row = node.input.elements(), length = node.input.length, filters = node.output.channels, positions = node.output.length,
-							step = node.int_step, decode = plan.decode(index), bias = node.argument[2] == 0.0, relu = node.argument[1] == 1.0,
+							step = node.int_step, decode = plan.decode(), bias = node.argument[2] == 0.0, relu = node.argument[1] == 1.0,
 						));
 					})?;
 					ir.push_str(barrier(backend));
@@ -4610,9 +4639,9 @@ impl NativeModelIr {
 				{
 					let rows = node.shard.rows.local(node.output.channels);
 					// Each part: its decoder key, dispatch id, first row, rows, and first byte.
-					let parts = match &segments[index] {
+					let parts = match &segments[plan.twin] {
 						Some(segments) => segments.iter().map(|segment| (segment.format.name.to_owned(), segment.id, segment.row, segment.rows, segment.bytes)).collect::<Vec<_>>(),
-						None => vec![(key.clone(), index + 1, 0, rows, 0)],
+						None => vec![(key.clone(), plan.twin + 1, 0, rows, 0)],
 					};
 					let (pointer, ty) = (pointer_type(backend), self.node_precision(node).model_type);
 					let scratch = self.split_scratch_name(backend, index);
@@ -4643,7 +4672,7 @@ impl NativeModelIr {
 							out_length = node.output.length,
 							bias = node.argument[2] == 0.0,
 							relu = node.argument[1] == 1.0,
-							decode = plan.decode(index),
+							decode = plan.decode(),
 							row_first = node.shard.rows.first,
 							row_period = node.shard.rows.period,
 							row_share = node.shard.rows.count,
@@ -4660,7 +4689,7 @@ impl NativeModelIr {
 							in_first = node.shard.terms.first,
 							in_period = node.shard.terms.period,
 							in_share = node.shard.terms.count,
-							decode = plan.decode(index),
+							decode = plan.decode(),
 							source = pointers.source,
 							terms = node.shard.terms.local(node.input.channels),
 							in_length = node.input.length,
@@ -4683,7 +4712,7 @@ impl NativeModelIr {
 						"call void @contraction_forward_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {source}, i32 %rows, i32 {in_channels}, i32 {in_length}, i32 {out_channels}, i32 {out_length}, i32 {begin}, i32 {span}, i32 {kernel}, i1 {bias}, i1 {relu}, i1 false, i1 false, i1 false, i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, i64 0, i32 {decode} )\n",
 						pointer = pointer_type(backend),
 						bias = node.argument[2] == 0.0,
-						decode = plan.decode(index),
+						decode = plan.decode(),
 						source = pointers.source,
 						weights = pointers.weights,
 						value = pointers.value,
@@ -4841,11 +4870,11 @@ impl NativeModelIr {
 						in_first = node.shard.terms.first,
 						in_period = node.shard.terms.period,
 						in_share = node.shard.terms.count,
-						node = index + 1,
+						node = plan.twin + 1,
 						scratch_gep = self.split_scratch_gep(backend, index),
 						scratch = self.split_scratch_name(backend, index),
 						pointer = pointer_type(backend),
-						decode = plan.decode(index),
+						decode = plan.decode(),
 						source = pointers.source,
 						routing = pointers.second,
 						weights = pointers.weights,
@@ -4872,7 +4901,7 @@ impl NativeModelIr {
 						ir.push_str(&format!(
 							"call void @expert_in_forward_body{v}( {pointer} {source}, {pointer} {routing}, {pointer} {weights}, {pointer} {value}, i64 {wide}, i32 {channels}, i32 {length}, i32 {hidden}, i32 {experts}, i32 {top}, i32 {decode} )\n",
 							pointer = pointer_type(backend),
-							decode = plan.decode(index),
+							decode = plan.decode(),
 							source = pointers.source,
 							routing = pointers.second,
 							weights = pointers.weights,
@@ -4912,7 +4941,7 @@ impl NativeModelIr {
 					emit_runtime_window_loop(&mut ir, index, "dconv", node.output, &window, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @dconv_window_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, i64 {wide}, i32 {channels}, i32 {length}, i32 {kernel}, i32 {dilation}, i32 {decode}, i1 %n{index}.dconv.fresh )\n",
-							pointer = pointer_type(backend), decode = plan.decode(index), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context,
+							pointer = pointer_type(backend), decode = plan.decode(), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context,
 							channels = node.output.channels, length = node.output.length
 						));
 					})?;
@@ -4940,7 +4969,7 @@ impl NativeModelIr {
 					emit_runtime_window_loop(&mut ir, index, "dconv", node.output, &window, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @dconv_forward_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, i64 {wide}, i32 {channels}, i32 {length}, i32 {kernel}, i32 {dilation}, i32 {decode} )\n",
-							pointer = pointer_type(backend), decode = plan.decode(index), source = pointers.source, weights = pointers.weights, value = pointers.value,
+							pointer = pointer_type(backend), decode = plan.decode(), source = pointers.source, weights = pointers.weights, value = pointers.value,
 							channels = node.output.channels, length = node.output.length, kernel = node.argument[0], dilation = node.argument[1]
 						));
 					})?;
@@ -4956,7 +4985,7 @@ impl NativeModelIr {
 					} else {
 						require(stages == 0, "staged recurrent bodies require the generic body emitter")?;
 						let tiles = self.emit_schedule_words(backend, index, &format!("n{index}.schedule"), 0, 3, &mut ir)?;
-						ir.push_str(&format!("call void @scan_forward_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, i32 %rows, i32 {in_channels}, i32 {in_length}, i32 {out_channels}, i32 {begin}, i32 {span}, i32 {gates}, i1 {bias}, i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, i64 0, i32 {decode}, i1 {coded}, i32 {cell} )\n", decode = plan.decode(index), coded = coded, cell = cell, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, in_channels = node.input.channels, in_length = node.input.length, out_channels = node.output.channels, gates = integer_argument(node.argument[0], "scan gates")?, bias = node.argument[2] == 0.0, tile_m = tiles[0], tile_n = tiles[1], tile_k = tiles[2]));
+						ir.push_str(&format!("call void @scan_forward_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, i32 %rows, i32 {in_channels}, i32 {in_length}, i32 {out_channels}, i32 {begin}, i32 {span}, i32 {gates}, i1 {bias}, i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, i64 0, i32 {decode}, i1 {coded}, i32 {cell} )\n", decode = plan.decode(), coded = coded, cell = cell, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, in_channels = node.input.channels, in_length = node.input.length, out_channels = node.output.channels, gates = integer_argument(node.argument[0], "scan gates")?, bias = node.argument[2] == 0.0, tile_m = tiles[0], tile_n = tiles[1], tile_k = tiles[2]));
 					}
 					ir.push_str(barrier(backend));
 				}
@@ -5096,7 +5125,7 @@ impl NativeModelIr {
 						ir.push_str(&format!(
 							"call void @expert_out_forward_body{v}( {pointer} {source}, {pointer} {routing}, {pointer} {weights}, {pointer} {value}, i64 {wide}, i32 {channels}, i32 {length}, i32 {hidden}, i32 {experts}, i32 {top}, i32 {decode} )\n",
 							pointer = pointer_type(backend),
-							decode = plan.decode(index),
+							decode = plan.decode(),
 							source = pointers.source,
 							routing = pointers.second,
 							weights = pointers.weights,
@@ -5244,7 +5273,7 @@ impl NativeModelIr {
 							first: &first,
 							second: second_operand,
 							weights: &pointers.weights,
-							decode: plan.decode(index),
+							decode: plan.decode(),
 							prefix: &prefix,
 							literal: &literal,
 							channel,
@@ -5759,7 +5788,7 @@ impl NativeModelIr {
 							first: &first,
 							second: second_operand,
 							weights: &pointers.weights,
-							decode: plan.decode(index),
+							decode: plan.decode(),
 							prefix: &prefix,
 							literal: &literal,
 							channel,
@@ -5779,7 +5808,7 @@ impl NativeModelIr {
 							first: &first,
 							second: second_operand,
 							weights: &pointers.weights,
-							decode: plan.decode(index),
+							decode: plan.decode(),
 							prefix: &prefix,
 							literal: &literal,
 							channel,
@@ -7577,8 +7606,7 @@ impl NativeModelIr {
 		// inference graph. llama.cpp keeps only the batch's last row from there
 		// on and takes it through its gemv, so a 256-step Q4_K sum in the tail
 		// folds that row's blocks whole whatever the batch length.
-		let last_attention = self.plans.iter().rposition(|plan| plan.node.op == Primitive::Attention);
-		let projection = last_attention.and_then(|attention| self.plans.iter().enumerate().position(|(index, plan)| index > attention && plan.node.op == Primitive::Contraction));
+		let projection = self.tail_start();
 		let mut tail_arms = String::new();
 		if self.inference {
 			for (index, plan) in self.plans.iter().enumerate() {
@@ -9017,10 +9045,64 @@ struct BlockFunctions {
 	definitions: String,
 	calls: String,
 }
-/// Every block of an inference pass as its own function, so a deep model
-/// compiles in time linear in its blocks rather than as one function whose
-/// optimization grows faster than its length. The windows before the first
-/// block stay in the caller; each block takes the ones it reads.
+/// Numbers the nodes of one block's code from zero in the order it names them.
+fn rename_nodes(code: &str, names: &mut HashMap<String, usize>) -> String {
+	let (bytes, mut out, mut at) = (code.as_bytes(), String::with_capacity(code.len()), 0);
+	let name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_');
+	while at < bytes.len() {
+		let end = at + 1 + bytes[at + 1..].iter().take_while(|byte| name(**byte)).count();
+		// A local name or a label: `%n12.sum`, or `n12.loop:` at the start of a line.
+		let start = at + usize::from(bytes[at] == b'%');
+		let local = bytes[at] == b'%' || (name(bytes[at]) && (at == 0 || bytes[at - 1] == b'\n') && bytes.get(end) == Some(&b':'));
+		if !local {
+			let next = if name(bytes[at]) { end } else { (at + 1..bytes.len()).find(|next| code.is_char_boundary(*next)).unwrap_or(bytes.len()) };
+			out.push_str(&code[at..next]);
+			at = next;
+			continue;
+		}
+		out.push_str(&code[at..start]);
+		for (index, part) in code[start..end].split('.').enumerate() {
+			if index != 0 {
+				out.push('.');
+			}
+			if part.strip_prefix('n').is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())) {
+				let next = names.len();
+				out.push_str(&format!("n{}", names.entry(part.to_owned()).or_insert(next)));
+			} else {
+				out.push_str(part);
+			}
+		}
+		at = end;
+	}
+	out
+}
+/// Splits block code at the byte offsets of its `getelementptr i8` addresses:
+/// the text around them, and each offset with the pointer it counts from.
+fn split_offsets(code: &str) -> (Vec<String>, Vec<(String, i64)>) {
+	let (mut text, mut offsets, mut from) = (vec![String::new()], Vec::new(), 0);
+	for line in code.split_inclusive('\n') {
+		let body = line.trim_end_matches('\n');
+		let address = body.split_once(" = getelementptr ").map(|(_, rest)| rest.strip_prefix("inbounds ").unwrap_or(rest)).and_then(|rest| rest.strip_prefix("i8, "));
+		if let Some((base, digits)) = address.and_then(|rest| rest.rsplit_once(", i64 ")) && let Ok(offset) = digits.parse::<i64>() {
+			let at = from + body.len() - digits.len();
+			let start = from;
+			if let Some(last) = text.last_mut() { last.push_str(&code[start..at]); }
+			text.push(line[body.len()..].to_owned());
+			offsets.push((base.to_owned(), offset));
+		} else if let Some(last) = text.last_mut() {
+			last.push_str(line);
+		}
+		from += line.len();
+	}
+	(text, offsets)
+}
+/// Every distinct block of an inference pass as one function, so a deep model
+/// compiles in time linear in its distinct blocks rather than as one function
+/// whose optimization grows faster than its length. Blocks that differ only in
+/// node numbers and byte offsets call the same function: offsets that move
+/// together from block to block take one argument, and the function adds their
+/// distance. The windows before the first block stay in the caller; each block
+/// takes the ones it reads.
 fn block_functions(pass: &str, forward_args: &str) -> Result<(String, BlockFunctions)> {
 	let mut parts = pass.split(BLOCK_MARK);
 	let prelude = parts.next().unwrap_or_default().to_owned();
@@ -9039,7 +9121,8 @@ fn block_functions(pass: &str, forward_args: &str) -> Result<(String, BlockFunct
 		types.insert(name.trim().to_owned(), ty.trim_end_matches(',').to_owned());
 	}
 	let base = ["%samples", "%weights", "%values", "%contexts", "%rows", "%threads", "%begin", "%end", "%tid"];
-	let (mut definitions, mut calls) = (String::new(), String::new());
+	struct Member { taken: Vec<(String, String)>, offsets: Vec<(String, i64)> }
+	let (mut order, mut groups) = (Vec::new(), HashMap::<(Vec<String>, String), (usize, String, Vec<Member>)>::new());
 	for part in parts {
 		let (block, code) = part.split_once('\n').unwrap_or((part, ""));
 		// Values the block defines, and its labels, which branches name with a %.
@@ -9054,11 +9137,53 @@ fn block_functions(pass: &str, forward_args: &str) -> Result<(String, BlockFunct
 			let ty = types.get(name).ok_or_else(|| RecipeError::new(format!("block {block} reads {name} from another block")))?;
 			taken.push((name.to_owned(), ty.clone()));
 		}
-		let parameters = taken.iter().map(|(name, ty)| format!(", {ty} {name}")).collect::<String>();
-		definitions.push_str(&format!("define internal void @recipe_model_block{block}({forward_args}, i32 %tid{parameters}) #3 {{\nentry:\n{code}ret void\n}}\n"));
-		// The caller holds the same typed names, so its arguments read as the parameters.
-		calls.push_str(&format!("call void @recipe_model_block{block}({forward_args}, i32 %tid{parameters})\n"));
+		let mut names = HashMap::new();
+		let (text, offsets) = split_offsets(&rename_nodes(code, &mut names));
+		let parameters = rename_nodes(&taken.iter().map(|(name, ty)| format!(", {ty} {name}")).collect::<String>(), &mut names);
+		let count = groups.len();
+		let (group, _, members) = groups.entry((text, parameters)).or_insert_with(|| (count, block.to_owned(), Vec::new()));
+		order.push((*group, members.len()));
+		members.push(Member { taken, offsets });
 	}
+	let mut groups = groups.into_iter().collect::<Vec<_>>();
+	groups.sort_by_key(|(_, (group, ..))| *group);
+	let mut definitions = String::new();
+	// The offsets each group passes, as positions in its members' lists.
+	let mut passed = Vec::with_capacity(groups.len());
+	for ((text, parameters), (_, block, members)) in &groups {
+		let (mut arguments, mut entry, mut body) = (Vec::new(), String::new(), text[0].clone());
+		for (position, rest) in text[1..].iter().enumerate() {
+			let distance = |other: usize| {
+				let mut distances = members.iter().map(|member| member.offsets[position].1 - member.offsets[other].1);
+				let first = distances.next()?;
+				(members[0].offsets[position].0 == members[0].offsets[other].0 && distances.all(|distance| distance == first)).then_some(first)
+			};
+			let offset = members[0].offsets[position].1;
+			if members.iter().all(|member| member.offsets[position].1 == offset) {
+				body.push_str(&offset.to_string());
+			} else if let Some((argument, distance)) = arguments.iter().enumerate().find_map(|(argument, other)| distance(*other).map(|distance| (argument, distance))) {
+				if distance == 0 {
+					body.push_str(&format!("%offset{argument}"));
+				} else {
+					entry.push_str(&format!("%offset.at{position} = add i64 %offset{argument}, {distance}\n"));
+					body.push_str(&format!("%offset.at{position}"));
+				}
+			} else {
+				body.push_str(&format!("%offset{}", arguments.len()));
+				arguments.push(position);
+			}
+			body.push_str(rest);
+		}
+		let offsets = (0..arguments.len()).map(|argument| format!(", i64 %offset{argument}")).collect::<String>();
+		definitions.push_str(&format!("define internal void @recipe_model_block{block}({forward_args}, i32 %tid{parameters}{offsets}) #3 {{\nentry:\n{entry}{body}ret void\n}}\n"));
+		passed.push(arguments);
+	}
+	let calls = order.iter().map(|(group, member)| {
+		let (_, (_, block, members)) = &groups[*group];
+		let taken = members[*member].taken.iter().map(|(name, ty)| format!(", {ty} {name}")).collect::<String>();
+		let offsets = passed[*group].iter().map(|position| format!(", i64 {}", members[*member].offsets[*position].1)).collect::<String>();
+		format!("call void @recipe_model_block{block}({forward_args}, i32 %tid{taken}{offsets})\n")
+	}).collect();
 	Ok((prelude, BlockFunctions { definitions, calls }))
 }
 /// The bytes before a tensor split's exchange planes: one flag per die, each
