@@ -1,0 +1,93 @@
+# The eight GM204 dies of one machine, measured on October 13, 2026 with the
+# model's own transfer kernels and a weight stream, as rows of DieCosts.
+# die: free bytes less the reserve.
+# rate: 4.45 us and 127 GB/s for a kernel that reads weights, 2.6 us for one
+# that reads none, four of those for an attention.
+# link: half a ping-pong round trip, measured on one pair of each kind (one
+# board, two boards, a board behind the chipset), and 3.6 us until the receiver
+# has seen the value. The seconds per byte are the slope between two message
+# sizes: of nv3 and nv4 their own, of the other pairs of nv0..nv5 the mean of all
+# 15, and to and from nv6 and nv7 that of nv3 and nv7, the one pair on record.
+die	nv0	8316780544
+die	nv1	8316780544
+die	nv2	7781548032
+die	nv3	7781548032
+die	nv4	8316780544
+die	nv5	8316780544
+die	nv6	5865782272
+die	nv7	8316780544
+rate	*	contraction	4.45e-6	7.874e-12
+rate	*	expert_in	4.45e-6	7.874e-12
+rate	*	expert_out	4.45e-6	7.874e-12
+rate	*	gather	4.45e-6	7.874e-12
+rate	*	lookup	4.45e-6	7.874e-12
+rate	*	delta	4.45e-6	7.874e-12
+rate	*	pool	2.6e-6	0
+rate	*	scan	2.6e-6	0
+rate	*	elementwise	2.6e-6	0
+rate	*	normalize	2.6e-6	0
+rate	*	rope	2.6e-6	0
+rate	*	expand	2.6e-6	0
+rate	*	read	2.6e-6	0
+rate	*	outer	2.6e-6	0
+rate	*	topk	2.6e-6	0
+rate	*	dconv	2.6e-6	0
+rate	*	fold	2.6e-6	0
+rate	*	last	2.6e-6	0
+rate	*	attention	1.04e-5	0
+link	nv0	nv1	4.560e-06	1.105e-10
+link	nv0	nv2	5.690e-06	1.105e-10
+link	nv0	nv3	5.690e-06	1.105e-10
+link	nv0	nv4	5.855e-06	1.105e-10
+link	nv0	nv5	5.855e-06	1.105e-10
+link	nv0	nv6	1.595e-05	1.84e-9
+link	nv0	nv7	1.595e-05	1.84e-9
+link	nv1	nv0	4.560e-06	1.105e-10
+link	nv1	nv2	5.690e-06	1.105e-10
+link	nv1	nv3	5.690e-06	1.105e-10
+link	nv1	nv4	5.855e-06	1.105e-10
+link	nv1	nv5	5.855e-06	1.105e-10
+link	nv1	nv6	1.595e-05	1.84e-9
+link	nv1	nv7	1.595e-05	1.84e-9
+link	nv2	nv0	5.690e-06	1.105e-10
+link	nv2	nv1	5.690e-06	1.105e-10
+link	nv2	nv3	4.560e-06	1.105e-10
+link	nv2	nv4	5.855e-06	1.105e-10
+link	nv2	nv5	5.855e-06	1.105e-10
+link	nv2	nv6	1.595e-05	1.84e-9
+link	nv2	nv7	1.595e-05	1.84e-9
+link	nv3	nv0	5.690e-06	1.105e-10
+link	nv3	nv1	5.690e-06	1.105e-10
+link	nv3	nv2	4.560e-06	1.105e-10
+link	nv3	nv4	5.855e-06	8.635e-11
+link	nv3	nv5	5.855e-06	1.105e-10
+link	nv3	nv6	1.595e-05	1.84e-9
+link	nv3	nv7	1.595e-05	1.84e-9
+link	nv4	nv0	5.855e-06	1.105e-10
+link	nv4	nv1	5.855e-06	1.105e-10
+link	nv4	nv2	5.855e-06	1.105e-10
+link	nv4	nv3	5.855e-06	8.635e-11
+link	nv4	nv5	4.560e-06	1.105e-10
+link	nv4	nv6	1.775e-05	1.84e-9
+link	nv4	nv7	1.775e-05	1.84e-9
+link	nv5	nv0	5.855e-06	1.105e-10
+link	nv5	nv1	5.855e-06	1.105e-10
+link	nv5	nv2	5.855e-06	1.105e-10
+link	nv5	nv3	5.855e-06	1.105e-10
+link	nv5	nv4	4.560e-06	1.105e-10
+link	nv5	nv6	1.775e-05	1.84e-9
+link	nv5	nv7	1.775e-05	1.84e-9
+link	nv6	nv0	1.595e-05	1.84e-9
+link	nv6	nv1	1.595e-05	1.84e-9
+link	nv6	nv2	1.595e-05	1.84e-9
+link	nv6	nv3	1.595e-05	1.84e-9
+link	nv6	nv4	1.775e-05	1.84e-9
+link	nv6	nv5	1.775e-05	1.84e-9
+link	nv6	nv7	4.560e-06	1.84e-9
+link	nv7	nv0	1.595e-05	1.84e-9
+link	nv7	nv1	1.595e-05	1.84e-9
+link	nv7	nv2	1.595e-05	1.84e-9
+link	nv7	nv3	1.595e-05	1.84e-9
+link	nv7	nv4	1.775e-05	1.84e-9
+link	nv7	nv5	1.775e-05	1.84e-9
+link	nv7	nv6	4.560e-06	1.84e-9
