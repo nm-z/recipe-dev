@@ -2133,6 +2133,9 @@ fn main() -> BuildResult<()> {
 		("topology-probe-bytes", "RECIPE_TOPOLOGY_PROBE_BYTES"),
 		("tensor-split-region-bytes", "RECIPE_TENSOR_SPLIT_REGION_BYTES"),
 		("placement-launch-reserve-bytes", "RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"),
+		("placement-answer-seconds", "RECIPE_PLACEMENT_ANSWER_SECONDS"),
+		("placement-wait-seconds", "RECIPE_PLACEMENT_WAIT_SECONDS"),
+		("placement-ram-bytes", "RECIPE_PLACEMENT_RAM_BYTES"),
 		("nvidia-step-registers", "RECIPE_NVIDIA_STEP_REGISTERS"),
 		("lane-tuning", "RECIPE_LANE_TUNING"),
 		("lane-tuning-window", "RECIPE_LANE_TUNING_WINDOW"),
@@ -2171,6 +2174,7 @@ fn main() -> BuildResult<()> {
 		return Err(io::Error::other(format!("device-split must be \"layer\", \"tensor\", or \"auto\", not {split}")).into());
 	}
 	println!("cargo:rustc-env=RECIPE_DEVICE_SPLIT={split}");
+	println!("cargo:rustc-env=RECIPE_PLACEMENT_SOCKET={}", setting(&manifest, "placement-socket")?.trim_matches('"'));
 	let out = PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR must be configured"))?);
 	println!("cargo::rustc-check-cfg=cfg(amd)");
 	println!("cargo::rustc-check-cfg=cfg(nvidia)");

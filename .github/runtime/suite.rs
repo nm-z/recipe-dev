@@ -595,6 +595,91 @@ fn llama_metadata() -> Vec<u8> {
 	metadata
 }
 
+/// Two runs that name no device share a placement service with room for one of
+/// them. The service here speaks for this machine alone: the second run has to
+/// wait until the first has ended, and a run that names its device asks nothing.
+#[cfg(unix)]
+fn check_placed_runs(report: &mut Report, work: &Path) {
+	use std::io::{BufRead, Write};
+	use std::process::{Child, Command, Stdio};
+	use std::sync::{Arc, Condvar, Mutex};
+	let directory = work.join("placement");
+	let socket = directory.join("nates-dsh.sock");
+	std::fs::create_dir_all(&directory).expect("cannot create the placement directory");
+	std::fs::remove_file(&socket).ok();
+	let listener = std::os::unix::net::UnixListener::bind(&socket).expect("cannot open the placement socket");
+	let node = Command::new("uname").arg("-n").output().expect("cannot read the machine name").stdout;
+	let node = String::from_utf8(node).expect("the machine name is not UTF-8").trim().to_owned();
+	// The messages that came, and whether a run holds the one place.
+	let state = Arc::new((Mutex::new((Vec::<String>::new(), false)), Condvar::new()));
+	let service = Arc::clone(&state);
+	std::thread::spawn(move || {
+		for stream in listener.incoming().flatten() {
+			let (service, node) = (Arc::clone(&service), node.clone());
+			std::thread::spawn(move || {
+				let (mut line, mut stream) = (String::new(), std::io::BufReader::new(stream));
+				if stream.read_line(&mut line).is_err() { return; }
+				let (lock, changed) = &*service;
+				let mut held = lock.lock().expect("the placement state is poisoned");
+				held.0.push(line.clone());
+				changed.notify_all();
+				let targets = format!("[{{\"name\":\"{node}\",\"left_mib\":8192,\"available_mib\":8192,\"cores\":4,\"gpus\":[]}}]");
+				let answer = if line.contains("\"op\":\"place\"") {
+					while held.1 && line.contains("\"wait_s\":") { held = changed.wait(held).expect("the placement state is poisoned"); }
+					if held.1 {
+						format!("{{\"v\":1,\"id\":1,\"ok\":false,\"error\":\"no_room\",\"text\":\"one run holds it\",\"targets\":{targets}}}")
+					} else {
+						held.1 = true;
+						format!("{{\"v\":1,\"id\":1,\"ok\":true,\"target\":\"{node}\",\"here\":true,\"lease\":\"{node}-{}\",\"gpus\":[],\"targets\":{targets}}}", held.0.len())
+					}
+				} else {
+					format!("{{\"v\":1,\"id\":1,\"ok\":true,\"targets\":{targets}}}")
+				};
+				drop(held);
+				stream.get_mut().write_all(format!("{answer}\n").as_bytes()).ok();
+			});
+		}
+	});
+	let start = |device: Option<&str>| -> Child {
+		let mut run = Command::new(std::env::current_exe().expect("cannot locate the suite"));
+		run.args(["--contract", "placed"]).env("XDG_RUNTIME_DIR", &directory).stdout(Stdio::piped()).stderr(Stdio::piped());
+		for name in ["RECIPE_FORCE_CPU", "RECIPE_DEVICE", "DSH_GPUS"] { run.env_remove(name); }
+		if let Some(device) = device { run.env("RECIPE_DEVICE", device); }
+		run.spawn().expect("cannot start a placed run")
+	};
+	let (lock, changed) = &*state;
+	let arrived = |wanted: &str| {
+		let held = lock.lock().expect("the placement state is poisoned");
+		let (held, late) = changed.wait_timeout_while(held, std::time::Duration::from_secs(120), |held| !held.0.iter().any(|line| line.contains(wanted))).expect("the placement state is poisoned");
+		drop(held);
+		!late.timed_out()
+	};
+	let finished = |run: Child| {
+		let output = run.wait_with_output().expect("cannot read a placed run");
+		let loss = String::from_utf8_lossy(&output.stdout).lines().find_map(|line| line.strip_prefix("placed run loss ")?.parse::<f64>().ok());
+		if loss.is_none() { eprintln!("{}", String::from_utf8_lossy(&output.stderr)); }
+		(output.status.success() && loss.is_some_and(|loss| loss.is_finite() && loss < CONVERGED_LOSS), loss)
+	};
+	let first = start(None);
+	let first_lease = format!("\"pid\":{}}}", first.id());
+	let first_held = arrived(&first_lease);
+	let second = start(None);
+	let second_lease = format!("\"pid\":{}}}", second.id());
+	let second_waited = arrived("\"wait_s\":");
+	let (first_passed, first_loss) = finished(first);
+	let early = lock.lock().expect("the placement state is poisoned").0.iter().any(|line| line.contains(&second_lease));
+	lock.lock().expect("the placement state is poisoned").1 = false;
+	changed.notify_all();
+	let (second_passed, second_loss) = finished(second);
+	let messages = lock.lock().expect("the placement state is poisoned").0.clone();
+	let second_held = messages.iter().any(|line| line.contains(&second_lease));
+	report.record("placed_run_holds_its_lease", first_held && first_passed, format!("held={first_held} loss={first_loss:?} asked={}", messages.iter().find(|line| line.contains("\"op\":\"place\"")).map_or("", |line| line.trim())));
+	report.record("placed_run_waits_for_release", second_waited && !early && second_held && second_passed, format!("waited={second_waited} before_release={early} held={second_held} loss={second_loss:?} messages={}", messages.len()));
+	let (named_passed, named_loss) = finished(start(Some("cpu")));
+	let asked = lock.lock().expect("the placement state is poisoned").0.len() - messages.len();
+	report.record("named_run_asks_nothing", named_passed && asked == 0, format!("messages={asked} loss={named_loss:?}"));
+}
+
 /// A three-channel identity projection makes the affine normalization's output directly observable.
 fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 	let mut tensors = vec![
@@ -1049,6 +1134,8 @@ fn contract(name: &str, root: &Path, work: &Path) {
 		}
 		"fp8" => { recipe.train().epochs(1).run(&recipe.model().layer(1).fp(8).loss(mse), &linear()); }
 		"profile" => { recipe.train().seed(SEED).epochs(1).resume(work.join("linear.ogdl")).run(&recipe.model().layer(1).fp(PRECISION_BITS).loss(mse), &linear()); }
+		// One run of `check_placed_runs`.
+		"placed" => println!("placed run loss {}", recipe.train().seed(SEED).lr(RATE).epochs(EPOCHS).run(&recipe.model().layer(1).fp(PRECISION_BITS).loss(mse), &linear()).final_loss()),
 		"train" => println!("final_loss={}", train_integer(16, &features(), &work.join("train.ogdl")).final_loss()),
 		"reference" => {
 			let file = Gguf::open(&work.join("stepper.gguf")).expect("cannot open the stepper checkpoint");
@@ -1407,6 +1494,9 @@ fn main() {
 		return;
 	}
 	script_dependencies(&work, &mut report);
+	// The service in this check has no GPU to give, so it belongs to the builds without one.
+	#[cfg(unix)]
+	if std::env::var_os("RECIPE_FORCE_CPU").is_some() { check_placed_runs(&mut report, &work); }
 	let refused = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--attention-window-train").output().expect("cannot execute the window training check");
 	let refusal = String::from_utf8_lossy(&refused.stderr);
 	let reason = refusal.lines().find(|line| line.contains("attention sliding window is 2, but this graph has 3 positions; the reverse pass has no sliding mask"));
