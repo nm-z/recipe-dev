@@ -629,6 +629,190 @@ fn write_dense_checkpoint(path: &Path, tensors: Vec<(&str, Vec<u64>, Vec<f32>)>)
 	std::fs::write(path, out).expect("cannot write the dense checkpoint");
 }
 
+/// One value of a GGUF header.
+enum Entry { Text(&'static str), Count(u32), Real(f64), Counts(Vec<u32>), Flags(Vec<bool>) }
+
+/// Writes fp32 tensors, each with its GGUF dimensions, under a header of `entries`.
+fn write_gguf(path: &Path, entries: &[(&str, Entry)], tensors: &[(String, Vec<usize>, Vec<f64>)]) {
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+	out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+	for (name, entry) in entries {
+		gguf_text(&mut out, name);
+		let kind = match entry { Entry::Text(_) => 8u32, Entry::Count(_) => 4, Entry::Real(_) => 12, Entry::Counts(_) | Entry::Flags(_) => 9 };
+		out.extend_from_slice(&kind.to_le_bytes());
+		match entry {
+			Entry::Text(value) => gguf_text(&mut out, value),
+			Entry::Count(value) => out.extend_from_slice(&value.to_le_bytes()),
+			Entry::Real(value) => out.extend_from_slice(&value.to_le_bytes()),
+			Entry::Counts(values) => {
+				out.extend_from_slice(&4u32.to_le_bytes());
+				out.extend_from_slice(&(values.len() as u64).to_le_bytes());
+				for value in values { out.extend_from_slice(&value.to_le_bytes()); }
+			}
+			Entry::Flags(values) => {
+				out.extend_from_slice(&7u32.to_le_bytes());
+				out.extend_from_slice(&(values.len() as u64).to_le_bytes());
+				out.extend(values.iter().map(|value| u8::from(*value)));
+			}
+		}
+	}
+	let mut data = Vec::new();
+	for (name, shape, values) in tensors {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+		for dimension in shape { out.extend_from_slice(&(*dimension as u64).to_le_bytes()); }
+		out.extend_from_slice(&0u32.to_le_bytes());
+		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		for value in values { data.extend_from_slice(&(*value as f32).to_le_bytes()); }
+		while data.len() % 32 != 0 { data.push(0); }
+	}
+	while out.len() % 32 != 0 { out.push(0); }
+	out.extend(data);
+	std::fs::write(path, out).expect("cannot write the GGUF fixture");
+}
+
+fn fixture_tensor<'t>(tensors: &'t [(String, Vec<usize>, Vec<f64>)], name: &str) -> &'t [f64] {
+	&tensors.iter().find(|(known, ..)| known == name).unwrap_or_else(|| panic!("the fixture has no {name}")).2
+}
+
+/// Four blocks with a feed-forward width each, two of them sliding over three positions. The
+/// last two read the keys and values of the first two and have no such tensors, every block
+/// takes an input from the token, and the reference below is the same arithmetic in fp64.
+fn check_shared_cache(report: &mut Report, work: &Path) {
+	const WIDTH: usize = 4;
+	const VOCABULARY: usize = 5;
+	const HEADS: usize = 2;
+	const INPUTS: usize = 2;
+	const LAYERS: usize = 4;
+	const OWN: usize = 2;
+	const WINDOW: usize = 3;
+	const EPSILON: f64 = 1e-6;
+	const CAP: f64 = 30.0;
+	let (feed, head) = ([3usize, 5, 5, 3], |layer: usize| if layer % 2 == 0 { 2usize } else { 4 });
+	let sliding = |layer: usize| layer % 2 == 0;
+	let mut seed = 1u64;
+	let mut tensors: Vec<(String, Vec<usize>, Vec<f64>)> = Vec::new();
+	let mut add = |name: String, shape: Vec<usize>, low: f64, high: f64| {
+		let values = (0..shape.iter().product::<usize>()).map(|_| { seed = seed * 48271 % 2147483647; f64::from((low + (high - low) * seed as f64 / 2147483647.0) as f32) }).collect();
+		tensors.push((name, shape, values));
+	};
+	add("token_embd.weight".to_owned(), vec![WIDTH, VOCABULARY], -1.0, 1.0);
+	add("output_norm.weight".to_owned(), vec![WIDTH], 2.0, 4.0);
+	add("rope_freqs.weight".to_owned(), vec![2], 1.0, 3.0);
+	add("per_layer_token_embd.weight".to_owned(), vec![INPUTS * LAYERS, VOCABULARY], -1.0, 1.0);
+	add("per_layer_model_proj.weight".to_owned(), vec![WIDTH, INPUTS * LAYERS], -1.0, 1.0);
+	add("per_layer_proj_norm.weight".to_owned(), vec![INPUTS], 0.5, 1.5);
+	for layer in 0..LAYERS {
+		let (width, hidden) = (head(layer), feed[layer]);
+		let mut block = |name: &str, shape: Vec<usize>, low: f64, high: f64| add(format!("blk.{layer}.{name}.weight"), shape, low, high);
+		for name in ["attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm", "post_norm"] { block(name, vec![WIDTH], 0.5, 1.5); }
+		block("attn_q", vec![WIDTH, HEADS * width], -1.0, 1.0);
+		block("attn_q_norm", vec![width], 0.5, 1.5);
+		if layer < OWN {
+			block("attn_k", vec![WIDTH, width], -1.0, 1.0);
+			block("attn_k_norm", vec![width], 0.5, 1.5);
+			block("attn_v", vec![WIDTH, width], -1.0, 1.0);
+		}
+		block("attn_output", vec![HEADS * width, WIDTH], -1.0, 1.0);
+		block("ffn_gate", vec![WIDTH, hidden], -1.0, 1.0);
+		block("ffn_up", vec![WIDTH, hidden], -1.0, 1.0);
+		block("ffn_down", vec![hidden, WIDTH], -1.0, 1.0);
+		block("inp_gate", vec![WIDTH, INPUTS], -1.0, 1.0);
+		block("proj", vec![INPUTS, WIDTH], -1.0, 1.0);
+		if layer == 1 { block("layer_output_scale", vec![1], 0.5, 0.75); }
+	}
+	let count = |value: usize| Entry::Count(value as u32);
+	let path = work.join("shared-cache.gguf");
+	write_gguf(&path, &[
+		("general.architecture", Entry::Text("gemma4")),
+		("gemma4.block_count", count(LAYERS)),
+		("gemma4.context_length", count(64)),
+		("gemma4.embedding_length", count(WIDTH)),
+		("gemma4.embedding_length_per_layer_input", count(INPUTS)),
+		("gemma4.feed_forward_length", Entry::Counts(feed.iter().map(|width| *width as u32).collect())),
+		("gemma4.attention.head_count", Entry::Counts(vec![HEADS as u32; LAYERS])),
+		("gemma4.attention.head_count_kv", count(1)),
+		("gemma4.attention.key_length", count(head(1))),
+		("gemma4.attention.value_length", count(head(1))),
+		("gemma4.attention.key_length_swa", count(head(0))),
+		("gemma4.attention.value_length_swa", count(head(0))),
+		("gemma4.attention.shared_kv_layers", count(LAYERS - OWN)),
+		("gemma4.attention.sliding_window", count(WINDOW)),
+		("gemma4.attention.sliding_window_pattern", Entry::Flags((0..LAYERS).map(sliding).collect())),
+		("gemma4.attention.layer_norm_rms_epsilon", Entry::Real(EPSILON)),
+		("gemma4.rope.dimension_count", count(head(1))),
+		("gemma4.rope.dimension_count_swa", count(head(0))),
+		("gemma4.rope.freq_base", Entry::Real(1000.0)),
+		("gemma4.rope.freq_base_swa", Entry::Real(100.0)),
+		("gemma4.final_logit_softcapping", Entry::Real(CAP)),
+	], &tensors);
+
+	let tensor = |name: &str| fixture_tensor(&tensors, name);
+	let times = |matrix: &[f64], input: &[f64]| matrix.chunks_exact(input.len()).map(|row| row.iter().zip(input).map(|(weight, value)| weight * value).sum::<f64>()).collect::<Vec<_>>();
+	let norm = |input: &[f64], scale: &[f64]| {
+		let root = (input.iter().map(|value| value * value).sum::<f64>() / input.len() as f64 + EPSILON).sqrt();
+		input.iter().zip(scale).map(|(value, scale)| value / root * scale).collect::<Vec<_>>()
+	};
+	let plus = |left: &[f64], right: &[f64]| left.iter().zip(right).map(|(left, right)| left + right).collect::<Vec<_>>();
+	let gelu = |value: f64| 0.5 * value * (1.0 + ((2.0 / std::f64::consts::PI).sqrt() * (value + 0.044715 * value.powi(3))).tanh());
+	let turn = |input: &mut [f64], position: usize, layer: usize| {
+		let half = input.len() / 2;
+		for pair in 0..half {
+			let (base, factor) = if sliding(layer) { (100.0f64, 1.0) } else { (1000.0, tensor("rope_freqs.weight")[pair]) };
+			let (sine, cosine) = (position as f64 / (base.powf(pair as f64 / half as f64) * factor)).sin_cos();
+			(input[pair], input[pair + half]) = (input[pair] * cosine - input[pair + half] * sine, input[pair] * sine + input[pair + half] * cosine);
+		}
+	};
+	let ids = [1u32, 3, 0, 4, 2, 3, 1];
+	let mut caches: Vec<Vec<(Vec<f64>, Vec<f64>)>> = vec![Vec::new(); OWN];
+	let expected = ids.iter().enumerate().map(|(position, id)| {
+		let row = |name: &str, width: usize| tensor(name)[*id as usize * width..][..width].to_vec();
+		let mut x = row("token_embd.weight", WIDTH).iter().map(|value| value * (WIDTH as f64).sqrt()).collect::<Vec<_>>();
+		let projected = times(tensor("per_layer_model_proj.weight"), &x).iter().map(|value| value / (WIDTH as f64).sqrt()).collect::<Vec<_>>();
+		let given = row("per_layer_token_embd.weight", INPUTS * LAYERS);
+		for layer in 0..LAYERS {
+			let own = |name: &str| tensor(&format!("blk.{layer}.{name}.weight"));
+			let width = head(layer);
+			let h = norm(&x, own("attn_norm"));
+			if layer < OWN {
+				let mut key = norm(&times(own("attn_k"), &h), own("attn_k_norm"));
+				turn(&mut key, position, layer);
+				let value = norm(&times(own("attn_v"), &h), &vec![1.0; width]);
+				caches[layer].push((key, value));
+			}
+			let first = if sliding(layer) { (position + 1).saturating_sub(WINDOW) } else { 0 };
+			let seen = &caches[layer % OWN][first..];
+			let mixed = times(own("attn_q"), &h).chunks_exact(width).flat_map(|query| {
+				let mut query = norm(query, own("attn_q_norm"));
+				turn(&mut query, position, layer);
+				let shares = seen.iter().map(|(key, _)| query.iter().zip(key).map(|(query, key)| query * key).sum::<f64>().exp()).collect::<Vec<_>>();
+				let total = shares.iter().sum::<f64>();
+				(0..width).map(|channel| seen.iter().zip(&shares).map(|((_, value), share)| value[channel] * share / total).sum::<f64>()).collect::<Vec<_>>()
+			}).collect::<Vec<_>>();
+			x = plus(&x, &norm(&times(own("attn_output"), &mixed), own("post_attention_norm")));
+			let h = norm(&x, own("ffn_norm"));
+			let hidden = times(own("ffn_gate"), &h).iter().zip(times(own("ffn_up"), &h)).map(|(gate, up)| gelu(*gate) * up).collect::<Vec<_>>();
+			x = plus(&x, &norm(&times(own("ffn_down"), &hidden), own("post_ffw_norm")));
+			let part = layer * INPUTS..(layer + 1) * INPUTS;
+			let input = norm(&projected[part.clone()], tensor("per_layer_proj_norm.weight")).iter().zip(&given[part]).map(|(projected, given)| (projected + given * (INPUTS as f64).sqrt()) / 2.0f64.sqrt()).collect::<Vec<_>>();
+			let gated = times(own("inp_gate"), &x).iter().zip(&input).map(|(gate, input)| gelu(*gate) * input).collect::<Vec<_>>();
+			x = plus(&x, &norm(&times(own("proj"), &gated), own("post_norm")));
+			if layer == 1 { x.iter_mut().for_each(|value| *value *= own("layer_output_scale")[0]); }
+		}
+		let x = norm(&x, tensor("output_norm.weight"));
+		times(tensor("token_embd.weight"), &x).iter().map(|value| CAP * (value / CAP).tanh()).collect::<Vec<_>>()
+	}).collect::<Vec<_>>();
+
+	let range = expected.iter().flatten().fold(f64::MIN, |most, value| most.max(*value)) - expected.iter().flatten().fold(f64::MAX, |least, value| least.min(*value));
+	let placed = recipe.gguf(path.to_str().expect("shared cache path is not UTF-8")).model().place(ids.len(), &[]);
+	let whole = worst_absolute(&placed.prefill(&ids), &expected[ids.len() - 1]);
+	let mut stepped = worst_absolute(&placed.prefill(&ids[..2]), &expected[1]);
+	for (position, id) in ids.iter().enumerate().skip(2) { stepped = stepped.max(worst_absolute(&placed.step(*id), &expected[position])); }
+	report.record("shared_cache", whole.max(stepped) < 0.01 * range, format!("positions={} whole_worst_abs_err={whole:.9} stepped_worst_abs_err={stepped:.9} logit_range={range:.6} tolerance=0.01", ids.len()));
+}
+
 /// The share of attention the last of 711 positions gives to the first one,
 /// times 1000, under a rotary base of 10,000,000. Every query and key is
 /// (3, 3, 3, 3) before the rotation, so the score at distance d is
@@ -1198,6 +1382,13 @@ fn main() {
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
+	if std::env::args().any(|argument| argument == "--shared-cache") {
+		check_shared_cache(&mut report, &work);
+		let check = &report.checks[report.checks.len() - 1];
+		println!("{}", check.detail);
+		assert!(check.passed, "the shared cache differs from its reference: {}", check.detail);
+		return;
+	}
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
 		let rescaling = attention_mode == "--attention-rescale";
 		let positions = if rescaling { 2 } else { 4096 };
@@ -1241,6 +1432,8 @@ fn main() {
 		("--attention-rescale", None, "attention_fp16_kv_wide_rescale"),
 		("--attention", Some("llamacpp"), "attention_online_fp16_kv_wide_sum"),
 		("--attention-rescale", Some("llamacpp"), "attention_online_fp16_kv_wide_rescale"),
+		("--shared-cache", None, "shared_cache"),
+		("--shared-cache", Some("llamacpp"), "shared_cache_online"),
 		("--rotary-base", None, "rotary_chain_fp16_base"),
 		("--rotary-base", Some("check64"), "rotary_direct_fp16_base"),
 		("--indexer", None, "indexer"),
