@@ -17,6 +17,20 @@ recipe rnj-1.rs --device archy:nv6.nv7 export           // rnj-1.die0.nv6.(ll|pt
 its LLVM IR, the object its device loads (`so`, `hsaco`, `ptx` or `cubin`), and the table
 of its nodes in execution order.
 
+```bash
+recipe run train.rs                                 // a free GPU, or the turn for one
+recipe run train.rs --device amd0                   // this GPU of this machine at once
+recipe run train.rs --device archy:0000:05:00.0     // the GPU at this address on the bus of archy
+```
+
+A run without `--device` takes a free GPU from the placement service of the
+machine, `nates-dsh.sock` in the runtime directory. Recipe reads the memory of
+the run from its model and data and asks for the fewest GPUs that hold it: on this
+machine first, then on any other, then in the order of those who wait. The GPU
+stays with the run until it ends. A GPU of this machine that the service does not
+list is taken at once. `DSH_GPUS` names the GPUs of a run that a job scheduler
+starts. Without the service the run takes the GPU of its own machine.
+
 The AMD backend supports discrete GPUs only and requires gfx8 or newer. AMD APUs and integrated GPUs are unsupported.
 
 Install the matching `recipe` and `librecipe.rlib` together. The library embeds

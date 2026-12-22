@@ -595,6 +595,151 @@ fn llama_metadata() -> Vec<u8> {
 	metadata
 }
 
+/// A placement service for the checks below. It speaks for this machine alone and has
+/// room for one run, or for none while `held` is set.
+#[cfg(unix)]
+struct Placement {
+	directory: PathBuf,
+	asked: std::sync::Arc<(std::sync::Mutex<Asked>, std::sync::Condvar)>,
+}
+#[cfg(unix)]
+struct Asked {
+	messages: Vec<String>,
+	held: bool,
+	/// Whether it knows the messages, or answers as a service from before them.
+	known: bool,
+	/// What it says of the cards of this machine.
+	cards: String,
+}
+#[cfg(unix)]
+impl Placement {
+	fn new(directory: PathBuf, held: bool, cards: String) -> Self {
+		use std::io::{BufRead, Write};
+		let socket = directory.join("nates-dsh.sock");
+		std::fs::create_dir_all(&directory).expect("cannot create the placement directory");
+		std::fs::remove_file(&socket).ok();
+		let listener = std::os::unix::net::UnixListener::bind(&socket).expect("cannot open the placement socket");
+		let node = std::process::Command::new("uname").arg("-n").output().expect("cannot read the machine name").stdout;
+		let node = String::from_utf8(node).expect("the machine name is not UTF-8").trim().split('.').next().unwrap_or_default().to_owned();
+		let asked = std::sync::Arc::new((std::sync::Mutex::new(Asked { messages: Vec::new(), held, known: true, cards }), std::sync::Condvar::new()));
+		let service = std::sync::Arc::clone(&asked);
+		std::thread::spawn(move || {
+			for stream in listener.incoming().flatten() {
+				let (service, node) = (std::sync::Arc::clone(&service), node.clone());
+				std::thread::spawn(move || {
+					let (mut line, mut stream) = (String::new(), std::io::BufReader::new(stream));
+					if stream.read_line(&mut line).is_err() { return; }
+					let (lock, changed) = &*service;
+					let mut state = lock.lock().expect("the placement state is poisoned");
+					state.messages.push(line.trim().to_owned());
+					changed.notify_all();
+					let targets = format!("[{{\"name\":\"{node}\",\"left_mib\":8192,\"available_mib\":8192,\"cores\":4,\"gpus\":[{}]}}]", state.cards);
+					let answer = if !state.known {
+						"\"ok\":false,\"error\":\"unknown_op\",\"text\":\"there is no such op\"".to_owned()
+					} else if line.contains("\"op\":\"place\"") {
+						while state.held && line.contains("\"wait_s\":") { state = changed.wait(state).expect("the placement state is poisoned"); }
+						if state.held {
+							format!("\"ok\":false,\"error\":\"no_room\",\"text\":\"it is held\",\"targets\":{targets}")
+						} else {
+							state.held = true;
+							format!("\"ok\":true,\"target\":\"{node}\",\"here\":true,\"lease\":\"{node}-{}\",\"gpus\":[],\"targets\":{targets}", state.messages.len())
+						}
+					} else {
+						format!("\"ok\":true,\"targets\":{targets}")
+					};
+					drop(state);
+					stream.get_mut().write_all(format!("{{\"v\":1,\"id\":1,{answer}}}\n").as_bytes()).ok();
+				});
+			}
+		});
+		Self { directory, asked }
+	}
+	fn state(&self) -> std::sync::MutexGuard<'_, Asked> { self.asked.0.lock().expect("the placement state is poisoned") }
+	/// Changes the service, and wakes what waits for it.
+	fn change(&self, change: impl FnOnce(&mut Asked)) {
+		change(&mut self.state());
+		self.asked.1.notify_all();
+	}
+	/// Whether a message with `wanted` in it comes within `seconds`.
+	fn hears(&self, wanted: &str, seconds: u64) -> bool {
+		let (state, late) = self.asked.1.wait_timeout_while(self.state(), std::time::Duration::from_secs(seconds), |state| !state.messages.iter().any(|line| line.contains(wanted))).expect("the placement state is poisoned");
+		drop(state);
+		!late.timed_out()
+	}
+	/// Starts the contract `placed`, a training that names `device` or none.
+	fn run(&self, device: Option<&str>) -> std::process::Child {
+		let mut run = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
+		run.args(["--contract", "placed"]).env("XDG_RUNTIME_DIR", &self.directory).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+		for name in ["RECIPE_FORCE_CPU", "RECIPE_DEVICE", "DSH_GPUS"] { run.env_remove(name); }
+		if let Some(device) = device { run.env("RECIPE_DEVICE", device); }
+		run.spawn().expect("cannot start a placed run")
+	}
+}
+/// Whether a placed run ended with a converged loss, and the loss.
+#[cfg(unix)]
+fn placed_result(run: std::process::Child) -> (bool, Option<f64>) {
+	let output = run.wait_with_output().expect("cannot read a placed run");
+	let loss = String::from_utf8_lossy(&output.stdout).lines().find_map(|line| line.strip_prefix("placed run loss ")?.parse::<f64>().ok());
+	if loss.is_none() { eprintln!("{}", String::from_utf8_lossy(&output.stderr)); }
+	(output.status.success() && loss.is_some_and(|loss| loss.is_finite() && loss < CONVERGED_LOSS), loss)
+}
+
+/// Two runs that name no device share a service with room for one of them: the second
+/// has to wait until the first has ended. A run that names its device asks nothing,
+/// and a service that does not know the messages leaves a run on its own machine.
+#[cfg(unix)]
+fn check_placed_runs(report: &mut Report, work: &Path) {
+	let service = Placement::new(work.join("placement"), false, String::new());
+	let first = service.run(None);
+	let first_lease = format!("\"pid\":{}}}", first.id());
+	let first_held = service.hears(&first_lease, 120);
+	let second = service.run(None);
+	let second_lease = format!("\"pid\":{}}}", second.id());
+	let second_waited = service.hears("\"wait_s\":", 120);
+	let (first_passed, first_loss) = placed_result(first);
+	let early = service.hears(&second_lease, 0);
+	service.change(|state| state.held = false);
+	let (second_passed, second_loss) = placed_result(second);
+	let messages = service.state().messages.clone();
+	let second_held = service.hears(&second_lease, 0);
+	report.record("placed_run_holds_its_lease", first_held && first_passed, format!("held={first_held} loss={first_loss:?} asked={}", messages.iter().find(|line| line.contains("\"op\":\"place\"")).map_or("", String::as_str)));
+	report.record("placed_run_waits_for_release", second_waited && !early && second_held && second_passed, format!("waited={second_waited} before_release={early} held={second_held} loss={second_loss:?} messages={}", messages.len()));
+	let (named_passed, named_loss) = placed_result(service.run(Some("cpu")));
+	let asked = service.state().messages.len() - messages.len();
+	report.record("named_run_asks_nothing", named_passed && asked == 0, format!("messages={asked} loss={named_loss:?}"));
+	service.change(|state| state.known = false);
+	let (unknown_passed, unknown_loss) = placed_result(service.run(None));
+	let after = service.state().messages[messages.len()..].to_vec();
+	report.record("unknown_service_leaves_the_run_here", unknown_passed && after.len() == 1 && after[0].contains("\"op\":\"watch\""), format!("messages={after:?} loss={unknown_loss:?}"));
+}
+
+/// What a run without a device asks for on a machine with a card, for a build with the
+/// templates of that card. `RECIPE_SUITE_CARD` names the card, as `0000:03:00.0=gfx1101`.
+/// The service gives nothing, so no run takes a card through it.
+#[cfg(unix)]
+fn check_placed_cards(report: &mut Report, work: &Path, card: &str) {
+	let (address, kind) = card.split_once('=').expect("RECIPE_SUITE_CARD must be ADDRESS=KIND");
+	let row = |leases: usize| format!("{{\"id\":\"{address}\",\"kind\":\"{kind}\",\"memory_mib\":4096,\"free_mib\":3072,\"leases\":{leases}}}");
+	for (name, cards) in [("free_card_is_asked_for_first", row(0)), ("held_card_is_shared", row(1)), ("unlisted_card_is_taken", String::new())] {
+		let service = Placement::new(work.join(name), true, cards.clone());
+		let mut run = service.run(None);
+		// An unlisted card gets no request, so its run is given the time in which the others have asked.
+		service.hears("\"wait_s\":", 12);
+		run.kill().ok();
+		let output = run.wait_with_output().expect("cannot read a placed run");
+		let said = String::from_utf8_lossy(&output.stderr).into_owned();
+		let places = service.state().messages.iter().filter(|line| line.contains("\"op\":\"place\"")).cloned().collect::<Vec<_>>();
+		let near = |line: &String| line.contains("\"target\":\"local\"");
+		let alone = |line: &String| line.contains("\"alone\":true");
+		let passed = match name {
+			"free_card_is_asked_for_first" => places.first().is_some_and(|line| near(line) && alone(line)),
+			"held_card_is_shared" => places.len() == 2 && near(&places[0]) && !alone(&places[0]) && !near(&places[1]) && alone(&places[1]) && places[1].contains("\"wait_s\":") && said.contains(&format!("--device {address} starts on this machine at once")),
+			_ => places.is_empty() && said.contains(&format!("running on {address}, which the placement service does not list")),
+		};
+		report.record(name, passed, format!("requests={places:?} said={:?}", said.lines().next().unwrap_or_default()));
+	}
+}
+
 /// A three-channel identity projection makes the affine normalization's output directly observable.
 fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 	let mut tensors = vec![
@@ -1049,6 +1194,8 @@ fn contract(name: &str, root: &Path, work: &Path) {
 		}
 		"fp8" => { recipe.train().epochs(1).run(&recipe.model().layer(1).fp(8).loss(mse), &linear()); }
 		"profile" => { recipe.train().seed(SEED).epochs(1).resume(work.join("linear.ogdl")).run(&recipe.model().layer(1).fp(PRECISION_BITS).loss(mse), &linear()); }
+		// One run of `check_placed_runs`.
+		"placed" => println!("placed run loss {}", recipe.train().seed(SEED).lr(RATE).epochs(EPOCHS).run(&recipe.model().layer(1).fp(PRECISION_BITS).loss(mse), &linear()).final_loss()),
 		"train" => println!("final_loss={}", train_integer(16, &features(), &work.join("train.ogdl")).final_loss()),
 		"reference" => {
 			let file = Gguf::open(&work.join("stepper.gguf")).expect("cannot open the stepper checkpoint");
@@ -1335,6 +1482,13 @@ fn main() {
 	let multi_source = root.join("data/multi.csv");
 	let mut report = Report { checks: Vec::new() };
 	if std::env::var("RECIPE_SUITE_GROUP").as_deref() == Ok("decode-dies") { return decode_dies(&work); }
+	#[cfg(unix)]
+	if let Ok(card) = std::env::var("RECIPE_SUITE_CARD") {
+		check_placed_cards(&mut report, &work, &card);
+		assert!(report.checks.iter().all(|check| check.passed), "a run without a device asks for the wrong card");
+		println!("PLACED CARDS PASS executed={}", report.checks.len());
+		return;
+	}
 	// Select the LayerNorm group while keeping the checks on the public API.
 	if let Ok(group) = std::env::var("RECIPE_SUITE_GROUP") && matches!(group.as_str(), "layer-norm" | "gpt2" | "sharded") {
 		match group.as_str() {
@@ -1407,6 +1561,9 @@ fn main() {
 		return;
 	}
 	script_dependencies(&work, &mut report);
+	// The service in this check has no GPU to give, so it belongs to the builds without one.
+	#[cfg(unix)]
+	if std::env::var_os("RECIPE_FORCE_CPU").is_some() { check_placed_runs(&mut report, &work); }
 	let refused = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--attention-window-train").output().expect("cannot execute the window training check");
 	let refusal = String::from_utf8_lossy(&refused.stderr);
 	let reason = refusal.lines().find(|line| line.contains("attention sliding window is 2, but this graph has 3 positions; the reverse pass has no sliding mask"));

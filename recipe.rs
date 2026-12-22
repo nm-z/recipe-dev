@@ -12274,10 +12274,7 @@ mod ngram {
 		/// table-consuming range on the second device.
 		fn placed(&self) -> Result<(&'static Gpu, &'static Gpu)> {
 			let devices = selected_gpus()?;
-			let named = match std::env::var("RECIPE_DEVICE") {
-				Ok(selection) => device_names(&selection)?.len(),
-				Err(_) => 1,
-			};
+			let named = named_devices().map_or(Ok(1), |selection| device_names(&selection).map(|names| names.len()))?;
 			require(named <= 2, format!("an n-gram placement names the device before block {} and the device from it on, so at most two; {named} are selected", self.layer))?;
 			require(devices.len() == named, format!("an n-gram placement of {named} devices needs multi-device; the selection resolved to {}", devices.len()))?;
 			Ok((devices[0], devices[devices.len() - 1]))
@@ -15387,8 +15384,8 @@ impl Model {
 		let file = data.file.as_ref().ok_or_else(|| RecipeError::new("memory inspection requires GGUF data"))?;
 		let model = with_last_projection(self).for_file(file);
 		let plan = conventional_plan(file, &model)?;
-		let gpu = selected_gpu()?;
-		let graph = bound_graph_on(file, &model, &plan, &vec![0.0; positions], 1, gpu)?;
+		let graph = bound_graph_on(file, &model, &plan, &vec![0.0; positions], 1, shared_cpu_device()?)?;
+		let gpu = run_gpus(|| graph_needs(graph.clone(), usize::MAX))?[0];
 		let mut memory = part_memory(&graph, Config::load()?.precision)?;
 		memory.device = gpu.name.clone();
 		Ok(memory)
@@ -17327,7 +17324,7 @@ impl Recipe {
 /// Infer a batch of token-id sequences with one native forward launch. Every
 /// sequence is one row, and IDs remain integer data until the gather kernel
 /// reads them.
-fn infer_ids(path: &Path, sequences: &[&[u32]], device: &'static Gpu) -> Result<Vec<Vec<f64>>> {
+fn infer_ids(path: &Path, sequences: &[&[u32]]) -> Result<Vec<Vec<f64>>> {
 	let (_, graphs) = bundle::load_semantic(path)?;
 	let stored = graphs.first().ok_or_else(|| RecipeError::new("model has no graph"))?;
 	require(graphs.len() == 1, "a token id model takes one graph, so it cannot chain into another")?;
@@ -17339,6 +17336,7 @@ fn infer_ids(path: &Path, sequences: &[&[u32]], device: &'static Gpu) -> Result<
 	require(stored.norm_mean.is_empty(), "a token id model cannot normalize its input columns")?;
 	let ids = sequences.concat();
 	let input = vec![0.0; width];
+	let device = run_gpus(|| saved_needs(&graphs, &[], sequences.len(), 1))?[0];
 	let graph = materialize_saved_graph(stored, &input, device, Config::load()?)?;
 	require(graph.vocabulary != 0, "model does not read token ids: its first block is not an embedding")?;
 	let tape = NativeTape::new(&graph, TapeInput::Ids(&ids), &[], &[], device, stored.precision, None)?;
@@ -17357,21 +17355,22 @@ impl Recipe {
 	/// One output row of a saved model over `input`.
 	pub fn predict(&self, path: impl AsRef<Path>, input: &[f64]) -> Vec<f64> {
 		let path = resolve_path(path).unwrap_or_else(|error| panic!("{error}"));
-		let device = selected_gpu().unwrap_or_else(|error| panic!("{error}"));
-		let result = bundle::run_infer(&path, input, |stored, samples| {
-			let config = Config::load()?;
-			let graph = materialize_saved_graph(stored, samples, device, config)?;
-			let tape = NativeTape::new(&graph, TapeInput::Values(samples), samples, &[], device, stored.precision, None)?;
-			tape.inject_bn_stats(&stored.bn_stats)?;
-			tape.infer(0, tape.positions)
+		let result = bundle::load_semantic(&path).and_then(|(_, graphs)| {
+			let device = run_gpus(|| saved_needs(&graphs, &[], 1, 1))?[0];
+			bundle::infer_graphs(&graphs, input, |stored, samples| {
+				let config = Config::load()?;
+				let graph = materialize_saved_graph(stored, samples, device, config)?;
+				let tape = NativeTape::new(&graph, TapeInput::Values(samples), samples, &[], device, stored.precision, None)?;
+				tape.inject_bn_stats(&stored.bn_stats)?;
+				tape.infer(0, tape.positions)
+			})
 		});
 		result.unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// Infer one output row for each token-id sequence in `sequences`.
 	pub fn infer_ids(&self, path: impl AsRef<Path>, sequences: &[&[u32]]) -> Vec<Vec<f64>> {
 		let path = resolve_path(path).unwrap_or_else(|error| panic!("{error}"));
-		let device = selected_gpu().unwrap_or_else(|error| panic!("{error}"));
-		infer_ids(&path, sequences, device).unwrap_or_else(|error| panic!("{error}"))
+		infer_ids(&path, sequences).unwrap_or_else(|error| panic!("{error}"))
 	}
 }
 
@@ -17500,12 +17499,12 @@ impl Gguf {
 		let model = with_last_projection(blocks).for_file(self);
 		let plan = conventional_plan(self, &model).unwrap_or_else(|error| panic!("{error}"));
 		let bound = Bound { file: self.clone(), blocks: model.blocks.len(), tensors: plan.tensors(), vocabulary: 0, model, plan };
-		selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
+		run_gpus(|| bound_needs(&bound, Some(positions), positions, split, 0)).and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// Places the exact script graph with its complete ordered tensor plan. No Builder selects tensors or inserts operations.
 	pub fn place_bound(&self, model: &Model, plan: &Binding, positions: usize, split: &[usize]) -> Placed {
 		let bound = Bound { file: self.clone(), blocks: model.blocks.len(), tensors: plan.tensors(), vocabulary: 0, model: model.clone(), plan: plan.clone() };
-		selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
+		run_gpus(|| bound_needs(&bound, Some(positions), positions, split, 0)).and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// An empty weight plan to fill from this model's tensors.
 	pub fn plan(&self) -> Binding {
@@ -17692,7 +17691,7 @@ fn decode_gguf(
 /// `channels` names the input's channel axis, so the rest of its length is the
 /// sequence the blocks walk.
 fn bound_graph(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], channels: usize) -> Result<(Graph, &'static Gpu)> {
-	let device = selected_gpu()?;
+	let device = run_gpus(|| graph_needs(bound_graph_on(model, blocks, plan, input, channels, shared_cpu_device()?)?, 1))?[0];
 	let graph = bound_graph_on(model, blocks, plan, input, channels, device)?;
 	Ok((graph, device))
 }
@@ -18073,7 +18072,7 @@ impl Bound {
 	/// `positions` token ids. `split` names the Recipe blocks each device takes;
 	/// an empty split is measured from each device's free memory.
 	pub fn place(&self, positions: usize, split: &[usize]) -> Placed {
-		selected_gpus().and_then(|devices| place_bound(self, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
+		run_gpus(|| bound_needs(self, Some(positions), positions, split, 0)).and_then(|devices| place_bound(self, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// Decode through this bound model after placing it across the selected devices.
 	pub fn decode(&self, positions: usize, split: &[usize], prompt: &[u32], sampler: &mut Sampler, stop: &[u32], budget: usize) -> Generation {
@@ -19189,7 +19188,7 @@ impl Infer {
 		let result = (|| -> Result<Placed> {
 			let file = data.file.as_ref().ok_or_else(|| RecipeError::new("inference placement requires GGUF data"))?;
 			let bound = explicit_bound(file, model, true)?;
-			selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices))
+			run_gpus(|| bound_needs(&bound, Some(positions), positions, split, 0)).and_then(|devices| place_bound(&bound, positions, split, devices))
 		})();
 		result.unwrap_or_else(|error| panic!("{error}"))
 	}
@@ -19244,7 +19243,6 @@ impl Infer {
 		let bound = explicit_bound(&file, model, !self.score)?;
 		for note in bound.plan.defaulted() { eprintln!("bound as {note}"); }
 		for name in bound.plan.unread() { eprintln!("unread: {name}"); }
-		let devices = selected_gpus()?;
 		let architecture = file.value("general.architecture").and_then(GgufValue::text).unwrap_or("model").to_owned();
 		let ceiling = file.value(&format!("{architecture}.context_length")).and_then(GgufValue::integer).map_or(4096, |value| value as usize);
 		let requested = std::env::var("RECIPE_CONTEXT").ok().map(|value| value.parse::<usize>().map_err(|_| RecipeError::new("RECIPE_CONTEXT must be a positive integer"))).transpose()?;
@@ -19273,10 +19271,11 @@ impl Infer {
 		};
 		// A scored text needs only its own positions, so its output stays as small as the text.
 		let scored_positions = scored.as_ref().map_or(0, |groups| groups.iter().map(Vec::len).sum::<usize>());
-		let sequence = match requested {
+		let fixed = requested.or(scored.is_some().then_some(scored_positions));
+		let devices = run_gpus(|| bound_needs(&bound, fixed, ceiling, &[], tensor_observation_mask(&self.log)))?;
+		let sequence = match fixed {
 			Some(context) => context,
-			None if scored.is_some() => scored_positions,
-			None if devices.len() == 1 => fitting_context(&file, &bound.model, &bound.plan, devices[0], ceiling, tensor_observation_mask(&self.log))?,
+			None if devices.len() == 1 => fitting_context(&file, &bound.model, &bound.plan, devices[0], device_room(devices[0])?, ceiling, tensor_observation_mask(&self.log))?,
 			None => ceiling,
 		};
 		let placed = place_bound_observed(&bound, sequence, &[], devices, tensor_observation_mask(&self.log))?;
@@ -19489,13 +19488,10 @@ fn with_last_projection(model: &Model) -> Model {
 }
 /// The longest sequence the model fits on `device`: the weights, the input
 /// row, and the value and context arenas of one row's inference tape, against
-/// the device's free memory less its launch reserve. Resident bytes grow
-/// linearly with the context, so the ceiling and its half give the slope, the
-/// longest fitting length follows from it, and that length is checked and
-/// stepped down while it is over.
-fn fitting_context(file: &Gguf, model: &Model, plan: &Binding, device: &'static Gpu, ceiling: usize, observations: u8) -> Result<usize> {
-	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
-	let free = device.free_bytes()?.saturating_sub(reserve);
+/// `free` bytes. Resident bytes grow linearly with the context, so the ceiling
+/// and its half give the slope, the longest fitting length follows from it, and
+/// that length is checked and stepped down while it is over.
+fn fitting_context(file: &Gguf, model: &Model, plan: &Binding, device: &'static Gpu, free: u64, ceiling: usize, observations: u8) -> Result<usize> {
 	let bytes_at = |length: usize| -> Result<u64> {
 		let samples = vec![0.0; length];
 		let mut graph = bound_graph_on(file, model, plan, &samples, 1, device)?;
@@ -20625,11 +20621,11 @@ impl Recipe {
 	/// device, in `--device` order, the number of blocks it takes, and an empty
 	/// split is measured from the free memory of each device.
 	pub fn place(&self, path: impl AsRef<Path>, split: &[usize]) -> Placed {
-		selected_gpus().and_then(|devices| place_model(path.as_ref(), split, devices)).unwrap_or_else(|error| panic!("{error}"))
+		place_model(path.as_ref(), split, false).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// The model placed as one range on the primary device.
 	fn place_primary(&self, path: impl AsRef<Path>) -> Placed {
-		selected_gpus().and_then(|devices| place_model(path.as_ref(), &[], &devices[..1])).unwrap_or_else(|error| panic!("{error}"))
+		place_model(path.as_ref(), &[], true).unwrap_or_else(|error| panic!("{error}"))
 	}
 }
 fn request_field<'a>(query: &'a str, name: &str) -> Option<&'a str> {
@@ -21504,11 +21500,13 @@ impl DeviceMemory {
 		)
 	}
 }
-fn part_memory(part: &Graph, precision: Compute) -> Result<DeviceMemory> {
+fn part_memory(part: &Graph, precision: Compute) -> Result<DeviceMemory> { batch_memory(part, 1, precision) }
+/// The same for a batch of `rows` rows in one forward.
+fn batch_memory(part: &Graph, rows: usize, precision: Compute) -> Result<DeviceMemory> {
 	let (_, weights) = native_weight_arena(part, precision, true)?;
-	let layout = NativeLayout::for_graph(part, 1, precision, true, false)?;
+	let layout = NativeLayout::for_graph(part, rows, precision, true, false)?;
 	let input_element = if part.vocabulary != 0 { size_of::<i32>() } else { part.nodes.first().map_or(precision, |node| node.precision).bytes() };
-	let input = checked_mul(part.input.elements(), input_element, "part input bytes")?;
+	let input = checked_mul(checked_mul(rows, part.input.elements(), "part input")?, input_element, "part input bytes")?;
 	Ok(DeviceMemory { device: String::new(), input, weights, values: layout.values_bytes, contexts: layout.contexts_bytes, scratch: storage_scratch_bytes(part), dead: layout.dead_bytes, dead_buffers: layout.dead_buffers })
 }
 fn part_bytes(part: &Graph, precision: Compute) -> Result<usize> {
@@ -21576,20 +21574,22 @@ fn cuts_connection(graph: &Graph, start: usize) -> bool {
 /// tail. A part that fits here is the tape the device later builds, so a
 /// placement that no device can hold is refused before any tape is created.
 fn measured_split(graph: &Graph, precision: Compute, devices: &[&'static Gpu]) -> Result<Vec<usize>> {
-	require(!devices.is_empty(), "placement selected no devices")?;
-	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
-	let available = |device: &&'static Gpu| device.free_bytes().map(|free| free.saturating_sub(reserve));
+	split_over(graph, precision, &devices.iter().map(|device| device_room(device)).collect::<Result<Vec<_>>>()?)
+}
+/// Blocks per device for devices that have `rooms` bytes each.
+fn split_over(graph: &Graph, precision: Compute, rooms: &[u64]) -> Result<Vec<usize>> {
+	require(!rooms.is_empty(), "placement selected no devices")?;
 	let mut starts = Vec::new();
 	for (index, node) in graph.nodes.iter().enumerate() {
 		if index == 0 || node.block_index != graph.nodes[index - 1].block_index {
 			starts.push(index)
 		}
 	}
-	let (mut split, mut taken, mut first, mut free) = (Vec::new(), 0, 0, available(&devices[0])?);
+	let (mut split, mut taken, mut first, mut free) = (Vec::new(), 0, 0, rooms[0]);
 	// A complete causal graph can have a smaller working window than a prefix
 	// whose output must retain every position. Check the actual single-device
 	// graph instead of assuming each prefix's allocation is monotonic.
-	if devices.len() == 1 {
+	if rooms.len() == 1 {
 		require(!starts.is_empty(), "model has no block")?;
 		return if part_bytes(graph, precision)? as u64 <= free { Ok(vec![starts.len()]) } else { Err(placement_memory_error(graph, precision, free)?) };
 	}
@@ -21603,11 +21603,11 @@ fn measured_split(graph: &Graph, precision: Compute, devices: &[&'static Gpu]) -
 			}
 		}
 		let mut resident = part_bytes(&graph_part(graph, first, end)?, precision)? as u64;
-		if resident > free && split.len() + 1 < devices.len()
+		if resident > free && split.len() + 1 < rooms.len()
 			&& let Some((before, boundary, boundary_block)) = candidate.take()
 		{
 			split.push(before);
-			(taken, first, free) = (block - boundary_block, boundary, available(&devices[split.len()])?);
+			(taken, first, free) = (block - boundary_block, boundary, rooms[split.len()]);
 			resident = part_bytes(&graph_part(graph, first, end)?, precision)? as u64;
 		}
 		if resident > free {
@@ -22171,9 +22171,11 @@ fn gathered_bytes(part: &Graph) -> Result<usize> {
 }
 /// Place a saved model over `devices`: every range gets its tape, created once
 /// on its device with the batch normalization statistics its blocks carry.
-fn place_model(path: &Path, split: &[usize], devices: &'static [&'static Gpu]) -> Result<Placed> {
+fn place_model(path: &Path, split: &[usize], primary: bool) -> Result<Placed> {
 	let path = resolve_path(path)?;
 	let (_, graphs) = bundle::load_semantic(&path)?;
+	let devices = run_gpus(|| saved_needs(&graphs, split, 1, if primary { 1 } else { usize::MAX }))?;
+	let devices = if primary { &devices[..1] } else { devices };
 	let (mut chosen, mut tapes, mut resident, mut movement, mut moved) = (split.to_vec(), Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0);
 	for (index, stored) in graphs.iter().enumerate() {
 		let graph = materialize_saved_graph(stored, &vec![0.0; stored.input.elements()], devices[0], Config::load()?)?;
@@ -27286,7 +27288,7 @@ fn plan_route(route: &[usize], links: &[Link], graph: &Graph, rows: usize, bytes
 /// complete epoch of every valid candidate route from the established workload,
 /// the storage plan, and measured device behavior, then takes the lowest. No
 /// policy allocates or dispatches the model being placed to decide.
-fn select_route(gpus: &'static [&'static Gpu], graph: &Graph, rows: usize, loss: LossFunction, config: Config) -> Result<(Vec<usize>, Vec<usize>, Placement)> {
+fn select_route(gpus: &'static [&'static Gpu], graph: &Graph, rows: usize, precision: Compute, loss: LossFunction, config: Config) -> Result<(Vec<usize>, Vec<usize>, Placement)> {
 	let bytes = graph.nodes.iter().try_fold((0, 0), |(gradients, weights), node| {
 		let state = NativePrecision::new(node.precision, node.acc)?.state;
 		Ok::<_, RecipeError>((checked_add(gradients, checked_mul(node.parameters, state.bytes(), "gradient transfer")?, "gradient transfers")?, checked_add(weights, checked_mul(node.parameters, node.precision.bytes(), "weight transfer")?, "weight transfers")?))
@@ -27313,14 +27315,25 @@ fn select_route(gpus: &'static [&'static Gpu], graph: &Graph, rows: usize, loss:
 		MultiDevice::Forced => vec![(0..gpus.len()).collect()],
 		MultiDevice::Auto => (1..1_u64 << gpus.len()).map(|mask| (0..gpus.len()).filter(|device| mask >> device & 1 == 1).collect()).collect(),
 	};
-	let mut best: Option<(Vec<usize>, Vec<usize>, Placement)> = None;
+	let rooms = gpus.iter().map(|gpu| device_room(gpu)).collect::<Result<Vec<_>>>()?;
+	let mut sizes = HashMap::<usize, u64>::new();
+	let mut best: Option<((bool, f64), (Vec<usize>, Vec<usize>, Placement))> = None;
 	for mut route in candidates.into_iter().filter(|route| route.len() <= rows) {
 		// The fastest device leads the route and applies the one update.
 		route.sort_by(|left, right| links[*right].work.total_cmp(&links[*left].work).then(left.cmp(right)));
 		let (counts, placement) = plan_route(&route, &links, graph, rows, bytes, loss, config.multi_device)?;
-		best = if best.as_ref().is_none_or(|previous| placement.seconds() < previous.2.seconds()) { Some((route, counts, placement)) } else { best };
+		// A route whose shares exceed the free memory of a device comes after every route that fits.
+		let mut exceeds = false;
+		for (device, count) in route.iter().zip(&counts) {
+			if !sizes.contains_key(count) {
+				sizes.insert(*count, training_bytes(graph, *count, precision)?);
+			}
+			exceeds |= sizes[count] > rooms[*device];
+		}
+		let order = (exceeds, placement.seconds());
+		best = if best.as_ref().is_none_or(|(previous, _)| order < *previous) { Some((order, (route, counts, placement))) } else { best };
 	}
-	best.ok_or_else(|| RecipeError::new("no candidate route fits this workload"))
+	best.map(|(_, route)| route).ok_or_else(|| RecipeError::new("no candidate route fits this workload"))
 }
 /// A training tape placed across the selected device topology. One device
 /// trains through the same gradient and optimizer entrypoints. Across several
@@ -27399,7 +27412,7 @@ impl DeviceTape {
 			gpus.len() == 1 || !graph.nodes.iter().any(|node| node.op == Primitive::Normalize && node.argument[0] == 0.0),
 			"batch normalization computes whole-batch statistics, so this model trains on one device",
 		)?;
-		let (route, counts, mut placement) = select_route(gpus, graph, rows, loss, config)?;
+		let (route, counts, mut placement) = select_route(gpus, graph, rows, precision, loss, config)?;
 		if let Some(stem) = export_stem() {
 			export_dies(&stem, &route.iter().zip(&counts).map(|(device, count)| (graph, gpus[*device], *count)).collect::<Vec<_>>(), precision, Some(loss))?;
 			end_export();
@@ -29125,6 +29138,8 @@ enum Driver {
 }
 #[allow(dead_code)]
 struct Gpu {
+	/// Its address on the bus, `0000:04:00.0`, or nothing for a device without one.
+	address: String,
 	name: String,
 	backend: Backend,
 	native_target: BackendTarget,
@@ -29744,8 +29759,10 @@ fn cpu_worker_threads() -> Result<u32> {
 }
 /// The processor, or one of the `dies` it plays, each with its own threads.
 fn cpu_device(dies: u32) -> Result<Gpu> {
-	Ok(Gpu { name: "cpu".to_owned(), backend: Backend::Cpu, native_target: native_cpu_target()?, driver: Driver::Cpu, memory: u64::MAX, shared_limit: u32::MAX, dies, dispatch: Mutex::new(()) })
+	Ok(Gpu { name: "cpu".to_owned(), address: String::new(), backend: Backend::Cpu, native_target: native_cpu_target()?, driver: Driver::Cpu, memory: u64::MAX, shared_limit: u32::MAX, dies, dispatch: Mutex::new(()) })
 }
+#[cfg(amd)]
+fn bus_address(domain: u32, bdf: u32) -> String { format!("{domain:04x}:{:02x}:{:02x}.{}", (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 7) }
 /// The host's available memory in bytes, from /proc/meminfo where there is one.
 /// The DRM counters of the AMD device at `domain`:`bdf` (bus << 8 |
 /// device << 3 | function, HSA_AMD_AGENT_INFO_BDFID and _DOMAIN): its VRAM
@@ -29753,7 +29770,7 @@ fn cpu_device(dies: u32) -> Result<Gpu> {
 /// or None when no card carries that address.
 #[cfg(amd)]
 fn amd_drm_free_bytes(domain: u32, bdf: u32) -> Option<u64> {
-	let address = format!("{domain:04x}:{:02x}:{:02x}.{}", (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 7);
+	let address = bus_address(domain, bdf);
 	for entry in fs::read_dir("/sys/class/drm").ok()?.flatten() {
 		let name = entry.file_name();
 		let name = name.to_string_lossy();
@@ -29787,8 +29804,23 @@ pub fn device_names(selection: &str) -> Result<Vec<String>> {
 	let mut names = Vec::new();
 	let mut host = String::new();
 	let mut hostname = Vec::new();
-	for part in selection.split('.') {
+	let mut parts = selection.split('.');
+	while let Some(part) = parts.next() {
 		require(!part.is_empty(), "device selection contains an empty component")?;
+		// A GPU is also named by its address on the bus, `0000:04:00.0`, whose dot belongs to it.
+		let slot = part.len().checked_sub(10).and_then(|start| part.get(start..)).filter(|slot| bus_slot(slot));
+		if let Some(slot) = slot {
+			let function = parts.next().filter(|function| function.len() == 1 && function.bytes().all(|byte| byte.is_ascii_digit()));
+			let address = format!("{slot}.{}", function.ok_or_else(|| RecipeError::new(format!("bus address {slot:?} has no function in {selection:?}")))?).to_ascii_lowercase();
+			if let Some(prefix) = part.strip_suffix(slot).filter(|prefix| !prefix.is_empty()) {
+				hostname.push(prefix.strip_suffix(':').filter(|prefix| !prefix.is_empty()).ok_or_else(|| RecipeError::new(format!("invalid device selector {part:?}")))?);
+				host = hostname.join(".");
+				hostname.clear();
+			}
+			require(hostname.is_empty(), format!("node {:?} requires ':' before device {address:?} in {selection:?}", hostname.join(".")))?;
+			names.push(if host.is_empty() { address } else { format!("{host}:{address}") });
+			continue;
+		}
 		let name = if let Some((prefix, name)) = part.split_once(':') {
 			require(!prefix.is_empty(), "device node is empty")?;
 			hostname.push(prefix);
@@ -29810,10 +29842,26 @@ pub fn device_names(selection: &str) -> Result<Vec<String>> {
 	require(hostname.is_empty(), format!("node {:?} requires ':<device>' in {selection:?}", hostname.join(".")))?;
 	Ok(names)
 }
-/// The local device names `RECIPE_DEVICE` selects, without this host's prefix.
+/// Whether `text` is the domain, bus and slot of an address on the bus, `0000:04:00`.
+fn bus_slot(text: &str) -> bool {
+	text.len() == 10 && text.bytes().enumerate().all(|(index, byte)| if matches!(index, 4 | 7) { byte == b':' } else { byte.is_ascii_hexdigit() })
+}
+/// The machine and the device of a canonical name. `None` for a device without a machine.
+pub fn node_device(name: &str) -> Option<(&str, &str)> {
+	if name.get(..10).is_some_and(bus_slot) { None } else { name.split_once(':') }
+}
+/// The dies the placement service gave this process.
+static PLACED: OnceLock<String> = OnceLock::new();
+/// The devices named for this run: by `RECIPE_DEVICE`, by the placement service,
+/// or by the job scheduler that started it with dies of its own.
+fn named_devices() -> Option<String> {
+	let given = || std::env::var("DSH_GPUS").ok().filter(|dies| !dies.is_empty() && std::env::var_os("RECIPE_FORCE_CPU").is_none()).map(|dies| dies.replace(',', "."));
+	std::env::var("RECIPE_DEVICE").ok().or_else(|| PLACED.get().cloned()).or_else(given)
+}
+/// The local devices that are named for this run, without this host's prefix.
 /// `None` selects the whole machine, so an unnamed run still sees every device.
 fn device_selection() -> Result<Option<Vec<String>>> {
-	let Ok(selection) = std::env::var("RECIPE_DEVICE") else { return Ok(None) };
+	let Some(selection) = named_devices() else { return Ok(None) };
 	let prefix = format!("{}:", local_host()?);
 	Ok(Some(device_names(&selection)?.into_iter().map(|name| name.strip_prefix(&prefix).unwrap_or(&name).to_owned()).collect()))
 }
@@ -29854,7 +29902,7 @@ fn device(name: Option<&str>) -> Result<&'static Gpu> {
 	}
 	let found = devices()?;
 	if let Some(name) = name {
-		return found.iter().copied().find(|gpu| gpu.name == name).ok_or_else(|| RecipeError::new(format!("GPU {name:?} is absent, this machine has {}", available_devices(found))));
+		return found.iter().copied().find(|gpu| gpu.name == name || gpu.address == name).ok_or_else(|| RecipeError::new(format!("GPU {name:?} is absent, this machine has {}", available_devices(found))));
 	}
 	require(found.iter().filter(|gpu| !matches!(gpu.backend, Backend::Cpu)).count() <= 1, format!("multiple GPUs require named selection from {}", available_devices(found)))?;
 	Ok(&found[0])
@@ -29893,10 +29941,394 @@ fn device_usable_bytes(name: &str) -> Result<Option<u64>> {
 	let device = format!("{}:{name}", local_host()?);
 	env!("RECIPE_DEVICE_USABLE_BYTES").split(';').filter_map(|entry| entry.split_once('=')).find(|(entry, _)| *entry == device).map(|(_, bytes)| bytes.parse::<u64>().map_err(|error| RecipeError::new(format!("device-usable-bytes for {device} is invalid: {error}")))).transpose()
 }
+/// What a run that names no device needs, read from its definition before any device opens.
+#[cfg_attr(not(unix), allow(dead_code))]
+struct RunNeeds<'a> {
+	/// Bytes the run's own arrays take in machine RAM.
+	ram: usize,
+	/// The GPUs of this build that compute every format of the run.
+	backends: Vec<Backend>,
+	/// The dies the run takes out of `count` that have `room` bytes each, and the
+	/// most bytes it holds on one of them. `None` when they cannot hold it.
+	dies: Box<dyn Fn(u64, usize) -> Result<Option<(usize, u64)>> + 'a>,
+}
+fn computing_backends(graph: &Graph) -> Vec<Backend> {
+	[(cfg!(amd), Backend::Amd, BackendTarget::Amd { architecture: "gfx".to_owned() }), (cfg!(nvidia), Backend::Nvidia, BackendTarget::Nvidia { architecture: "sm_0".to_owned() })]
+		.into_iter()
+		.filter(|(built, _, target)| *built && validate_capabilities(target, graph).is_ok())
+		.map(|(_, backend, _)| backend)
+		.collect()
+}
+/// The bytes `device` has for a run, past the reserve its launch keeps.
+fn device_room(device: &Gpu) -> Result<u64> {
+	Ok(device.free_bytes()?.saturating_sub(natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64))
+}
+/// The dies an inference graph takes: the ones `split` names, one that holds the
+/// whole graph, or the fewest that hold its blocks one die after another.
+fn graph_dies(graph: &Graph, split: &[usize], precision: Compute, room: u64, count: usize) -> Result<Option<(usize, u64)>> {
+	if split.is_empty() {
+		let whole = part_bytes(graph, precision)? as u64;
+		if whole <= room {
+			return Ok(Some((1, whole)));
+		}
+	}
+	let split = if !split.is_empty() {
+		split.to_vec()
+	} else if count > 1 {
+		let Ok(split) = split_over(graph, precision, &vec![room; count]) else { return Ok(None) };
+		split
+	} else {
+		return Ok(None);
+	};
+	let largest = split_graph(graph, &split)?.iter().try_fold(0, |largest, part| part_bytes(part, precision).map(|bytes| bytes.max(largest)))? as u64;
+	Ok((split.len() <= count && largest <= room).then_some((split.len(), largest)))
+}
+fn graph_needs(graph: Graph, count: usize) -> Result<RunNeeds<'static>> {
+	let precision = Config::load()?.precision;
+	Ok(RunNeeds { ram: 0, backends: computing_backends(&graph), dies: Box::new(move |room, dies| graph_dies(&graph, &[], precision, room, dies.min(count))) })
+}
+/// What a GGUF-bound model needs at `positions`. Without them it takes the
+/// longest context up to `ceiling` that one die holds, as the run then does.
+fn bound_needs<'a>(model: &'a Bound, positions: Option<usize>, ceiling: usize, split: &'a [usize], observations: u8) -> Result<RunNeeds<'a>> {
+	let (precision, planner) = (Config::load()?.precision, shared_cpu_device()?);
+	let at = move |length: usize| -> Result<Graph> {
+		let mut graph = bound_graph_on(&model.file, &model.model, &model.plan, &vec![0.0; length], 1, planner)?;
+		graph.observations = observations;
+		Ok(graph)
+	};
+	let graph = at(positions.unwrap_or(ceiling))?;
+	Ok(RunNeeds {
+		ram: 0,
+		backends: computing_backends(&graph),
+		dies: Box::new(move |room, count| {
+			if positions.is_none() && let Ok(length) = fitting_context(&model.file, &model.model, &model.plan, planner, room, ceiling, observations) {
+				return Ok(Some((1, part_bytes(&at(length)?, precision)? as u64)));
+			}
+			graph_dies(&graph, split, precision, room, count)
+		}),
+	})
+}
+/// What the graphs of a saved model need together for `rows` input rows.
+fn saved_needs<'a>(graphs: &[bundle::SemanticGraph], split: &'a [usize], rows: usize, most: usize) -> Result<RunNeeds<'a>> {
+	let graphs = graphs.iter().map(|stored| Ok((materialize_saved_graph(stored, &vec![0.0; stored.input.elements()], shared_cpu_device()?, Config::load()?)?, stored.precision))).collect::<Result<Vec<_>>>()?;
+	let mut backends = graphs.first().map(|(graph, _)| computing_backends(graph)).unwrap_or_default();
+	for (graph, _) in graphs.iter().skip(1) {
+		let computing = computing_backends(graph);
+		backends.retain(|backend| computing.contains(backend));
+	}
+	Ok(RunNeeds {
+		ram: 0,
+		backends,
+		dies: Box::new(move |room, count| {
+			let (mut dies, mut bytes) = (1, 0);
+			for (graph, precision) in &graphs {
+				let (taken, held) = if rows == 1 {
+					let Some(found) = graph_dies(graph, split, *precision, room, count.min(most))? else { return Ok(None) };
+					found
+				} else {
+					(1, batch_memory(graph, rows, *precision)?.total()? as u64)
+				};
+				(dies, bytes) = (dies.max(taken), bytes + held);
+			}
+			Ok((bytes <= room).then_some((dies, bytes)))
+		}),
+	})
+}
+/// The bytes one training tape of `rows` rows holds on its die, with the rows it
+/// is evaluated on afterwards.
+fn training_bytes(graph: &Graph, rows: usize, precision: Compute) -> Result<u64> {
+	let layout = NativeLayout::for_graph(graph, rows, precision, false, false)?;
+	let (_, weights) = native_weight_arena(graph, precision, false)?;
+	let state = NativePrecision::new(precision, graph.profile.acc)?.state.bytes();
+	let samples = checked_mul(rows, graph.input.elements(), "training samples")?;
+	let targets = checked_mul(rows, graph.output.elements(), "training targets")?;
+	[
+		(1, layout.values_bytes),
+		(1, layout.contexts_bytes),
+		(1, layout.adjoints_bytes),
+		(1, layout.gradient_bytes),
+		(1, weights),
+		(1, storage_scratch_bytes(graph)),
+		// The two optimizer moments and the frozen mask.
+		(graph.parameters.len(), 2 * state + 1),
+		(samples, 2 * layout.input_precision.bytes() + layout.input_adjoint_precision.bytes()),
+		// A target of several columns keeps an index beside each value.
+		(targets, 2 * (layout.output_precision.bytes() + size_of::<u32>())),
+	]
+	.into_iter()
+	.try_fold(0, |total, (count, bytes)| checked_add(total, checked_mul(count, bytes, "training allocation")?, "training allocation"))
+	.map(|bytes| bytes as u64)
+}
+/// What training on the first `rows` rows needs: one die for the whole batch, or
+/// the fewest that hold equal shares of its rows.
+fn training_needs(model: &Model, prepared: &Prepared, rows: usize) -> Result<RunNeeds<'static>> {
+	let config = Config::load()?;
+	let values = checked_mul(checked_add(prepared.samples.len(), prepared.targets.len(), "training values")?, size_of::<f64>(), "training values")?;
+	if model.blocks.iter().any(|block| first_estimator(block).is_some()) {
+		// Lowering fits an estimator on the device, so only the rows it reads are known before.
+		let bytes = checked_mul(prepared.samples.len(), config.precision.bytes(), "estimator samples")? as u64;
+		let backends = computing_backends(&Graph::new(Shape { channels: prepared.features, length: 1 }, model.epsilon));
+		return Ok(RunNeeds { ram: values, backends, dies: Box::new(move |room, _| Ok((bytes <= room).then_some((1, bytes)))) });
+	}
+	let graph = compile(model, prepared, &prepared.targets, rows, shared_cpu_device()?, config, false)?.training_graph()?.into_owned();
+	let precision = if graph.profile.train == Some(Compute::FP64) && graph.nodes.iter().any(|node| node.int_bits != 0) { Compute::FP64 } else { config.precision };
+	// Batch normalization reads the whole batch, so its model trains on one die.
+	let shares = config.multi_device != MultiDevice::Local && !graph.nodes.iter().any(|node| node.op == Primitive::Normalize && node.argument[0] == 0.0);
+	let ram = checked_add(values, checked_mul(graph.parameters.len(), 4 * size_of::<f64>(), "training parameters")?, "training arrays")?;
+	Ok(RunNeeds {
+		ram,
+		backends: computing_backends(&graph),
+		dies: Box::new(move |room, count| {
+			let most = if shares { count.min(rows) } else { 1 };
+			for dies in 1..=most {
+				let bytes = training_bytes(&graph, rows.div_ceil(dies), precision)?;
+				if bytes <= room {
+					return Ok(Some((dies, bytes)));
+				}
+			}
+			Ok(None)
+		}),
+	})
+}
+/// What a command run needs before its first proposal is scored: the proposer
+/// chained into its evaluator, over `rows` rows.
+fn command_needs(model: &Model, prepared: &Prepared, rows: usize) -> Result<RunNeeds<'static>> {
+	if let Some(evaluator) = model.downstream.as_deref().filter(|evaluator| evaluator.blocks.iter().any(|block| first_estimator(block).is_some())) {
+		return training_needs(evaluator, prepared, rows);
+	}
+	let config = Config::load()?;
+	let graph = command_rat_graph(model, prepared, 1, shared_cpu_device()?, config)?.graph;
+	let (bytes, ram) = (training_bytes(&graph, rows, config.precision)?, checked_mul(graph.parameters.len(), 4 * size_of::<f64>(), "command parameters")?);
+	Ok(RunNeeds { ram, backends: computing_backends(&graph), dies: Box::new(move |room, _| Ok((bytes <= room).then_some((1, bytes)))) })
+}
+/// One message to the placement service of this machine, and its answer. `None`
+/// when no service is there or it says nothing in time. With `wait` the answer
+/// may take as long as the devices are busy.
+#[cfg(unix)]
+fn ask_placement(message: &str, wait: bool) -> Result<Option<JsonValue>> {
+	unsafe extern "C" {
+		fn getuid() -> u32;
+	}
+	let directory = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { getuid() })), PathBuf::from);
+	let limit = Duration::from_secs(natural("placement answer seconds", env!("RECIPE_PLACEMENT_ANSWER_SECONDS"))? as u64);
+	let Ok(mut service) = std::os::unix::net::UnixStream::connect(directory.join(env!("RECIPE_PLACEMENT_SOCKET"))) else { return Ok(None) };
+	// The read returns every second, so an interrupt ends the wait.
+	if service.set_read_timeout(Some(Duration::from_secs(1))).is_err() || service.write_all(format!("{{\"v\":1,\"id\":1,{message}}}\n").as_bytes()).is_err() {
+		return Ok(None);
+	}
+	let (mut answers, mut line, asked) = (std::io::BufReader::new(service), Vec::new(), Instant::now());
+	while !line.ends_with(b"\n") {
+		match std::io::BufRead::read_until(&mut answers, b'\n', &mut line) {
+			Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+				require(!INTERRUPTED.load(Ordering::Acquire), "interrupted while waiting for a device")?;
+				if !wait && asked.elapsed() >= limit {
+					return Ok(None);
+				}
+			}
+			Ok(0) | Err(_) => return Ok(None),
+			Ok(_) => {}
+		}
+	}
+	json_value(&String::from_utf8_lossy(&line)).map(|(answer, _)| Some(answer))
+}
+#[cfg(unix)]
+fn answered(answer: &JsonValue) -> bool { matches!(data_field(answer, "ok"), Ok(JsonValue::Bool(true))) }
+#[cfg(unix)]
+fn answer_text<'a>(answer: &'a JsonValue, name: &str) -> Result<&'a str> { data_text(data_field(answer, name)?, name) }
+#[cfg(unix)]
+fn answer_items<'a>(answer: &'a JsonValue, name: &str) -> Result<&'a [JsonValue]> { data_items(data_field(answer, name)?, name) }
+/// Ends the lease with this process: the service gives the dies to others then.
+#[cfg(unix)]
+fn hold_lease(lease: &str) -> Result<()> {
+	require(!lease.is_empty() && lease.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)), format!("lease name is unsafe: {lease:?}"))?;
+	let answer = ask_placement(&format!("\"op\":\"bind\",\"lease\":\"{lease}\",\"pid\":{}", std::process::id()), false)?.ok_or_else(|| RecipeError::new(format!("the placement service does not answer for lease {lease}")))?;
+	if answered(&answer) {
+		return Ok(());
+	}
+	Err(RecipeError::new(format!("cannot hold lease {lease}: {}", answer_text(&answer, "text")?)))
+}
+/// The lease of dies on another machine, until the worker there holds it.
+static REMOTE_LEASE: Mutex<Option<String>> = Mutex::new(None);
+/// The GPUs of this machine, by the address on the bus that the placement service
+/// names them by. The kernel lists them, so no device opens for this.
+#[cfg(unix)]
+fn own_cards(backends: &[Backend]) -> Vec<(Backend, String)> {
+	let entries = |path: &str| fs::read_dir(path).into_iter().flatten().flatten();
+	let mut cards = Vec::new();
+	if backends.contains(&Backend::Amd) {
+		for card in entries("/sys/class/drm").filter(|entry| !entry.file_name().to_string_lossy().contains('-')).map(|entry| entry.path().join("device")) {
+			if card.join("mem_info_vram_total").exists() && let Some(address) = fs::read_link(&card).ok().and_then(|target| Some(target.file_name()?.to_string_lossy().into_owned())) {
+				cards.push((Backend::Amd, address));
+			}
+		}
+	}
+	if backends.contains(&Backend::Nvidia) {
+		cards.extend(entries("/proc/driver/nvidia/gpus").map(|entry| (Backend::Nvidia, entry.file_name().to_string_lossy().to_ascii_lowercase())));
+	}
+	cards.sort_by(|left, right| left.1.cmp(&right.1));
+	cards.dedup();
+	cards
+}
+/// One die as the service describes it: the room it has now, the room of the whole
+/// die, and whether a lease holds it.
+#[cfg(unix)]
+struct Die { now: Option<u64>, whole: Option<u64>, held: bool }
+/// The dies a request is planned on: the ones nobody holds, the held ones that a
+/// run shares, or all of them once their leases have ended.
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq)]
+enum Dies { Free, Shared, Released }
+/// Asks the placement service, which knows what is free on every machine, for the
+/// dies of a run that names none. A die here comes first, since a run reaches it
+/// without a network: a free one, one that the service does not list, then one that
+/// another program lets it share. Then comes a free die anywhere, and then the run
+/// waits for its turn. `None` leaves the run to the devices of this machine: there
+/// is no service, or no machine has a die that this run could use.
+#[cfg(unix)]
+fn place_run<'a>(needs: impl FnOnce() -> Result<RunNeeds<'a>>) -> Result<Option<String>> {
+	let watch = || ask_placement("\"op\":\"watch\"", false).map(|answer| answer.filter(answered));
+	let Some(standing) = watch()? else { return Ok(None) };
+	let (needs, here, cpu) = (needs()?, local_host()?, !cfg!(any(amd, nvidia)));
+	let here = here.split('.').next().unwrap_or_default();
+	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
+	let ram = checked_add(natural("placement RAM bytes", env!("RECIPE_PLACEMENT_RAM_BYTES"))?, needs.ram, "run RAM")? as u64;
+	let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+	let room = |row: &JsonValue, name: &str, kept: u64| match data_field(row, name) {
+		Ok(JsonValue::Number(amount)) => amount.parse::<f64>().ok().map(|amount| ((amount * 1048576.0) as u64).saturating_sub(kept)),
+		_ => None,
+	};
+	let computes = |die: &JsonValue| {
+		let kind = answer_text(die, "kind").unwrap_or_default();
+		needs.backends.iter().any(|backend| kind.starts_with(if *backend == Backend::Amd { "gfx" } else { "cuda" }))
+	};
+	let own = |row: &&JsonValue| answer_text(row, "name").is_ok_and(|name| name == here);
+	let mut machines = Vec::new();
+	for row in answer_items(&standing, "targets")? {
+		let dies = if cpu {
+			vec![Die { now: room(row, "left_mib", ram), whole: room(row, "available_mib", ram), held: false }]
+		} else {
+			answer_items(row, "gpus").unwrap_or_default().iter().filter(|die| computes(die)).map(|die| Die {
+				now: room(die, "free_mib", reserve),
+				whole: room(die, "memory_mib", reserve),
+				held: !data_field(die, "leases").and_then(|leases| data_count(leases, "leases")).is_ok_and(|leases| leases == 0),
+			}).collect()
+		};
+		machines.push((own(&row), dies));
+	}
+	let planned = |dies: Dies, near: bool| -> Result<Option<(usize, u64)>> {
+		let mut best: Option<(usize, u64)> = None;
+		for (_, machine) in machines.iter().filter(|(local, _)| *local || !near) {
+			let rooms = machine.iter().filter_map(|die| match dies {
+				Dies::Free => die.now.filter(|_| !die.held),
+				Dies::Shared => die.now.filter(|_| die.held),
+				// What a desktop or another program without a lease takes of a die stays taken.
+				Dies::Released => if die.held || cpu { die.whole } else { die.now },
+			}).collect::<Vec<u64>>();
+			for least in rooms.iter().copied().collect::<BTreeSet<_>>() {
+				let count = rooms.iter().filter(|room| **room >= least).count();
+				// The fewest dies, and on them the longest context of a run that fixes none.
+				if let Some((taken, bytes)) = (needs.dies)(least, count)?
+					&& best.is_none_or(|(fewest, most)| taken < fewest || taken == fewest && bytes > most)
+				{
+					best = Some((taken, bytes));
+				}
+			}
+		}
+		Ok(best)
+	};
+	// A card of this machine that the service leaves out, or `None` when it lists them all.
+	let cards = own_cards(&needs.backends);
+	let unlisted = |standing: &JsonValue| {
+		let row = answer_items(standing, "targets").ok()?.iter().find(own)?;
+		let listed = answer_items(row, "gpus").unwrap_or_default().iter().filter_map(|die| answer_text(die, "id").ok()).collect::<Vec<_>>();
+		cards.iter().find(|(_, address)| !listed.contains(&address.as_str())).cloned()
+	};
+	// `multi-device = false` keeps a run on its own machine.
+	let near_only = Config::load()?.multi_device == MultiDevice::Local;
+	for (dies, near) in [(Dies::Free, true), (Dies::Shared, true), (Dies::Free, false), (Dies::Released, near_only)] {
+		if dies == Dies::Shared && let Some((backend, address)) = unlisted(&standing) {
+			// The service lists an NVIDIA card only while it has a fresh answer of its driver, so it is asked once more.
+			let left_out = backend != Backend::Nvidia || {
+				std::thread::sleep(Duration::from_secs(3));
+				watch()?.is_some_and(|standing| unlisted(&standing).is_some_and(|(_, again)| again == address))
+			};
+			if left_out {
+				eprintln!("running on {address}, which the placement service does not list");
+				return Ok(Some(address));
+			}
+		}
+		if near_only && !near { continue }
+		let Some((count, bytes)) = planned(dies, near)? else { continue };
+		let wait = dies == Dies::Released;
+		let wanted = if cpu {
+			format!("\"memory_mib\":{},\"cores\":{}", mib(ram + bytes), cpu_worker_threads()?)
+		} else {
+			let kind = match needs.backends.as_slice() {
+				[Backend::Amd] => ",\"kind\":\"gfx\"",
+				[Backend::Nvidia] => ",\"kind\":\"cuda\"",
+				_ => "",
+			};
+			let alone = if dies == Dies::Shared { "" } else { ",\"alone\":true,\"free_share\":0" };
+			format!("\"memory_mib\":{},\"cores\":1,\"gpu\":{{\"dies\":{count},\"memory_mib\":{}{alone}{kind}}}", mib(ram), mib(bytes + reserve))
+		};
+		let target = if near { ",\"target\":\"local\"" } else { "" };
+		let patience = if wait { format!(",\"wait_s\":{}", natural("placement wait seconds", env!("RECIPE_PLACEMENT_WAIT_SECONDS"))?) } else { String::new() };
+		if wait {
+			let names = if cpu { "cpu".to_owned() } else { cards.iter().map(|(_, address)| address.as_str()).collect::<Vec<_>>().join(" or ") };
+			let at_once = if names.is_empty() { String::new() } else { format!("; --device {names} starts on this machine at once") };
+			eprintln!("waiting for {}{at_once}", if cpu { format!("{} MiB of RAM", mib(ram + bytes)) } else { format!("{count} free GPU with {} MiB", mib(bytes + reserve)) });
+		}
+		let message = format!("\"op\":\"place\",\"for\":\"recipe run\"{target}{patience},\"needs\":{{{wanted}}}");
+		let mut answer = ask_placement(&message, wait)?;
+		if wait {
+			// A service that restarts closes the connection, and the next one takes the question again.
+			for _ in 0..natural("placement answer seconds", env!("RECIPE_PLACEMENT_ANSWER_SECONDS"))? {
+				if answer.is_some() { break }
+				std::thread::sleep(Duration::from_secs(1));
+				answer = ask_placement(&message, true)?;
+			}
+			require(answer.is_some(), "the placement service ended while this run waited for a device")?;
+		}
+		let Some(answer) = answer else { return Ok(None) };
+		if !answered(&answer) {
+			if !wait && answer_text(&answer, "error").is_ok_and(|error| error == "no_room") { continue }
+			return Err(RecipeError::new(format!("the placement service gives no device: {}", answer_text(&answer, "text")?)));
+		}
+		let (lease, machine) = (answer_text(&answer, "lease")?, answer_text(&answer, "target")?);
+		let names = if cpu { vec!["cpu".to_owned()] } else { answer_items(&answer, "gpus")?.iter().filter_map(JsonValue::scalar).collect::<Vec<_>>() };
+		require(!names.is_empty(), format!("lease {lease} names no device"))?;
+		if data_bool(&answer, "here")? {
+			hold_lease(lease)?;
+			return Ok(Some(names.join(".")));
+		}
+		let devices = names.iter().map(|name| format!("{machine}:{name}")).collect::<Vec<_>>().join(".");
+		eprintln!("running on {devices}");
+		*REMOTE_LEASE.lock().map_err(|_| RecipeError::new("remote lease is poisoned"))? = Some(lease.to_owned());
+		return Ok(Some(devices));
+	}
+	Ok(None)
+}
+/// The devices of a run: the ones that are named for it, or the ones that the
+/// placement service has free for `needs`. A process keeps them until it ends.
+fn run_gpus<'a>(needs: impl FnOnce() -> Result<RunNeeds<'a>>) -> Result<&'static [&'static Gpu]> {
+	#[cfg(unix)]
+	{
+		static ASKING: Mutex<()> = Mutex::new(());
+		let _asking = ASKING.lock().map_err(|_| RecipeError::new("placement is poisoned"))?;
+		if SELECTED.get().is_none() && named_devices().is_none() && export_stem().is_none() && std::env::var_os("RECIPE_FORCE_CPU").is_none()
+			&& let Some(devices) = place_run(needs)?
+		{
+			PLACED.set(devices).ok();
+		}
+	}
+	#[cfg(not(unix))]
+	drop(needs);
+	selected_gpus()
+}
 fn selected_gpus() -> Result<&'static [&'static Gpu]> {
 	SELECTED
 		.get_or_init(|| {
-			let Some(selection) = std::env::var("RECIPE_DEVICE").ok() else { return device(None).map(|gpu| vec![gpu]) };
+			let Some(selection) = named_devices() else { return device(None).map(|gpu| vec![gpu]) };
 			let (host, local_only) = (local_host()?, Config::load()?.multi_device == MultiDevice::Local);
 			let mut selected = Vec::new();
 			// `multi-device = false` trains on the local device, so a wider
@@ -29910,9 +30342,10 @@ fn selected_gpus() -> Result<&'static [&'static Gpu]> {
 					// Named more than once, the processor plays that many dies.
 					if dies > 1 { &*Box::leak(Box::new(cpu_device(dies)?)) } else { device(Some("cpu"))? }
 				} else {
-					match devices()?.iter().copied().find(|gpu| gpu.name == name || format!("{host}:{}", gpu.name) == name) {
+					let local_name = name.strip_prefix(&format!("{host}:")).unwrap_or(name);
+					match devices()?.iter().copied().find(|gpu| gpu.name == local_name || gpu.address == local_name) {
 						Some(gpu) => gpu,
-						None => match name.split_once(':') {
+						None => match node_device(name) {
 							Some((remote, device)) if remote != host && !local_only => connect_remote(remote, device, name)?,
 							_ => return Err(RecipeError::new(format!("device {name:?} is absent, this machine has {}", available_devices(devices()?)))),
 						},
@@ -29927,9 +30360,6 @@ fn selected_gpus() -> Result<&'static [&'static Gpu]> {
 		.as_ref()
 		.map(Vec::as_slice)
 		.map_err(Clone::clone)
-}
-fn selected_gpu() -> Result<&'static Gpu> {
-	selected_gpus().map(|gpus| gpus[0])
 }
 struct RemoteDirectory {
 	host: String,
@@ -29958,12 +30388,12 @@ fn copy_remote(host: &str, source: &Path, destination: &str) -> Result<()> {
 /// to the calling terminal. Chains across machines retain the device worker protocol.
 pub fn run_remote_script(script: &Path, selection: &str, configuration: Option<&str>, arguments: &[String]) -> Result<Option<std::process::ExitStatus>> {
 	let names = device_names(selection)?;
-	let Some((host, _)) = names.first().and_then(|name| name.split_once(':')) else { return Ok(None) };
+	let Some((host, _)) = names.first().and_then(|name| node_device(name)) else { return Ok(None) };
 	require(host.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)), format!("unsafe execution node {host:?}"))?;
-	if host == local_host()? || names.iter().any(|name| name.split_once(':').is_none_or(|(candidate, _)| candidate != host)) {
+	if host == local_host()? || names.iter().any(|name| node_device(name).is_none_or(|(candidate, _)| candidate != host)) {
 		return Ok(None);
 	}
-	let devices = names.iter().map(|name| name.split_once(':').unwrap().1).collect::<Vec<_>>().join(".");
+	let devices = names.iter().filter_map(|name| node_device(name).map(|(_, device)| device)).collect::<Vec<_>>().join(".");
 	let directory = remote_directory(host)?;
 	let remote_script = format!("{}/model", directory.path);
 	let remote_recipe = format!("{}/recipe", directory.path);
@@ -29972,9 +30402,10 @@ pub fn run_remote_script(script: &Path, selection: &str, configuration: Option<&
 	let override_root = std::env::var_os("RECIPE_TEMPLATE_ROOT").map(PathBuf::from);
 	let mut templates = Vec::new();
 	for prefix in ["cpu", "amd", "nv"] {
-		if names.iter().any(|name| name.split_once(':').unwrap().1.starts_with(prefix)) {
+		let addressed = prefix != "cpu" && names.iter().any(|name| node_device(name).is_some_and(|(_, device)| device.contains(':')));
+		if addressed || names.iter().any(|name| node_device(name).is_some_and(|(_, device)| device.starts_with(prefix))) {
 			let mut files = TEMPLATES.iter().filter(|(target, ..)| *target == prefix).peekable();
-			require(files.peek().is_some(), format!("this build has no {prefix} templates for {selection}"))?;
+			require(addressed || files.peek().is_some(), format!("this build has no {prefix} templates for {selection}"))?;
 			if let Some(root) = &override_root {
 				templates.extend(files.map(|(_, _, name, _)| root.join(name)));
 			}
@@ -30030,8 +30461,9 @@ fn remote_directory(host: &str) -> Result<RemoteDirectory> {
 /// driver speaks the worker protocol.
 fn connect_remote(host: &str, device_name: &str, canonical: &str) -> Result<&'static Gpu> {
 	static REMOTES: Mutex<Vec<&'static Gpu>> = Mutex::new(Vec::new());
-	for (kind, value) in [("node", host), ("device", device_name)] {
-		require(!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)), format!("remote {kind} name is unsafe: {value:?}"))?;
+	// Only the address of a device on the bus has colons.
+	for (kind, value, others) in [("node", host, "._-"), ("device", device_name, "._-:")] {
+		require(!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || others.as_bytes().contains(&byte)), format!("remote {kind} name is unsafe: {value:?}"))?;
 	}
 	let mut remotes = REMOTES.lock().map_err(|_| RecipeError::new("remote registry is poisoned"))?;
 	if let Some(gpu) = remotes.iter().find(|gpu| gpu.name == canonical) {
@@ -30055,8 +30487,10 @@ fn connect_remote(host: &str, device_name: &str, canonical: &str) -> Result<&'st
 	remote_hash.args(["-o", "BatchMode=yes", host, &format!("sha256sum {remote_path}")]);
 	let remote_hash = command_output(&mut remote_hash, &format!("hash the copied worker on {host}"))?;
 	require(local_hash.split(|byte| byte.is_ascii_whitespace()).next() == remote_hash.split(|byte| byte.is_ascii_whitespace()).next(), format!("copied worker hash differs on {host}"))?;
+	// The first worker holds the lease of the dies on its machine, and it ends with this run.
+	let held = REMOTE_LEASE.lock().map_err(|_| RecipeError::new("remote lease is poisoned"))?.take().map_or_else(String::new, |lease| format!("RECIPE_LEASE={lease} "));
 	let mut child = Command::new("ssh")
-		.args(["-o", "BatchMode=yes", host, &format!("{remote_path} --device {device_name}")])
+		.args(["-o", "BatchMode=yes", host, &format!("{held}{remote_path} --device {device_name}")])
 		.stdin(std::process::Stdio::piped())
 		.stdout(std::process::Stdio::piped())
 		.spawn()
@@ -30090,6 +30524,7 @@ fn connect_remote(host: &str, device_name: &str, canonical: &str) -> Result<&'st
 	};
 	let gpu = Box::leak(Box::new(Gpu {
 		name: canonical.to_owned(),
+		address: String::new(),
 		backend,
 		native_target,
 		driver: Driver::Remote(Remote { channel: Mutex::new(channel), wave, worker_threads }),
@@ -30722,13 +31157,18 @@ fn load_amd(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
 		gpu.found
 			.into_iter()
 			.enumerate()
-			.filter(|(index, _)| _selection.is_none_or(|names| names.contains(&format!("amd{index}"))))
-			.map(|(index, agent)| load_amd_gpu(&runtime, info, cpu.found, agent, index))
+			.map(|(index, agent)| {
+				let (mut bdf, mut domain) = (0_u32, 0_u32);
+				let known = info(agent, 0xA006, (&mut bdf as *mut u32).cast()) == 0 && info(agent, 0xA00F, (&mut domain as *mut u32).cast()) == 0;
+				(index, agent, if known { bus_address(domain, bdf) } else { String::new() })
+			})
+			.filter(|(index, _, address)| _selection.is_none_or(|names| names.iter().any(|name| *name == format!("amd{index}") || name == address)))
+			.map(|(index, agent, address)| load_amd_gpu(&runtime, info, cpu.found, agent, index, address))
 			.collect()
 	}
 }
 #[cfg(amd)]
-fn load_amd_gpu(runtime: &std::sync::Arc<Library>, info: HsaInfo, cpu_agent: u64, agent: u64, index: usize) -> Result<Gpu> {
+fn load_amd_gpu(runtime: &std::sync::Arc<Library>, info: HsaInfo, cpu_agent: u64, agent: u64, index: usize, address: String) -> Result<Gpu> {
 	unsafe {
 		let pool_info: HsaInfo = runtime.function(b"hsa_amd_memory_pool_get_info\0")?;
 		let pool_iterate: unsafe extern "C" fn(u64, extern "C" fn(u64, Ptr) -> i32, Ptr) -> i32 = runtime.function(b"hsa_amd_agent_iterate_memory_pools\0")?;
@@ -30822,7 +31262,7 @@ fn load_amd_gpu(runtime: &std::sync::Arc<Library>, info: HsaInfo, cpu_agent: u64
 			vgprs_per_simd,
 			vgpr_granule,
 		};
-		Ok(Gpu { name: format!("amd{index}"), backend: Backend::Amd, native_target, driver: Driver::Hsa(hsa), memory: memory as u64, shared_limit: lds, dies: 1, dispatch: Mutex::new(()) })
+		Ok(Gpu { name: format!("amd{index}"), address, backend: Backend::Amd, native_target, driver: Driver::Hsa(hsa), memory: memory as u64, shared_limit: lds, dies: 1, dispatch: Mutex::new(()) })
 	}
 }
 fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
@@ -30861,7 +31301,7 @@ fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
 		let mut count = 0;
 		check(init(0), "initialization")?;
 		check(count_devices(&mut count), "device enumeration")?;
-		let load_device = |device, index| -> Result<Gpu> {
+		let load_device = |device, index, address: String| -> Result<Gpu> {
 			let check = |s, a| driver_status(Backend::Nvidia, s, a);
 			let mut context = ptr::null_mut();
 			let (mut cus, mut wave, mut workgroup, mut block_lds, mut sm_lds, mut registers, mut threads, mut compute_major, mut compute_minor) = (0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -30929,6 +31369,7 @@ fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
 			let shared_limit = cuda.shared_limit();
 			Ok(Gpu {
 				name: format!("nv{index}"),
+				address,
 				backend: Backend::Nvidia,
 				native_target,
 				driver: Driver::Cuda(cuda),
@@ -30945,7 +31386,20 @@ fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
 			devices.push(gpu);
 		}
 		require(!devices.is_empty(), "Nvidia has no GPU")?;
-		devices.into_iter().enumerate().filter(|(index, _)| _selection.is_none_or(|names| names.contains(&format!("nv{index}")))).map(|(index, device)| load_device(device, index)).collect()
+		let bus: unsafe extern "C" fn(*mut std::ffi::c_char, i32, i32) -> i32 = runtime.function(b"cuDeviceGetPCIBusId\0")?;
+		devices
+			.into_iter()
+			.enumerate()
+			.map(|(index, device)| {
+				let mut address = [0 as std::ffi::c_char; 32];
+				check(bus(address.as_mut_ptr(), address.len() as i32, device), "bus address query")?;
+				Ok((index, device, std::ffi::CStr::from_ptr(address.as_ptr()).to_string_lossy().to_ascii_lowercase()))
+			})
+			.collect::<Result<Vec<_>>>()?
+			.into_iter()
+			.filter(|(index, _, address)| _selection.is_none_or(|names| names.iter().any(|name| *name == format!("nv{index}") || name == address)))
+			.map(|(index, device, address)| load_device(device, index, address))
+			.collect()
 	}
 }
 type WorkerWire = Wire<std::io::Stdin, std::io::Stdout>;
@@ -30962,7 +31416,13 @@ struct WorkerProgram {
 /// place work on this host's device exactly as on a local one.
 pub fn worker_serve(name: &str) -> Result<()> {
 	let mut wire = WorkerWire { input: std::io::BufReader::new(std::io::stdin()), output: std::io::BufWriter::new(std::io::stdout()), role: "worker" };
-	let probe: Result<(&'static Gpu, u8, u32, u32)> = device(Some(name)).and_then(|gpu| match &gpu.driver {
+	// The worker opens the device it serves and leaves the others of this machine alone.
+	PLACED.set(name.to_owned()).ok();
+	#[cfg(unix)]
+	let held = std::env::var("RECIPE_LEASE").map_or(Ok(()), |lease| hold_lease(&lease));
+	#[cfg(not(unix))]
+	let held = Ok(());
+	let probe: Result<(&'static Gpu, u8, u32, u32)> = held.and_then(|()| device(Some(name))).and_then(|gpu| match &gpu.driver {
 		Driver::Cpu => Ok((gpu, 3_u8, 1, cpu_worker_threads()?)),
 		#[cfg(amd)]
 		Driver::Hsa(driver) => Ok((gpu, 1_u8, driver.wave, 1)),
@@ -38213,7 +38673,7 @@ impl Train {
 		let outputs = first.outputs.clone();
 		let mut prepared = Prepared::matrix(first.values.clone(), vec![0.0; outputs.len()], 1, outputs.len())?;
 		prepared.schema = names.iter().map(|name| ("feature".to_owned(), format!("1 {name}"))).chain(outputs.iter().map(|name| ("target".to_owned(), name.clone()))).collect();
-		let gpu = selected_gpu()?;
+		let gpu = run_gpus(|| command_needs(model, &prepared, 1))?[0];
 		let mut config = Config::load()?;
 		if let Some(seed) = self.seed {
 			config.random_seed = seed;
@@ -38360,7 +38820,8 @@ impl Train {
 				return self.try_run_stateful_rat(model, data, command, started);
 			}
 			let prepared = prepare_command_data(data)?;
-			let (gpu, mut config) = (selected_gpu()?, Config::load()?);
+			let rows = if command.policy == RatPolicy::Full { prepared.source_rows } else { 1 };
+			let (gpu, mut config) = (run_gpus(|| command_needs(model, &prepared, rows))?[0], Config::load()?);
 			if let Some(seed) = self.seed {
 				config.random_seed = seed;
 			}
@@ -38380,7 +38841,7 @@ impl Train {
 		};
 		let training_rows = ((prepared.source_rows as f64) * data.split).floor() as usize;
 		require(training_rows != 0 && training_rows <= prepared.source_rows, "split must select training rows")?;
-		let (gpus, mut config) = (selected_gpus()?, Config::load()?);
+		let (gpus, mut config) = (run_gpus(|| training_needs(model, prepared, training_rows))?, Config::load()?);
 		let gpu = gpus[0];
 		let precision = config.precision;
 		if let Some(seed) = self.seed {
