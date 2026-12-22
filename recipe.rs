@@ -16982,6 +16982,7 @@ impl Operation {
 			Self::Dconv(..) => "dconv",
 			Self::Delta(..) => "delta",
 			Self::Ple(_) => "ple",
+			Self::TokenInput(_) => "token_input",
 			Self::Glu(..) => "glu",
 			Self::ChannelScale(..) => "channel_scale",
 		}
@@ -18436,7 +18437,7 @@ impl<'a> Builder<'a> {
 			format!("{heads:?} heads do not partition a stream of {width}"),
 		)?;
 		let swa = sliding.pattern(self.file, self.architecture, layers)?;
-		let by_kind = |full: &[usize], sliding: &[usize]| swa.iter().zip(full.iter().zip(sliding)).map(|(swa, (full, sliding))| if *swa { *sliding } else { *full }).collect::<Vec<_>>();
+		let by_kind = |whole: &[usize], windowed: &[usize]| swa.iter().zip(whole.iter().zip(windowed)).map(|(swa, (whole, windowed))| if *swa { *windowed } else { *whole }).collect::<Vec<_>>();
 		let full_head = named("attention.key_length", &heads.iter().map(|heads| width / heads.max(&1)).collect::<Vec<_>>())?;
 		let swa_head = named("attention.key_length_swa", &full_head)?;
 		let head = by_kind(&full_head, &swa_head);
