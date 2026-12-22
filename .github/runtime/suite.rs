@@ -208,6 +208,113 @@ fn write_stepper_checkpoint(path: &Path, positions: u32, attention_key: f32, att
 	std::fs::write(path, out).expect("cannot write the stepper checkpoint");
 }
 
+/// A model with a feed-forward and an output head large enough for a tensor
+/// split to cut both: the feed-forward's sum and the head's rows then cross
+/// between the dies.
+const SPLIT_WIDTH: usize = 512;
+const SPLIT_HIDDEN: usize = 5632;
+const SPLIT_VOCABULARY: usize = 32768;
+const SPLIT_PROMPT: [u32; 5] = [1, 7, 42, 300, 9000];
+const SPLIT_STEPS: usize = 12;
+
+/// Writes that model in Q8_0: blocks of one fp16 scale, the power of two near
+/// one over the root of a row's length, and 32 seeded codes.
+fn write_split_checkpoint(path: &Path) {
+	let tensors = [
+		("token_embd.weight", SPLIT_WIDTH, SPLIT_VOCABULARY, 6u16),
+		("blk.0.attn_q.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
+		("blk.0.attn_k.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
+		("blk.0.attn_v.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
+		("blk.0.attn_output.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
+		("blk.0.ffn_gate.weight", SPLIT_WIDTH, SPLIT_HIDDEN, 11),
+		("blk.0.ffn_up.weight", SPLIT_WIDTH, SPLIT_HIDDEN, 11),
+		("blk.0.ffn_down.weight", SPLIT_HIDDEN, SPLIT_WIDTH, 12),
+		("output.weight", SPLIT_WIDTH, SPLIT_VOCABULARY, 11),
+	];
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+	out.extend_from_slice(&1u64.to_le_bytes());
+	gguf_text(&mut out, "general.architecture");
+	out.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut out, "llama");
+	let mut data = Vec::new();
+	let mut state = SEED as u64;
+	for (name, columns, rows, shift) in tensors {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&2u32.to_le_bytes());
+		out.extend_from_slice(&(columns as u64).to_le_bytes());
+		out.extend_from_slice(&(rows as u64).to_le_bytes());
+		out.extend_from_slice(&8u32.to_le_bytes());
+		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		for _ in 0..columns * rows / 32 {
+			data.extend_from_slice(&((15 - shift) << 10).to_le_bytes());
+			for _ in 0..4 {
+				state ^= state << 13;
+				state ^= state >> 7;
+				state ^= state << 17;
+				data.extend(state.to_le_bytes().map(|code| (code as i8).max(-127) as u8));
+			}
+		}
+		while data.len() % 32 != 0 { data.push(0); }
+	}
+	while out.len() % 32 != 0 { out.push(0); }
+	out.extend(data);
+	std::fs::write(path, out).expect("cannot write the split checkpoint");
+}
+
+/// Decodes the split model greedily on the selected dies, its head bare or
+/// under a soft cap, writes every step's logits, and prints the ids and the
+/// bytes one token moves between the dies.
+fn decode_split(work: &Path, capped: bool) {
+	let file = Gguf::open(&work.join("split.gguf")).expect("cannot open the split checkpoint");
+	let gate = layer(SPLIT_HIDDEN).fp(32).silu().fp(32);
+	let up = layer(SPLIT_HIDDEN).fp(32);
+	let model = recipe.model().no(bias).embed(SPLIT_VOCABULARY, SPLIT_WIDTH).fp(32).res([attn(1).fp(32)]).fp(32)
+		.res([(gate * up).fp(32), layer(SPLIT_WIDTH).fp(32)]).fp(32).layer(SPLIT_VOCABULARY).fp(32);
+	let model = if capped { model.scale(1.0 / 30.0).tanh().scale(30.0) } else { model };
+	let placed = file.place(&model, SPLIT_PROMPT.len() + SPLIT_STEPS, &[]);
+	let mut ids = SPLIT_PROMPT.to_vec();
+	let mut logits = placed.prefill(&ids);
+	let mut bytes = Vec::new();
+	for _ in 0..SPLIT_STEPS {
+		bytes.extend(logits.iter().flat_map(|logit| logit.to_le_bytes()));
+		let next = (0..logits.len()).max_by(|left, right| logits[*left].total_cmp(&logits[*right])).expect("the split model has no logits") as u32;
+		ids.push(next);
+		logits = placed.step(next);
+	}
+	std::fs::write(work.join(format!("split-{}.bin", placed.resident_bytes().len())), bytes).expect("cannot write the split logits");
+	println!("{ids:?} {}", placed.moved_bytes());
+}
+
+/// One, two and four dies of the processor decode the same ids. For one token
+/// each die writes its part of the feed-forward's sum and reads the parts of
+/// all. The head's rows cross no exchange: the machine alone reads them.
+fn check_split(report: &mut Report, work: &Path) {
+	write_split_checkpoint(&work.join("split.gguf"));
+	let decode = |dies: usize, head: &str| {
+		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).args(["--split", head])
+			.env("RECIPE_DEVICE", vec!["cpu"; dies].join(".")).output().expect("cannot execute the split decode");
+		assert!(output.status.success(), "the decode on {dies} dies failed: {}", String::from_utf8_lossy(&output.stderr));
+		let text = String::from_utf8_lossy(&output.stdout).into_owned();
+		let (ids, moved) = text.lines().last().and_then(|line| line.rsplit_once(' ')).expect("the split decode printed no ids");
+		let logits = std::fs::read(work.join(format!("split-{dies}.bin"))).expect("cannot read the split logits");
+		let logits = logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
+		(ids.to_owned(), moved.parse::<usize>().expect("the split decode printed no byte count"), logits)
+	};
+	for (head, names) in [("bare", ["split_two_dies", "split_four_dies"]), ("capped", ["split_two_dies_capped", "split_four_dies_capped"])] {
+		let (ids, _, whole) = decode(1, head);
+		let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
+		for (name, dies) in names.into_iter().zip([2, 4]) {
+			let (split_ids, moved, logits) = decode(dies, head);
+			let expected = dies * (1 + dies) * SPLIT_WIDTH * 4;
+			let worst = worst_absolute(&logits, &whole);
+			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
+				format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
+		}
+	}
+}
+
 fn script_dependencies(work: &Path, report: &mut Report) {
 	let binary = environment("RECIPE_BINARY");
 	let source = work.join("dependencies.rs");
@@ -450,6 +557,10 @@ fn main() {
 		write_document(&evidence, &format!("{{\"schema\":\"recipe-layer-norm/1\",\"executed\":{},\"failed\":{}}}", report.checks.len(), failed.len()));
 		assert!(failed.is_empty(), "layer normalization checks failed: {failed:?}");
 		println!("LAYER NORM PASS executed={}", report.checks.len());
+		return;
+	}
+	if std::env::args().any(|argument| argument == "--split") {
+		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
 		return;
 	}
 	script_dependencies(&work, &mut report);
@@ -706,6 +817,7 @@ fn main() {
 
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
+	if device.ends_with(":cpu") { check_split(&mut report, &work); }
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
