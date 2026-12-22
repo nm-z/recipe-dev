@@ -208,6 +208,137 @@ fn write_stepper_checkpoint(path: &Path, positions: u32, attention_key: f32, att
 	std::fs::write(path, out).expect("cannot write the stepper checkpoint");
 }
 
+/// The packed sums of the path check: whole 256-value blocks, one matrix for each
+/// of a gated feed-forward's three sums.
+const PACKED_WIDTH: usize = 512;
+const PACKED_HIDDEN: usize = 1024;
+const PACKED_TOKENS: usize = 16;
+
+/// Random blocks of a GGML type (Q8_0 8, Q4_K 12, Q5_K 13, Q6_K 14), their fp16
+/// scales set so the decoded weights stay near one.
+fn packed_blocks(kind: u32, values: usize, random: &mut impl FnMut() -> u32) -> Vec<u8> {
+	let (block, stride, scales): (usize, usize, &[(usize, u16)]) = match kind {
+		8 => (32, 34, &[(0, 0x1c00)]),
+		12 => (256, 144, &[(0, 0x1400), (2, 0x2000)]),
+		13 => (256, 176, &[(0, 0x1400), (2, 0x2400)]),
+		14 => (256, 210, &[(208, 0x0c00)]),
+		_ => panic!("the path check writes no blocks of type {kind}"),
+	};
+	let mut bytes = (0..values / block * stride).map(|_| random() as u8).collect::<Vec<_>>();
+	for block in bytes.chunks_exact_mut(stride) {
+		for (at, scale) in scales { block[*at..at + 2].copy_from_slice(&scale.to_le_bytes()); }
+	}
+	bytes
+}
+
+/// Writes a checkpoint of one gated feed-forward block whose three sums hold blocks of `kinds`.
+fn write_packed_checkpoint(path: &Path, kinds: [u32; 3]) {
+	let mut state = 17_u64;
+	let mut random = || {
+		state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+		(state >> 33) as u32
+	};
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&5u64.to_le_bytes());
+	out.extend_from_slice(&9u64.to_le_bytes());
+	for (name, value) in [("general.architecture", "llama"), ("tokenizer.ggml.model", "gpt2"), ("tokenizer.ggml.pre", "gpt-2")] {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&8u32.to_le_bytes());
+		gguf_text(&mut out, value);
+	}
+	for (name, value) in [("llama.context_length", 8u32), ("tokenizer.ggml.bos_token_id", 0), ("tokenizer.ggml.eos_token_id", 1)] {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&4u32.to_le_bytes());
+		out.extend_from_slice(&value.to_le_bytes());
+	}
+	gguf_text(&mut out, "tokenizer.ggml.add_bos_token");
+	out.extend_from_slice(&7u32.to_le_bytes());
+	out.push(1);
+	let tokens = (0..PACKED_TOKENS).map(|token| char::from(b'a' + token as u8).to_string()).collect::<Vec<_>>();
+	for (name, values) in [("tokenizer.ggml.tokens", &tokens[..]), ("tokenizer.ggml.merges", &[][..])] {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&9u32.to_le_bytes());
+		out.extend_from_slice(&8u32.to_le_bytes());
+		out.extend_from_slice(&(values.len() as u64).to_le_bytes());
+		for value in values { gguf_text(&mut out, value); }
+	}
+	let mut data = Vec::new();
+	for (name, kind, columns, rows) in [
+		("token_embd.weight", 0, PACKED_WIDTH, PACKED_TOKENS),
+		("blk.0.ffn_gate.weight", kinds[0], PACKED_WIDTH, PACKED_HIDDEN),
+		("blk.0.ffn_up.weight", kinds[1], PACKED_WIDTH, PACKED_HIDDEN),
+		("blk.0.ffn_down.weight", kinds[2], PACKED_HIDDEN, PACKED_WIDTH),
+		("output.weight", 0, PACKED_WIDTH, PACKED_TOKENS),
+	] {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&2u32.to_le_bytes());
+		out.extend_from_slice(&(columns as u64).to_le_bytes());
+		out.extend_from_slice(&(rows as u64).to_le_bytes());
+		out.extend_from_slice(&kind.to_le_bytes());
+		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		if kind == 0 {
+			for _ in 0..columns * rows { data.extend_from_slice(&(random() as f32 / (1u32 << 30) as f32 - 1.0).to_le_bytes()); }
+		} else {
+			data.extend(packed_blocks(kind, columns * rows, &mut random));
+		}
+		data.resize(data.len().next_multiple_of(32), 0);
+	}
+	out.resize(out.len().next_multiple_of(32), 0);
+	out.extend(data);
+	std::fs::write(path, out).expect("cannot write the packed checkpoint");
+}
+
+/// Every line of the path times this machine keeps.
+fn kept_path_times() -> Vec<String> {
+	let home = PathBuf::from(environment(if cfg!(windows) { "USERPROFILE" } else { "HOME" }));
+	let mut lines = Vec::new();
+	for entry in std::fs::read_dir(home.join(".cache").join("recipe").join("paths")).into_iter().flatten().flatten() {
+		lines.extend(std::fs::read_to_string(entry.path()).expect("cannot read the path times").lines().skip(2).map(str::to_owned));
+	}
+	lines
+}
+
+/// Each packed sum times every path of the device before the model compiles. The
+/// paths must give equal sums, the fastest must be the one kept, a second
+/// placement must time nothing, and the int8 logits must stay within a tenth of
+/// the range of the logits the same weights give at fp32.
+fn check_packed_paths(report: &mut Report, work: &Path, kinds: &str) {
+	let file = work.join(format!("packed-{kinds}.gguf"));
+	let kinds: [u32; 3] = kinds.split('.').map(|kind| kind.parse().expect("a GGML type is a number")).collect::<Vec<u32>>().try_into().expect("the block has three sums");
+	write_packed_checkpoint(&file, kinds);
+	let file = recipe.gguf(file.to_str().expect("the packed checkpoint path is not UTF-8"));
+	let ids = [3u32, 0, 7, 12, 5];
+	let float = recipe.model().no(bias).embed(PACKED_TOKENS, PACKED_WIDTH).fp(32)
+		.res([(layer(PACKED_HIDDEN).fp(32).silu().fp(32) * layer(PACKED_HIDDEN).fp(32)).fp(32), layer(PACKED_WIDTH).fp(32)]).fp(32).layer(PACKED_TOKENS).fp(32);
+	let integer = recipe.model().no(bias).embed(PACKED_TOKENS, PACKED_WIDTH).fp(32)
+		.res([(layer(PACKED_HIDDEN).int(8).silu().fp(32) * layer(PACKED_HIDDEN).int(8)).fp(32), layer(PACKED_WIDTH).int(8)]).fp(32).layer(PACKED_TOKENS).fp(32);
+	let before = kept_path_times();
+	let reference = file.place(&float, 8, &[]).prefill(&ids);
+	let logits = file.place(&integer, 8, &[]).prefill(&ids);
+	let timed = kept_path_times();
+	let again = file.place(&integer, 8, &[]).prefill(&ids);
+	let fresh = timed.iter().filter(|line| !before.contains(line)).map(|line| line.split('\t').collect::<Vec<_>>()).collect::<Vec<_>>();
+	let rows = timed.iter().map(|line| line.split('\t').collect::<Vec<_>>()).collect::<Vec<_>>();
+	// The int8 and the fp32 form of each of the three sums.
+	let shapes = [(kinds[0], PACKED_WIDTH, PACKED_HIDDEN), (kinds[1], PACKED_WIDTH, PACKED_HIDDEN), (kinds[2], PACKED_HIDDEN, PACKED_WIDTH)];
+	let step = if std::env::var("RECIPE_CONFIG").is_ok() { 256 } else { 32 };
+	let chosen = shapes.iter().all(|(kind, terms, width)| ["fp32".to_owned(), format!("int8 of {step}")].iter().all(|activations| {
+		let format = match kind { 8 => "q8_0", 12 => "q4k", 13 => "q5k", _ => "q6k" };
+		let sum = format!("{format}:{} terms={terms} rows={width} activations={activations} ", terms * width);
+		let paths = rows.iter().filter(|line| line[0].starts_with(&sum)).collect::<Vec<_>>();
+		let time = |line: &[&str]| line[2].parse::<f64>().expect("a path time is a number");
+		let fastest = paths.iter().map(|line| time(line)).fold(f64::INFINITY, f64::min);
+		let kept = paths.iter().filter(|line| line[5] == "yes").collect::<Vec<_>>();
+		paths.len() > 1 && paths.iter().all(|line| line[4] == "yes") && kept.len() == 1 && time(kept[0]) == fastest
+	}));
+	let range = reference.iter().copied().fold(f64::NEG_INFINITY, f64::max) - reference.iter().copied().fold(f64::INFINITY, f64::min);
+	let error = worst_absolute(&logits, &reference) / range;
+	let kept = kept_path_times() == timed && prediction_bits(&again) == prediction_bits(&logits);
+	let times = fresh.iter().map(|line| format!("{} {} {} us {} GB/s{}", line[0], line[1], line[2], line[3], if line[5] == "yes" { " chosen" } else { "" })).collect::<Vec<_>>().join("; ");
+	report.record("packed_paths", chosen && kept && error <= 0.1, format!("fastest_kept={chosen} error_of_range={error:.6} second_placement_kept={kept} {times}"));
+}
+
 fn script_dependencies(work: &Path, report: &mut Report) {
 	let binary = environment("RECIPE_BINARY");
 	let source = work.join("dependencies.rs");
@@ -452,6 +583,12 @@ fn main() {
 		println!("LAYER NORM PASS executed={}", report.checks.len());
 		return;
 	}
+	// A process keeps one precision table, and each step size has its own dots.
+	if let Some(kinds) = std::env::args().skip_while(|argument| argument != "--packed-paths").nth(1) {
+		check_packed_paths(&mut report, &work, &kinds);
+		assert!(report.checks.iter().all(|check| check.passed), "a packed path check failed");
+		return;
+	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
@@ -502,6 +639,17 @@ fn main() {
 		let attention_check = attention_command.output().expect("cannot execute attention check");
 		report.record(name, attention_check.status.success(), String::from_utf8_lossy(&attention_check.stdout).trim().to_owned());
 		assert!(attention_check.status.success(), "{name} failed: {}", String::from_utf8_lossy(&attention_check.stderr));
+	}
+	for (kinds, config, name) in [
+		("12.14.8", None, "packed_paths_q4k_q6k_q8"),
+		("12.14.8", Some("llamacpp"), "packed_paths_q4k_q6k_q8_step256"),
+		("13.8.12", None, "packed_paths_q5k_q8_q4k"),
+	] {
+		let mut command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
+		command.args(["--packed-paths", kinds]);
+		if let Some(config) = config { command.env("RECIPE_CONFIG", config); }
+		let output = command.output().expect("cannot execute the packed path check");
+		report.record(name, output.status.success(), format!("{}{}", String::from_utf8_lossy(&output.stdout).trim(), String::from_utf8_lossy(&output.stderr).trim()));
 	}
 
 	// 1. A linear model recovers an exact linear relationship, checked against
