@@ -3,8 +3,11 @@
 # die: free bytes less the reserve.
 # rate: 4.45 us and 127 GB/s for a kernel that reads weights, 2.6 us for one
 # that reads none, four of those for an attention.
-# link: half a ping-pong round trip of the pair and 3.6 us until the receiver
-# has seen the value. 9.05 GB/s between nv0..nv5, 0.54 GB/s to and from nv6 and nv7.
+# link: half a ping-pong round trip, measured on one pair of each kind (one
+# board, two boards, a board behind the chipset), and 3.6 us until the receiver
+# has seen the value. The seconds per byte are the slope between two message
+# sizes: of nv3 and nv4 their own, of the other pairs of nv0..nv5 the mean of all
+# 15, and to and from nv6 and nv7 that of nv3 and nv7, the one pair on record.
 die	nv0	8316780544
 die	nv1	8316780544
 die	nv2	7781548032
@@ -56,14 +59,14 @@ link	nv2	nv7	1.595e-05	1.84e-9
 link	nv3	nv0	5.690e-06	1.105e-10
 link	nv3	nv1	5.690e-06	1.105e-10
 link	nv3	nv2	4.560e-06	1.105e-10
-link	nv3	nv4	5.855e-06	1.105e-10
+link	nv3	nv4	5.855e-06	8.635e-11
 link	nv3	nv5	5.855e-06	1.105e-10
 link	nv3	nv6	1.595e-05	1.84e-9
 link	nv3	nv7	1.595e-05	1.84e-9
 link	nv4	nv0	5.855e-06	1.105e-10
 link	nv4	nv1	5.855e-06	1.105e-10
 link	nv4	nv2	5.855e-06	1.105e-10
-link	nv4	nv3	5.855e-06	1.105e-10
+link	nv4	nv3	5.855e-06	8.635e-11
 link	nv4	nv5	4.560e-06	1.105e-10
 link	nv4	nv6	1.775e-05	1.84e-9
 link	nv4	nv7	1.775e-05	1.84e-9

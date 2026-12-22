@@ -21216,12 +21216,19 @@ fn die_output(tapes: &[NativeTape], read: impl Fn(&NativeTape, std::ops::Range<u
 	require(end == channels, format!("the dies hold {end} of {channels} output rows"))?;
 	Ok(values)
 }
+/// A tape that computes output rows: the last range, or any die of a split that
+/// holds a share of them. A die without one ends in another node, whose window
+/// is not the output's.
+fn output_tape(tapes: &[NativeTape]) -> Result<&NativeTape> {
+	tapes.iter().rev().find(|tape| !tape.output_rows().is_empty()).ok_or_else(|| RecipeError::new("placement has no output"))
+}
 /// Puts the output positions the input window `begin..end` reached in their places
 /// in `output`, from the `tapes` that hold it. A buffer that holds one window loses
 /// them to the next, so a run over several windows reads each one as it ends.
 fn keep_window(tapes: &[NativeTape], begin: u32, end: u32, output: &mut Vec<f64>) -> Result<()> {
-	let tape = tapes.first().ok_or_else(|| RecipeError::new("placement has no output range"))?;
-	if window_shape(tape.output, tape.input.length, tape.program.artifact.layout.window_positions) == tape.output {
+	let tape = output_tape(tapes)?;
+	let whole = |tape: &NativeTape| window_shape(tape.output, tape.input.length, tape.program.artifact.layout.window_positions) == tape.output;
+	if tapes.iter().filter(|tape| !tape.output_rows().is_empty()).all(whole) {
 		*output = if tapes.len() == 1 { tape.predictions()? } else { die_output(tapes, |tape, rows| tape.output(rows.start * tape.output.length, rows.len() * tape.output.length))? };
 		return Ok(());
 	}
@@ -23122,10 +23129,8 @@ impl Placed {
 		run_dies(links, tapes, begin, end, &|reached| if let Some(progress) = progress { progress.prefilled(reached as usize); })?;
 		read(tapes, begin, end)
 	}
-	/// A tape that computes output rows: the last range, or any die of a split
-	/// that holds a share of them. A die without one ends in another node.
 	fn output_tape(&self) -> Result<&NativeTape> {
-		self.tapes.last().and_then(|tapes| tapes.iter().rev().find(|tape| !tape.output_rows().is_empty())).ok_or_else(|| RecipeError::new("placement has no output"))
+		output_tape(self.tapes.last().ok_or_else(|| RecipeError::new("placement has no output range"))?)
 	}
 	fn output_shape(&self) -> Result<Shape> {
 		Ok(self.output_tape()?.output)
@@ -23181,8 +23186,7 @@ impl Placed {
 		let shape = self.output_shape()?;
 		require(ids.len() <= sequence.min(shape.length), format!("{} scored tokens exceed {sequence} input or {} output positions", ids.len(), shape.length))?;
 		self.run_bound(&samples, 0, narrow(ids.len(), "scored positions")? as u32, None, &mut |tapes, begin, end| {
-			let tape = tapes.first().ok_or_else(|| RecipeError::new("placement has no output range"))?;
-			let (begin, end) = tape.output_window(begin, end)?;
+			let (begin, end) = output_tape(tapes)?.output_window(begin, end)?;
 			let width = (end - begin) as usize;
 			let values = die_output(tapes, |tape, rows| tape.output_window_values(rows, begin, end))?;
 			let mut logits = vec![0.0; shape.channels];
