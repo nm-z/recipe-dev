@@ -567,6 +567,57 @@ fn check_dies(report: &mut Report, root: &Path, work: &Path) {
 		format!("exit_code={:?} nodes={:?} shares=[{}] sent={sent} received={received} {}", output.status.code(), tables.each_ref().map(|table| table.lines().count().saturating_sub(1)), shares.join(" "), stopped(&output)));
 }
 
+/// Derives the parts of the expert model for eight measured dies, none of which
+/// has to be here. The nodes written for the dies replay to the derived window,
+/// every value sent is received, and no weight is left out.
+fn check_derivation(report: &mut Report, root: &Path, work: &Path) {
+	write_die_checkpoint(&work.join("dies.gguf"));
+	let file = Gguf::open(&work.join("dies.gguf")).expect("cannot open the expert checkpoint");
+	let measured = std::fs::read_to_string(root.join("data/die-costs.tsv")).expect("cannot read the die costs");
+	let mut check = |name: &'static str, costs: &str, expected: &dyn Fn(&DiePlan, f64) -> bool| {
+		let started = std::time::Instant::now();
+		let plan = file.derive(&die_model(), 64, &costs.parse().expect("the die costs are invalid"));
+		let seconds = started.elapsed().as_secs_f64();
+		let (mut sent, mut received, mut weights, mut nodes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+		for die in 0..plan.dies.len() {
+			let table = plan.nodes(die);
+			std::fs::write(work.join(format!("{name}.die{die}.tsv")), &table).expect("cannot write the nodes of a die");
+			let rows = table.lines().skip(1).map(|line| line.split('\t').collect::<Vec<_>>()).collect::<Vec<_>>();
+			for row in &rows {
+				let mut ends = row[14].split(',').map(|value| value.parse::<usize>().unwrap_or(usize::MAX));
+				let (peer, slot) = (ends.next(), ends.next());
+				match row[1] {
+					"Send" => sent.push((slot, Some(die), peer, row[10].to_owned())),
+					"Recv" => received.push((slot, peer, Some(die), row[10].to_owned())),
+					_ => {}
+				}
+			}
+			weights.push(rows.iter().map(|row| row[12].parse::<f64>().expect("a node has no weight bytes")).sum::<f64>());
+			nodes.push(rows.len());
+		}
+		sent.sort();
+		received.sort();
+		let stored = weights.iter().sum::<f64>();
+		let replays = (plan.replayed - plan.derived).abs() <= 1e-9 * plan.derived;
+		report.record(name, replays && sent == received && expected(&plan, stored),
+			format!("dies={} derived_us={:.3} replayed_us={:.3} nodes={nodes:?} weight_bytes={weights:?} sent={} received={} derivation_seconds={seconds:.3}", plan.dies.join("."), plan.derived * 1e6, plan.replayed * 1e6, sent.len(), received.len()));
+		(plan.derived, stored)
+	};
+	let rows = |keep: &dyn Fn(&[&str]) -> Option<String>| measured.lines().filter_map(|line| keep(&line.split('\t').collect::<Vec<_>>())).collect::<Vec<_>>().join("\n");
+	let only = |dies: &[&str], row: &[&str]| row[0] == "rate" || row.len() > 2 && dies.contains(&row[1]) && (row[0] == "die" || dies.contains(&row[2]));
+	let one = rows(&|row| only(&["nv0"], row).then(|| row.join("\t")));
+	let (alone, stored) = check("derived_one_die", &one, &|plan, stored| plan.dies == ["nv0"] && stored > 0.0);
+	// Links as measured pay for a split of the large sums.
+	check("derived_measured_dies", &measured, &|plan, held| plan.dies.len() > 1 && plan.derived < alone && held >= stored);
+	// Links that take a second a value leave one die with all of the work.
+	let slow = |row: &[&str]| if row[0] == "link" { ["link", row[1], row[2], "1", row[4]].join("\t") } else { row.join("\t") };
+	check("derived_slow_links", &rows(&|row| Some(slow(row))), &|plan, held| plan.dies.len() == 1 && (plan.derived - alone).abs() <= 1e-9 * alone && held == stored);
+	// Two dies too small for the whole model share it whatever the links take.
+	let small = format!("{}", (stored * 0.75) as u64);
+	let narrow = rows(&|row| only(&["nv0", "nv1"], row).then(|| if row[0] == "die" { ["die", row[1], &small].join("\t") } else { slow(row) }));
+	check("derived_small_dies", &narrow, &|plan, held| plan.dies.len() == 2 && plan.derived > 1.0 && held >= stored);
+}
+
 /// A three-channel identity projection makes the affine normalization's output directly observable.
 fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 	let mut tensors = vec![
@@ -1001,6 +1052,7 @@ fn main() {
 	check_gpt2_layer_norm(&mut report);
 	if device.ends_with(":cpu") { check_split(&mut report, &work); check_wide(&mut report, &work); }
 	if device.ends_with(":cpu") { check_dies(&mut report, &root, &work); }
+	if device.ends_with(":cpu") { check_derivation(&mut report, &root, &work); }
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
