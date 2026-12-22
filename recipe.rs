@@ -3327,8 +3327,14 @@ fn on_cpu(target: &BackendTarget) -> bool {
 fn on_gpu(target: &BackendTarget) -> bool {
 	!on_cpu(target)
 }
+fn cpu_has(target: &BackendTarget, name: &str) -> bool {
+	matches!(target, BackendTarget::Cpu { target } if cpu_identity(target).is_ok_and(|(.., features)| features.split(',').any(|feature| feature.strip_prefix('+') == Some(name))))
+}
 fn on_ssse3(target: &BackendTarget) -> bool {
-	matches!(target, BackendTarget::Cpu { target } if cpu_identity(target).is_ok_and(|(.., features)| features.split(',').any(|feature| feature == "+ssse3")))
+	cpu_has(target, "ssse3")
+}
+fn on_vnni(target: &BackendTarget) -> bool {
+	cpu_has(target, "avxvnni") || cpu_has(target, "avx512vnni") && cpu_has(target, "avx512vl")
 }
 fn on_nvidia(target: &BackendTarget) -> bool {
 	target.backend() == Backend::Nvidia
@@ -3356,9 +3362,10 @@ fn on_sudot4(target: &BackendTarget) -> bool {
 const PACKED_PATHS: &[PackedPath] = &[
 	// The template's own form: every byte widened, one 32-bit multiply for each.
 	PackedPath { name: "int32", integer: true, halves: false, on: on_every_target, helpers: |_| {} },
-	// Sixteen widened products in one vector: pmaddwd, vpdpbusd or sdot, whichever the CPU has.
+	// Sixteen widened products in one vector, which LLVM makes pmaddwd on x86-64 and sdot on ARM.
 	PackedPath { name: "vector", integer: true, halves: false, on: on_cpu, helpers: PathHelpers::vector },
 	PackedPath { name: "pmaddubsw", integer: true, halves: false, on: on_ssse3, helpers: PathHelpers::pmaddubsw },
+	PackedPath { name: "vpdpbusd", integer: true, halves: false, on: on_vnni, helpers: PathHelpers::vpdpbusd },
 	PackedPath { name: "fp32", integer: true, halves: false, on: on_gpu, helpers: PathHelpers::fp32 },
 	PackedPath { name: "int16", integer: true, halves: false, on: on_nvidia, helpers: PathHelpers::int16 },
 	PackedPath { name: "int16-halves", integer: true, halves: true, on: |target| on_nvidia(target) || on_packed_int16(target), helpers: PathHelpers::int16_halves },
@@ -3433,18 +3440,19 @@ impl PathHelpers {
 			self.define(&format!("dot16.{name}"), "i32", &format!("<4 x i32> %a, {staged} %staged"), &result);
 		}
 	}
-	/// Sixteen products in one vector and their sum. LLVM matches the reduction to
-	/// the widest dot the target has; the four-code form is the same on four lanes.
+	/// Sixteen products in one vector and their sum; the four-code form is the same
+	/// on four lanes. An unsigned weight code is at most 63, so it is the same code
+	/// as a signed byte.
 	fn vector(&mut self) {
 		self.declares.extend([("llvm.vector.reduce.add.v16i32", "declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)"), ("llvm.vector.reduce.add.v4i32", "declare i32 @llvm.vector.reduce.add.v4i32(<4 x i32>)")]);
-		for (name, extend) in [("su", "zext"), ("ss", "sext")] {
+		for name in ["su", "ss"] {
 			let at = self.value("mul i32 %word, 4".to_owned());
 			let codes = self.value(format!("getelementptr i8, ptr %staged, i32 {at}"));
 			for (dot, lanes, weights, parameters) in [("dot4", 4, "i32", "i32 %a, ptr %staged, i32 %word"), ("dot16", 16, "<4 x i32>", "<4 x i32> %a, ptr %staged")] {
 				let codes = if lanes == 4 { codes.as_str() } else { "%staged" };
 				let a = self.value(format!("bitcast {weights} %a to <{lanes} x i8>"));
 				let b = self.value(format!("load <{lanes} x i8>, ptr {codes}, align 4"));
-				let a = self.value(format!("{extend} <{lanes} x i8> {a} to <{lanes} x i32>"));
+				let a = self.value(format!("sext <{lanes} x i8> {a} to <{lanes} x i32>"));
 				let b = self.value(format!("sext <{lanes} x i8> {b} to <{lanes} x i32>"));
 				let products = self.value(format!("mul <{lanes} x i32> {a}, {b}"));
 				let sum = self.value(format!("call i32 @llvm.vector.reduce.add.v{lanes}i32(<{lanes} x i32> {products})"));
@@ -3452,17 +3460,14 @@ impl PathHelpers {
 			}
 		}
 	}
-	/// Unsigned bytes by signed bytes, two products to an i16 lane. A lane holds
-	/// them exactly: an unsigned weight code is at most 63, and a signed weight
-	/// gives its sign to the activation code, whose magnitude is at most 127.
-	fn pmaddubsw(&mut self) {
+	/// The dots of sixteen codes by an instruction that takes unsigned bytes against
+	/// signed ones: a signed weight code gives its sign to the activation code, whose
+	/// magnitude is at most 127, and goes in as its magnitude. `quads` makes the four
+	/// i32 sums of `a` and `b`. Four codes keep the vector form.
+	fn unsigned_bytes(&mut self, quads: fn(&mut Self, &str, &str) -> String) {
 		self.vector();
 		self.definitions.retain(|(name, _)| !name.contains("dot16"));
-		self.declares.extend([
-			("llvm.x86.ssse3.pmadd.ub.sw.128", "declare <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8>, <16 x i8>)"),
-			("llvm.x86.ssse3.psign.b.128", "declare <16 x i8> @llvm.x86.ssse3.psign.b.128(<16 x i8>, <16 x i8>)"),
-			("llvm.x86.sse2.pmadd.wd", "declare <4 x i32> @llvm.x86.sse2.pmadd.wd(<8 x i16>, <8 x i16>)"),
-		]);
+		self.declares.push(("llvm.x86.ssse3.psign.b.128", "declare <16 x i8> @llvm.x86.ssse3.psign.b.128(<16 x i8>, <16 x i8>)"));
 		for (name, signed) in [("su", false), ("ss", true)] {
 			let mut a = self.value("bitcast <4 x i32> %a to <16 x i8>".to_owned());
 			let mut b = self.value("load <16 x i8>, ptr %staged, align 4".to_owned());
@@ -3470,11 +3475,29 @@ impl PathHelpers {
 				b = self.value(format!("call <16 x i8> @llvm.x86.ssse3.psign.b.128(<16 x i8> {b}, <16 x i8> {a})"));
 				a = self.value(format!("call <16 x i8> @llvm.x86.ssse3.psign.b.128(<16 x i8> {a}, <16 x i8> {a})"));
 			}
-			let pairs = self.value(format!("call <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8> {a}, <16 x i8> {b})"));
-			let quads = self.value(format!("call <4 x i32> @llvm.x86.sse2.pmadd.wd(<8 x i16> {pairs}, <8 x i16> <i16 1, i16 1, i16 1, i16 1, i16 1, i16 1, i16 1, i16 1>)"));
+			let quads = quads(self, &a, &b);
 			let sum = self.value(format!("call i32 @llvm.vector.reduce.add.v4i32(<4 x i32> {quads})"));
 			self.define(&format!("dot16.{name}"), "i32", "<4 x i32> %a, ptr %staged", &sum);
 		}
+	}
+	/// Two products to an i16 lane, at most 2 * 128 * 127, which it holds exactly.
+	fn pmaddubsw(&mut self) {
+		self.declares.extend([
+			("llvm.x86.ssse3.pmadd.ub.sw.128", "declare <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8>, <16 x i8>)"),
+			("llvm.x86.sse2.pmadd.wd", "declare <4 x i32> @llvm.x86.sse2.pmadd.wd(<8 x i16>, <8 x i16>)"),
+		]);
+		self.unsigned_bytes(|path, a, b| {
+			let pairs = path.value(format!("call <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8> {a}, <16 x i8> {b})"));
+			path.value(format!("call <4 x i32> @llvm.x86.sse2.pmadd.wd(<8 x i16> {pairs}, <8 x i16> <i16 1, i16 1, i16 1, i16 1, i16 1, i16 1, i16 1, i16 1>)"))
+		});
+	}
+	/// Four products to an i32 lane in one instruction.
+	fn vpdpbusd(&mut self) {
+		self.declares.push(("llvm.x86.avx512.vpdpbusd.128", "declare <4 x i32> @llvm.x86.avx512.vpdpbusd.128(<4 x i32>, <4 x i32>, <4 x i32>)"));
+		self.unsigned_bytes(|path, a, b| {
+			let [a, b] = [a, b].map(|codes| path.value(format!("bitcast <16 x i8> {codes} to <4 x i32>")));
+			path.value(format!("call <4 x i32> @llvm.x86.avx512.vpdpbusd.128(<4 x i32> zeroinitializer, <4 x i32> {a}, <4 x i32> {b})"))
+		});
 	}
 	/// Every code widened into an fp32 register. Sixteen products stay under 2^24,
 	/// so the float sum is the integer.
