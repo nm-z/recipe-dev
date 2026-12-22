@@ -216,6 +216,8 @@ const SPLIT_HIDDEN: usize = 5632;
 const SPLIT_VOCABULARY: usize = 32768;
 const SPLIT_PROMPT: [u32; 5] = [1, 7, 42, 300, 9000];
 const SPLIT_STEPS: usize = 12;
+/// More than the 128 positions of one window.
+const SPLIT_POSITIONS: usize = 160;
 
 /// Writes that model in Q8_0: blocks of one fp16 scale, the power of two near
 /// one over the root of a row's length, and 32 seeded codes.
@@ -284,6 +286,17 @@ fn decode_split(work: &Path, capped: bool) {
 		logits = placed.step(next);
 	}
 	std::fs::write(work.join(format!("split-{}.bin", placed.resident_bytes().len())), bytes).expect("cannot write the split logits");
+	if !capped {
+		// The exact graph keeps every position, and its output buffer holds one window of them.
+		let tensor = |name: &str| file.tensor(name).expect("the split checkpoint lacks a tensor");
+		let plan = file.plan().table(tensor("token_embd.weight"))
+			.node(&[tensor("blk.0.attn_q.weight").clone(), tensor("blk.0.attn_k.weight").clone(), tensor("blk.0.attn_v.weight").clone()])
+			.node(&[tensor("blk.0.attn_output.weight").clone()]).node(&[tensor("blk.0.ffn_gate.weight").clone()]).node(&[tensor("blk.0.ffn_up.weight").clone()])
+			.node(&[tensor("blk.0.ffn_down.weight").clone()]).node(&[tensor("output.weight").clone()]);
+		let input = (0..SPLIT_POSITIONS).map(|position| ((position * 7919) % SPLIT_VOCABULARY) as f64).collect::<Vec<_>>();
+		let every = file.place_bound(&model, &plan, SPLIT_POSITIONS, &[]).infer(&input);
+		std::fs::write(work.join(format!("split-every-{}.bin", placed.resident_bytes().len())), every.iter().flat_map(|logit| logit.to_le_bytes()).collect::<Vec<_>>()).expect("cannot write the split positions");
+	}
 	println!("{ids:?} {}", placed.moved_bytes());
 }
 
@@ -312,6 +325,16 @@ fn check_split(report: &mut Report, work: &Path) {
 			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
 				format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
 		}
+	}
+	let every = |dies: usize| std::fs::read(work.join(format!("split-every-{dies}.bin"))).expect("cannot read the split positions")
+		.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
+	let whole = every(1);
+	let largest = |position: usize| (0..SPLIT_VOCABULARY).map(|channel| whole[channel * SPLIT_POSITIONS + position].abs()).fold(0.0_f64, f64::max);
+	let filled = (0..SPLIT_POSITIONS).all(|position| largest(position) > 0.0);
+	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
+	for (name, dies) in [("split_two_dies_every_position", 2), ("split_four_dies_every_position", 4)] {
+		let worst = worst_absolute(&every(dies), &whole);
+		report.record(name, filled && whole.len() == SPLIT_VOCABULARY * SPLIT_POSITIONS && worst < range * 1e-3, format!("positions={SPLIT_POSITIONS} filled={filled} worst_abs_err={worst:.9} logit_range={range:.6}"));
 	}
 }
 
@@ -470,6 +493,40 @@ fn check_layer_norm(report: &mut Report, work: &Path) {
 	}
 }
 
+/// A short convolution under the generated whole-row projection: 18 channels of
+/// 13 positions feed 234 terms to one output. The lanes of a GPU workgroup share
+/// those terms and exchange four partial sums, so the first loss changes as soon
+/// as one of them runs apart from the others.
+fn check_short_projection(report: &mut Report, work: &Path) {
+	const ROWS: usize = 8;
+	const FEATURES: usize = 20;
+	let feature = |row: usize, column: usize| ((row * 7 + column * 3) % 11) as f64 / 11.0 - 0.4;
+	let mut table = (0..FEATURES).map(|column| format!("f{column},")).collect::<String>() + "target\n";
+	for row in 0..ROWS {
+		let target = (0..FEATURES).map(|column| feature(row, column) * (column % 3) as f64).sum::<f64>() / FEATURES as f64;
+		table.push_str(&(0..FEATURES).map(|column| format!("{},", feature(row, column))).collect::<String>());
+		table.push_str(&format!("{target}\n"));
+	}
+	let source = work.join("projection.csv");
+	std::fs::write(&source, table).expect("cannot write the projection rows");
+	let data = recipe.data(source.to_str().expect("projection path is not UTF-8")).target("target");
+	let model = recipe.model().conv(18, 8).fp(PRECISION_BITS).loss(mse);
+	let bundle = work.join("projection.ogdl");
+	let runs = (0..4).map(|_| recipe.train().seed(SEED).lr(0.0005).epochs(16).save(&bundle).run(&model, &data)).collect::<Vec<_>>();
+	let bits = runs.iter().map(|run| (run.initial_loss().to_bits(), run.final_loss().to_bits(), prediction_bits(run.predictions()))).collect::<Vec<_>>();
+	let repeats = bits.windows(2).all(|pair| pair[0] == pair[1]);
+	let falls = runs[0].initial_loss().is_finite() && runs[0].final_loss() < runs[0].initial_loss();
+	let trained = runs[0].predictions();
+	assert_eq!(trained.len(), ROWS, "the projection did not produce one prediction per row");
+	let reopened = (0..ROWS).map(|row| recipe.predict(&bundle, &(0..FEATURES).map(|column| feature(row, column)).collect::<Vec<_>>())[0]);
+	let worst = worst_absolute(&sorted(reopened), &sorted(trained.iter().copied()));
+	report.record(
+		"short_projection",
+		repeats && falls && worst < 1e-6,
+		format!("runs={} equal={repeats} initial_loss={:.9} final_loss={:.9} reopened_worst_abs_err={worst:.9}", runs.len(), runs[0].initial_loss(), runs[0].final_loss()),
+	);
+}
+
 /// Uniform scores make a sliding layer the mean of the values its window holds, so every logit is arithmetic.
 /// With `train` the same layer is trained over a longer sequence, which the reverse pass refuses.
 fn check_attention_window(report: &mut Report, work: &Path, train: bool) {
@@ -569,6 +626,73 @@ fn check_gpt2_layer_norm(report: &mut Report) {
 	}
 	report.record("gpt2_layer_norm_logits", worst <= 0.1,
 		format!("steps={steps} logits={} worst_error_of_range={worst:.9} tensors={} defaulted={:?} unread={unread:?}", steps * vocabulary, used.len(), plan.defaulted()));
+}
+
+/// Scores `ids` while `variable` names a reference file.
+fn score_with(variable: &str, path: &Path, ids: &[u32], model: &Model, data: &Data) -> TextScore {
+	// No Recipe worker runs between two scoring passes, so nothing reads the environment here.
+	unsafe { std::env::set_var(variable, path); }
+	let score = recipe.infer().score_ids(ids).run(model, data).score.expect("scoring returned no score");
+	unsafe { std::env::remove_var(variable); }
+	score
+}
+
+/// Writes a reference in the documented layout, as another program would.
+fn write_reference(path: &Path, rows: &[[f64; 2]]) {
+	let mut bytes = b"RCPREF01".to_vec();
+	bytes.extend(1u32.to_le_bytes());
+	bytes.extend(2u32.to_le_bytes());
+	bytes.extend((rows.len() as u64).to_le_bytes());
+	for (index, row) in rows.iter().enumerate() {
+		bytes.extend((index as u64).to_le_bytes());
+		bytes.extend(u32::from(row[1] > row[0]).to_le_bytes());
+		row.iter().for_each(|value| bytes.extend(value.to_le_bytes()));
+	}
+	std::fs::write(path, bytes).expect("cannot write the reference");
+}
+
+/// A scored text spans several windows of positions. Every recorded row must hold the bits a
+/// decode reaches step by step, and the comparison must report distances known in closed form.
+fn check_logit_comparison(report: &mut Report, work: &Path, data: &Data, stepped: &Model, ids: &[u32], steps: &[Vec<f64>]) {
+	let recorded = work.join("scored.bin");
+	let first = score_with("RECIPE_REFERENCE_WRITE", &recorded, ids, stepped, data);
+	let bytes = std::fs::read(&recorded).expect("the scoring pass recorded no reference");
+	let rows = bytes[24..].chunks_exact(28).map(|row| row[12..].chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().expect("eight bytes"))).collect::<Vec<_>>()).collect::<Vec<_>>();
+	let apart = rows.iter().zip(steps).filter(|(row, step)| prediction_bits(row) != prediction_bits(step)).count();
+	let worst = rows.iter().zip(steps).map(|(row, step)| worst_absolute(row, step)).fold(0.0_f64, f64::max);
+	report.record("score_windows_match_steps", rows.len() == steps.len() && apart == 0 && first.comparison.is_none(),
+		format!("positions={} steps={} apart={apart} worst_abs_err={worst:.3e}", rows.len(), steps.len()));
+
+	let second = score_with("RECIPE_REFERENCE", &recorded, ids, stepped, data);
+	let compared = second.comparison.as_ref().expect("the scoring pass compared nothing");
+	let identical = compared.positions.len() == steps.len() && compared.kl.max == 0.0 && compared.pearson.min == 1.0 && compared.spearman.min == 1.0
+		&& compared.top1 == 1.0 && compared.top5 == 1.0 && compared.relative_max == 0.0 && compared.relative_p99 == 0.0 && compared.growth == 0.0
+		&& compared.logprob == compared.reference_logprob && compared.logprob == second.logprob && compared.ok();
+	report.record("logit_comparison_identical", identical, format!("kl={} pearson={} relative={} logprob={}", compared.kl.max, compared.pearson.min, compared.relative_max, compared.logprob));
+
+	// The logits are half the embedded value x and its negative. A reference scaled by
+	// 1 / (1 - 2q) puts each logit off by the share q of the reference's range.
+	let model = recipe.model().no(bias).embed(2, 1).fp(64).layer(2).fp(64).scale(0.5).fp(64);
+	let ids = (0..1101).map(|index| index % 2).collect::<Vec<u32>>();
+	let last = (ids.len() - 2) as f64;
+	for (name, low, high, bounded, flat) in [("logit_comparison_offset", 0.08, 0.08, true, true), ("logit_comparison_growth", 0.02, 0.08, true, false), ("logit_comparison_bound", 0.12, 0.12, false, true)] {
+		let share = |position: usize| low + (high - low) * position as f64 / last;
+		let half = |position: usize| f64::from(ids[position] + 1) / 2.0;
+		let rows = (0..ids.len() - 1).map(|position| { let value = half(position) / (1.0 - 2.0 * share(position)); [value, -value] }).collect::<Vec<_>>();
+		let path = work.join(format!("{name}.bin"));
+		write_reference(&path, &rows);
+		let score = score_with("RECIPE_REFERENCE", &path, &ids, &model, data);
+		let compared = score.comparison.expect("the scoring pass compared nothing");
+		let worst = compared.positions.iter().enumerate().map(|(position, delta)| {
+			let (reference, run) = (1.0 / (1.0 + (-2.0 * rows[position][0]).exp()), 1.0 / (1.0 + (-2.0 * half(position)).exp()));
+			let kl = reference * (reference / run).ln() + (1.0 - reference) * ((1.0 - reference) / (1.0 - run)).ln();
+			(delta.kl - kl).abs().max((delta.max_relative - share(position)).abs())
+		}).fold(0.0_f64, f64::max);
+		let missed = [!bounded, !flat].into_iter().filter(|missed| *missed).count();
+		let exact = worst < 1e-12 && (compared.growth - (high - low)).abs() < 1e-9 && compared.top1 == 1.0 && 1.0 - compared.pearson.min < 1e-12;
+		report.record(name, exact && compared.failures.len() == missed && compared.ok() == (missed == 0),
+			format!("positions={} worst_abs_err={worst:.3e} growth={:.9} failures={:?}", compared.positions.len(), compared.growth, compared.failures));
+	}
 }
 
 fn main() {
@@ -712,6 +836,7 @@ fn main() {
 			second_tile,
 		),
 	);
+	check_short_projection(&mut report, &work);
 
 	// 5. Persistence: a resumed run starts from the state training saved, and
 	//    inference reads the bundle without rewriting it.
@@ -846,6 +971,9 @@ fn main() {
 		splits_match &= prediction_bits(&logits) == prediction_bits(&whole);
 	}
 	report.record("ple_prefill_steps_match_whole", splits_match && whole.iter().all(|value| value.is_finite()), format!("positions=160 logits={}", whole.len()));
+	let mut steps = vec![placed.prefill(&ids[..1])];
+	steps.extend(ids[1..159].iter().map(|id| placed.step(*id)));
+	check_logit_comparison(&mut report, &work, &score_data, &stepped_model, &ids, &steps);
 
 
 	// 9. A gated delta model trains at each precision: it is not refused, its loss is finite and falls,

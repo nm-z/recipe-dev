@@ -75,4 +75,8 @@ fn main() {
 	for gap in report.gaps(2.0) {
 		println!("gap node {} kind {} op {} predicted {:.6} s measured {:.6} s ratio {:.2}", gap.node, gap.kind, gap.op, gap.predicted_seconds, gap.measured_seconds, gap.ratio);
 	}
+	if let Some(comparison) = report.score.as_ref().and_then(|score| score.comparison.as_ref()) {
+		println!("{comparison}");
+		assert!(comparison.ok(), "the logits are outside the bounds of the reference");
+	}
 }
