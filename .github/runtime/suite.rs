@@ -1640,6 +1640,21 @@ fn main() {
 	let greedy = placed.decode(&[0], &mut recipe.sampler().temperature(0.0), &[], 8);
 	let unmasked = placed.prefill(&greedy.ids[..8]);
 	report.record("sampler_suppression", unmasked[0] > unmasked[1] && greedy.ids.len() == 9 && greedy.ids[1..].iter().all(|id| *id != 0), format!("suppressed=0 generated={:?} last_logits={unmasked:?}", &greedy.ids[1..]));
+	// The block's own values: the gate stays inside its sigmoid, and what the block
+	// adds to the stream is the gated value and the convolution, so taking both from
+	// its output leaves the embedding, which is 1 for id 0 and 2 for id 1.
+	let observed = recipe.infer().prompt_ids(&ids[..13]).tokens(1).log(ple_values).run(&stepped_model, &score_data);
+	let values = |name: &str| {
+		let tensor = observed.tensors.iter().find(|tensor| tensor.name == name).unwrap_or_else(|| panic!("{name} is not reported"));
+		assert_eq!((tensor.dtype.as_str(), tensor.shape[1], tensor.input_window), ("fp64", 1, [0, 13]), "{name} has another layout");
+		tensor.bytes.chunks_exact(8).take(13).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>()
+	};
+	let (gate_values, gated, convolved, out) = (values("ple_gate"), values("ple_gated_value"), values("ple_conv_out"), values("ple_out"));
+	let residue = (0..13).map(|position| (out[position] - gated[position] - convolved[position] - f64::from(ids[position] + 1)).abs()).fold(0.0_f64, f64::max);
+	let opened = gate_values.iter().all(|value| *value > 0.0 && *value < 1.0) && convolved.iter().any(|value| *value != 0.0);
+	report.record("ple_values_sum_to_output", opened && residue < 1e-12, format!("positions=13 max_residue={residue:.3e} gate={:.9}", gate_values[0]));
+	let one_device = placed.resident_bytes().len() == 1;
+	report.record("ple_moves_only_its_rows", !one_device || placed.moved_bytes() == table.bytes(), format!("moved={} row_bytes_per_token={} devices={}", placed.moved_bytes(), table.bytes(), placed.resident_bytes().len()));
 
 
 	// 9. A gated delta model trains at each precision: it is not refused, its loss is finite and falls,
