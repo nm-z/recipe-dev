@@ -1761,6 +1761,9 @@ use std::sync::atomic::AtomicUsize;
 pub(crate) struct NativeLayout {
 	pub window_positions: usize,
 	pub values: Vec<usize>,
+	/// The node whose loop computes each node: itself, or the producer an
+	/// elementwise node is fused into. Such nodes share the slot of the last one.
+	pub loops: Vec<usize>,
 	pub contexts: Vec<usize>,
 	pub contexts_in_values: Vec<bool>,
 	pub context_resets: Vec<(usize, usize)>,
@@ -2261,14 +2264,62 @@ fn retained_outputs(graph: &Graph) -> Vec<bool> {
 	retained
 }
 
-/// The index of the last node that reads each node's output, or the node's own
-/// index when nothing reads it.
-fn last_uses(graph: &Graph) -> Vec<usize> {
-	let mut last = (0..graph.nodes.len()).collect::<Vec<_>>();
+/// The node whose loop computes each node's output: the node itself, or the
+/// producer it is fused into. An elementwise node takes no loop of its own when
+/// its program reads operand values alone and it is the only reader of the
+/// operand computed last. That producer's loop then applies the program to each
+/// element as it stores it, so the value between them stays in a register, and
+/// the loop, the barrier and the slot between them are gone. The fused node runs
+/// where its producer runs. Storage is planned from that place, so no slot the
+/// loop reads is given to the value it writes.
+///
+/// A node keeps its own loop when the value between has a second reader or must
+/// outlive the window (`stays`), when the two differ in shape, precision or the
+/// positions they write, when another operand is not complete before the
+/// producer starts, or when the producer's kernel hands out no finished element.
+fn fused_loops(graph: &Graph, signatures: &[String], stays: &[bool]) -> Vec<usize> {
+	let operands = |node: &Node| [node.source, node.second].into_iter().filter_map(|operand| usize::try_from(operand).ok());
+	let mut readers = vec![0; graph.nodes.len()];
+	// Nodes that write their whole length in every window, because they or a
+	// node before them read a shape reinterpreted across positions.
+	let mut whole = Vec::with_capacity(graph.nodes.len());
+	for node in &graph.nodes {
+		operands(node).for_each(|operand| readers[operand] += 1);
+		let (length, inherited) = usize::try_from(node.source).map_or((graph.input.length, false), |source| (graph.nodes[source].output.length, whole[source]));
+		whole.push(inherited || length != node.input.length && !matches!(node.op, Primitive::Pool | Primitive::Last | Primitive::Gather));
+	}
+	let mut loops = (0..graph.nodes.len()).collect::<Vec<_>>();
+	for (index, node) in graph.nodes.iter().enumerate() {
+		let pure = node.op == Primitive::Elementwise && node.parameters == 0 && node.source >= 0 && node.second != -1 && node.block_kind != "recur_body"
+			&& graph.programs.get(node.program_offset..node.program_offset + node.program_count * 3).is_some_and(|program| !scalar_uses_channel(program));
+		let Some(producer) = operands(node).max_by_key(|operand| loops[*operand]).filter(|_| pure) else { continue };
+		let (head, value) = (loops[producer], &graph.nodes[producer]);
+		let ready = operands(node).all(|operand| operand == producer || loops[operand] < head && graph.nodes[operand].precision == node.precision);
+		let alike = value.output == node.output && value.precision == node.precision && signatures[producer] == signatures[index] && whole[producer] == whole[index];
+		if ready && alike && readers[producer] == 1 && !stays[producer] && value.block_kind != "recur_body" && hands_out_elements(graph.nodes[head].op) {
+			loops[index] = head;
+		}
+	}
+	loops
+}
+
+/// Whether every inference kernel of an operation passes each finished output
+/// element to `recipe.model.fused`, where the nodes fused into it are computed.
+fn hands_out_elements(op: Primitive) -> bool {
+	matches!(
+		op,
+		Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut | Primitive::Elementwise | Primitive::Normalize | Primitive::Gather | Primitive::Read | Primitive::Outer | Primitive::Fold | Primitive::Dconv | Primitive::Delta
+	)
+}
+
+/// The place of the last loop that reads each node's output, or of the loop that
+/// writes it when nothing reads it. `loops` says where each node is computed.
+fn last_uses(graph: &Graph, loops: &[usize]) -> Vec<usize> {
+	let mut last = loops.to_vec();
 	for (index, node) in graph.nodes.iter().enumerate() {
 		for operand in [node.source, node.second] {
 			if let Ok(operand) = usize::try_from(operand) {
-				last[operand] = index;
+				last[operand] = last[operand].max(loops[index]);
 			}
 		}
 	}
@@ -2439,18 +2490,28 @@ impl NativeLayout {
 		let mut kept = Vec::new();
 		let mut cast_adjoints = Vec::with_capacity(graph.nodes.len());
 		let (mut value_plan, mut context_plan, mut adjoint_plan) = (BufferPlan::default(), BufferPlan::default(), BufferPlan::default());
-		let (retained, last) = if inference { (retained_outputs(graph), last_uses(graph)) } else { (Vec::new(), Vec::new()) };
+		let retained = if inference { retained_outputs(graph) } else { Vec::new() };
 		let signatures = window_signatures(&graph.nodes, graph.input.length);
-		let mut lifetimes = (0..graph.nodes.len()).map(|index| {
+		let stays = (0..graph.nodes.len()).map(|index| {
 			let observed = graph.nodes[index].observation.is_some_and(|site| graph.observations & site.family != 0)
 				|| tracing() && traced_node(index, graph.nodes.len()) && std::env::var("RECIPE_TRACE_REUSE").is_err();
-			if inference && !retained[index] && !observed {
-				Ok(BufferLifetime::Until(checked_add(checked_mul(last[index], 2, "buffer lifetime")?, 1, "buffer lifetime")?))
-			} else { Ok(BufferLifetime::Retained) }
+			!inference || retained[index] || observed
+		}).collect::<Vec<_>>();
+		let loops = fused_loops(graph, &signatures, &stays);
+		if tracing() {
+			trace(&format!("layout {} of {} nodes fused", loops.iter().enumerate().filter(|(index, head)| index != *head).count(), loops.len()))?;
+		}
+		let last = if inference { last_uses(graph, &loops) } else { Vec::new() };
+		// The node whose value each loop stores: the last one fused into it.
+		let mut stores = loops.clone();
+		loops.iter().enumerate().for_each(|(index, head)| stores[*head] = index);
+		let mut lifetimes = stores.iter().map(|store| {
+			if stays[*store] { return Ok(BufferLifetime::Retained); }
+			Ok(BufferLifetime::Until(checked_add(checked_mul(last[*store], 2, "buffer lifetime")?, 1, "buffer lifetime")?))
 		}).collect::<Result<Vec<_>>>()?;
-		// A buffer two nodes name lives until the last reader of either.
+		// A buffer two nodes name lives until the last reader of either, and is planned where the first is computed.
 		for index in (0..graph.nodes.len()).rev() {
-			if let Some(source) = buffer_source(graph, index)? {
+			if let Some(source) = buffer_source(graph, index)?.map(|source| loops[source]) {
 				lifetimes[source] = match (lifetimes[source], lifetimes[index]) {
 					(BufferLifetime::Until(own), BufferLifetime::Until(passed)) => BufferLifetime::Until(own.max(passed)),
 					_ => BufferLifetime::Retained,
@@ -2470,10 +2531,11 @@ impl NativeLayout {
 			// a reused slot held when a run without the trace went wrong.
 			let slot = match buffer_source(graph, index)? {
 				Some(source) => values[source],
+				None if loops[index] != index => values[loops[index]],
 				None => value_plan.allocate(&[(bytes, lifetimes[index])], unit, step, inference)?,
 			};
 			if tracing() {
-				trace(&format!("layout node {index} slot {slot} bytes {bytes} last {} retained {} source {} second {}", last.get(index).copied().unwrap_or(0), retained.get(index).copied().unwrap_or(false), node.source, node.second))?;
+				trace(&format!("layout node {index} slot {slot} bytes {bytes} loop {} last {} retained {} source {} second {}", loops[index], last.get(index).copied().unwrap_or(0), retained.get(index).copied().unwrap_or(false), node.source, node.second))?;
 			}
 			values.push(slot);
 			// An operand computed in another arithmetic is converted into this
@@ -2569,7 +2631,7 @@ impl NativeLayout {
 		let split_bytes = graph.nodes.iter().filter(|node| matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut)).map(|node| node.output.channels.saturating_mul(node.input.channels.div_ceil(32)).saturating_mul(8)).max().unwrap_or(0);
 		let split_scratch = if inference && split_bytes != 0 { Some(context_plan.allocate(&[(split_bytes, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		let (dead_bytes, dead_buffers) = if inference { BufferPlan::unreused_dead_storage(&[&value_plan, &context_plan])? } else { (0, 0) };
-		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, barriers, links, last_column, split_scratch, knobs, kept })
+		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, loops, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, barriers, links, last_column, split_scratch, knobs, kept })
 	}
 }
 
@@ -3088,6 +3150,7 @@ fn link_variant(module: &str, text: &str, suffix: &str) -> String {
 	names.push("recipe.model.decode".to_owned());
 	names.push("recipe.model.dot.run".to_owned());
 	names.push("recipe.model.dot.run4".to_owned());
+	names.push("recipe.model.fused".to_owned());
 	names.sort();
 	names.dedup();
 	// Backend plumbing has no arithmetic in it and, on the CPU, owns the
@@ -4617,9 +4680,99 @@ impl NativeModelIr {
 			.collect())
 	}
 
+	/// The arm of `recipe.model.fused` that computes what is fused into each
+	/// node's loop, zero for none, and the definitions of those arms. An arm
+	/// takes the element its loop has just stored and leaves the last fused
+	/// node's value in its place; it reaches any other operand by its distance
+	/// from the output. Repeated layers reuse slots at equal distances, so they
+	/// share an arm.
+	fn emit_fused(&self, backend: Backend) -> Result<(Vec<usize>, String)> {
+		let pointer = pointer_type(backend);
+		let mut loops = vec![Vec::new(); self.plans.len()];
+		for (index, head) in self.layout.loops.iter().enumerate().filter(|(index, head)| index != *head) {
+			loops[*head].push(index);
+		}
+		let (mut ids, mut arms) = (vec![0; self.plans.len()], Vec::<(&str, String)>::new());
+		for (head, members) in loops.iter().enumerate().filter(|(_, members)| !members.is_empty()) {
+			let ty = self.node_precision(&self.plans[head].node).model_type;
+			let align = alignment(ty);
+			let mut body = format!("%output.ptr = getelementptr inbounds {ty}, {pointer} %output, i64 %index\n%stored = load {ty}, {pointer} %output.ptr, align {align}\n");
+			let (mut previous, mut value) = (head, "%stored".to_owned());
+			for (position, &member) in members.iter().enumerate() {
+				let node = &self.plans[member].node;
+				let prefix = format!("fused{position}");
+				let mut operand = |source: i32, name: &str| match usize::try_from(source) {
+					Ok(source) if source != previous => {
+						let distance = self.layout.values[source] as i64 - self.layout.values[head] as i64;
+						body.push_str(&format!("%{prefix}.{name}.base = getelementptr i8, {pointer} %output, i64 {distance}\n%{prefix}.{name}.ptr = getelementptr inbounds {ty}, {pointer} %{prefix}.{name}.base, i64 %index\n%{prefix}.{name} = load {ty}, {pointer} %{prefix}.{name}.ptr, align {align}\n"));
+						format!("%{prefix}.{name}")
+					}
+					_ => value.clone(),
+				};
+				let first = operand(node.source, "first");
+				let second = if node.second == -2 { first.clone() } else { operand(node.second, "second") };
+				let literal = |value: f64, ty: &str| native_literal(self.node_precision(node).model, ty, value);
+				let forward = program_ir::emit_scalar_forward(
+					self.scalar_program(member)?,
+					program_ir::ScalarContext {
+						value_type: ty,
+						state_type: self.node_precision(node).state_type,
+						libm: self.graph.profile.libm,
+						suffix: self.variant(node),
+						pointer_type: pointer,
+						alignment: align,
+						first: &first,
+						second: &second,
+						weights: "null",
+						decode: 0,
+						prefix: &prefix,
+						literal: &literal,
+						channel: None,
+					},
+				)
+				.map_err(|error| RecipeError::new(error.to_string()))?;
+				body.push_str(&forward.code);
+				(previous, value) = (member, forward.value);
+			}
+			body.push_str(&format!("store {ty} {value}, {pointer} %output.ptr, align {align}\nret void\n"));
+			let arm = (self.variant(&self.plans[head].node), body);
+			let at = arms.iter().position(|known| *known == arm).unwrap_or_else(|| {
+				arms.push(arm);
+				arms.len() - 1
+			});
+			ids[head] = at + 1;
+		}
+		let mut ir = String::new();
+		for (_, suffix) in self.precisions() {
+			let (mut cases, mut calls) = (String::new(), String::new());
+			for (at, (_, body)) in arms.iter().enumerate().filter(|(_, (variant, _))| *variant == suffix) {
+				let fused = at + 1;
+				ir.push_str(&format!("define internal void @recipe_model_fused_{fused}({pointer} %output, i64 %index) #1 {{\nentry:\n{body}}}\n"));
+				cases.push_str(&format!("i32 {fused}, label %fused.{fused}\n"));
+				calls.push_str(&format!("fused.{fused}:\ncall void @recipe_model_fused_{fused}({pointer} %output, i64 %index)\nret void\n"));
+			}
+			ir.push_str(&format!("define internal void @recipe.model.fused{suffix}({pointer} %output, i64 %index, i32 %fused) #1 {{\nentry:\nswitch i32 %fused, label %none [\n{cases}]\n{calls}none:\nret void\n}}\n"));
+		}
+		Ok((ids, ir))
+	}
+	/// What a forward records once node `index` has run.
+	fn emit_node_stamps(&self, backend: Backend, index: usize, ir: &mut String) {
+		if let Some(clocks) = self.layout.clocks {
+			ir.push_str(&clock_stamp(backend, &format!("clk.n{index}"), clocks + index * 8));
+		}
+		if let Some(barriers) = self.layout.barriers {
+			ir.push_str(&barrier_stamp(backend, &format!("met.n{index}"), barriers + (index + 1) * 16));
+		}
+	}
+	fn scalar_program(&self, index: usize) -> Result<&[f64]> {
+		let node = &self.plans[index].node;
+		let end = checked_add(node.program_offset, checked_mul(node.program_count, 3, "scalar program length")?, "scalar program range")?;
+		self.graph.programs.get(node.program_offset..end).ok_or_else(|| RecipeError::new(format!("node {index} scalar program range is invalid")))
+	}
 	pub(crate) fn emit_fixed_primitives(&self, backend: Backend, matrix: bool, reverse: bool, training: bool) -> Result<String> {
 		let mut ir = String::new();
 		let segments = row_segments(&self.plans, self.inference, self.rows);
+		let (fusions, _) = self.emit_fused(backend)?;
 		// An inference pass computes every node's window first, then marks where
 		// each block's nodes begin, so the caller can give each block a function.
 		let blocked = !reverse && !training;
@@ -4636,6 +4789,13 @@ impl NativeModelIr {
 			// part of the graph, but executing them here would run the body once
 			// outside the recurrence and race the position-local tape.
 			if plan.node.block_kind == "recur_body" {
+				continue;
+			}
+			// A node fused into its producer has run in that loop. Its window still
+			// names the positions later nodes read, and its stamps its place among them.
+			if self.layout.loops[index] != index {
+				self.emit_node_window(index, &plan.node, if blocked { &mut windows } else { &mut ir })?;
+				self.emit_node_stamps(backend, index, &mut ir);
 				continue;
 			}
 			if blocked && block != Some(plan.node.block_index) {
@@ -4655,12 +4815,19 @@ impl NativeModelIr {
 			let window = if reverse { NodeWindow { begin: "0".to_owned(), span: node.output.length.to_string() } } else { self.emit_node_window(index, node, if blocked { &mut windows } else { &mut ir })? };
 			self.emit_casts(backend, index, reverse, &window, &mut pointers, &mut ir)?;
 			let (begin, span) = (&window.begin, &window.span);
+			// What is fused into this node, applied to each output element once stored.
+			let (fused, value) = (fusions[index], pointers.value.clone());
+			let apply_fused = |ir: &mut String, element: &str| {
+				if fused != 0 {
+					ir.push_str(&format!("call void @recipe.model.fused{v}({pointer} {value}, i64 {element}, i32 {fused})\n", pointer = pointer_type(backend)));
+				}
+			};
 			match (reverse, node.op) {
 				(false, Primitive::Contraction) if self.inference && node.int_bits == 8 && node.argument[0] != 0.0 => {
 					let kernel = integer_argument(node.argument[0], "convolution kernel")?;
 					let terms = narrow(checked_mul(node.input.channels, kernel as usize, "int8 convolution window")?, "int8 convolution window")?;
 					let pointer = pointer_type(backend);
-					emit_runtime_window_loop(&mut ir, index, "conv8", node.output, &window, |ir, _, wide| {
+					emit_output_loop(&mut ir, index, "conv8", node.output, &window, &apply_fused, |ir, _, wide| {
 						ir.push_str(&format!(
 							"call void @convolution_int8_body{v}({pointer} {source}, {pointer} {weights}, {pointer} {output}, i64 {wide}, i64 {row}, i32 {length}, i32 {filters}, i32 {positions}, i32 {kernel}, i32 {terms}, i32 {step}, i32 {decode}, i1 {bias}, i1 {relu})\n",
 							source = pointers.source, weights = pointers.weights, output = pointers.value,
@@ -4706,7 +4873,7 @@ impl NativeModelIr {
 						// the lane bodies cannot.
 						ir.push_str(&format!("br label %{p}.pre\n{p}.pre:\n"));
 						ir.push_str(&format!(
-							"%{p}.tiling = icmp uge i32 {span}, 2\nbr i1 %{p}.tiling, label %{p}.tile, label %{p}.untiled\n{p}.tile:\n%{p}.tiled.count = call i32 @packed_lanes4_body{v}.{key}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 {begin}, i32 {span}, i1 {bias}, i1 {relu}, i32 %threads, i64 0, i32 {decode}, i32 {id}, i32 {row_first}, i32 {row_period}, i32 {row_share}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\nbr label %{p}.untiled\n{p}.untiled:\n%{p}.tiled = phi i32 [ 0, %{p}.pre ], [ %{p}.tiled.count, %{p}.tile ]\n%{p}.rest.begin = add i32 {begin}, %{p}.tiled\n%{p}.rest.span = sub i32 {span}, %{p}.tiled\n%{p}.laned = call i32 @packed_lanes_body{v}.{key}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {source}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 %{p}.rest.begin, i32 %{p}.rest.span, i1 {bias}, i1 {relu}, i32 %threads, i64 0, i32 {decode}, i32 {id}, i32 0, i32 0, i32 0, i32 0, {pointer} {scratch}, i32 {row_first}, i32 {row_period}, i32 {row_share}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\n%{p}.last.begin = add i32 %{p}.rest.begin, %{p}.laned\n%{p}.last.span = sub i32 %{p}.rest.span, %{p}.laned\n",
+							"%{p}.tiling = icmp uge i32 {span}, 2\nbr i1 %{p}.tiling, label %{p}.tile, label %{p}.untiled\n{p}.tile:\n%{p}.tiled.count = call i32 @packed_lanes4_body{v}.{key}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 {begin}, i32 {span}, i1 {bias}, i1 {relu}, i32 {fused}, i32 %threads, i64 0, i32 {decode}, i32 {id}, i32 {row_first}, i32 {row_period}, i32 {row_share}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\nbr label %{p}.untiled\n{p}.untiled:\n%{p}.tiled = phi i32 [ 0, %{p}.pre ], [ %{p}.tiled.count, %{p}.tile ]\n%{p}.rest.begin = add i32 {begin}, %{p}.tiled\n%{p}.rest.span = sub i32 {span}, %{p}.tiled\n%{p}.laned = call i32 @packed_lanes_body{v}.{key}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {source}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 %{p}.rest.begin, i32 %{p}.rest.span, i1 {bias}, i1 {relu}, i32 {fused}, i32 %threads, i64 0, i32 {decode}, i32 {id}, i32 0, i32 0, i32 0, i32 0, {pointer} {scratch}, i32 {row_first}, i32 {row_period}, i32 {row_share}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\n%{p}.last.begin = add i32 %{p}.rest.begin, %{p}.laned\n%{p}.last.span = sub i32 %{p}.rest.span, %{p}.laned\n",
 							source = pointers.source,
 							terms = node.shard.terms.local(node.input.channels),
 							in_length = node.input.length,
@@ -4723,7 +4890,7 @@ impl NativeModelIr {
 						));
 						ir.push_str(&format!("%{p}.rows.some = icmp ne i32 %{p}.last.span, 0\nbr i1 %{p}.rows.some, label %{p}.rows, label %{p}.rows.done\n{p}.rows:\n"));
 						ir.push_str(&format!(
-							"call void @packed_rows_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {source}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 %{p}.last.begin, i32 %{p}.last.span, i1 {bias}, i1 {relu}, i32 %threads, i64 0, i32 {decode}, i32 {id}, i32 0, i32 0, i32 0, i32 0, {pointer} {scratch}, i32 {row_first}, i32 {row_period}, i32 {row_share}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\n",
+							"call void @packed_rows_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {source}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 %{p}.last.begin, i32 %{p}.last.span, i1 {bias}, i1 {relu}, i32 {fused}, i32 %threads, i64 0, i32 {decode}, i32 {id}, i32 0, i32 0, i32 0, i32 0, {pointer} {scratch}, i32 {row_first}, i32 {row_period}, i32 {row_share}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\n",
 							row_first = node.shard.rows.first,
 							row_period = node.shard.rows.period,
 							row_share = node.shard.rows.count,
@@ -4750,7 +4917,7 @@ impl NativeModelIr {
 					let tiles = self.emit_schedule_words(backend, index, &format!("n{index}.schedule"), 0, 3, &mut ir)?;
 					require(node.argument[1] == 0.0 || node.argument[1] == 1.0, "contraction ReLU flag is invalid")?;
 					let call = format!(
-						"call void @contraction_forward_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {source}, i32 %rows, i32 {in_channels}, i32 {in_length}, i32 {out_channels}, i32 {out_length}, i32 {begin}, i32 {span}, i32 {kernel}, i1 {bias}, i1 {relu}, i1 false, i1 false, i1 false, i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, i64 0, i32 {decode} )\n",
+						"call void @contraction_forward_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {source}, i32 %rows, i32 {in_channels}, i32 {in_length}, i32 {out_channels}, i32 {out_length}, i32 {begin}, i32 {span}, i32 {kernel}, i1 {bias}, i1 {relu}, i32 {fused}, i1 false, i1 false, i1 false, i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, i64 0, i32 {decode} )\n",
 						pointer = pointer_type(backend),
 						bias = node.argument[2] == 0.0,
 						decode = plan.decode(),
@@ -4775,7 +4942,7 @@ impl NativeModelIr {
 					let per_row = checked_mul(node.output.channels, node.output.length, "gather row elements")?;
 					let (pointer, ty) = (pointer_type(backend), self.node_precision(node).model_type);
 					let prefix = format!("n{index}.gather");
-					emit_runtime_window_loop(&mut ir, index, "gather", node.output, &window, |ir, _p, wide| {
+					emit_output_loop(&mut ir, index, "gather", node.output, &window, &apply_fused, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"%{prefix}.row = udiv i64 {wide}, {per_row}\n%{prefix}.within = urem i64 {wide}, {per_row}\n%{prefix}.channel = udiv i64 %{prefix}.within, {length}\n%{prefix}.position = urem i64 %{prefix}.within, {length}\n%{prefix}.base = mul i64 %{prefix}.row, {length}\n%{prefix}.token = add i64 %{prefix}.base, %{prefix}.position\n%{prefix}.id.ptr = getelementptr inbounds i32, {pointer} {source}, i64 %{prefix}.token\n%{prefix}.id = load i32, {pointer} %{prefix}.id.ptr, align 4\n%{prefix}.id.wide = zext i32 %{prefix}.id to i64\n%{prefix}.value = call {ty} @recipe_model_quantized_{name}{v}({pointer} {table}, i64 %{prefix}.id.wide, i64 %{prefix}.channel, i64 {width})\n%{prefix}.out = getelementptr inbounds {ty}, {pointer} {value}, i64 {wide}\nstore {ty} %{prefix}.value, {pointer} %{prefix}.out, align {align}\n",
 							source = pointers.source,
@@ -4901,7 +5068,7 @@ impl NativeModelIr {
 					// The lane body takes the window, a row per lane; the row body takes
 					// what the lane body cannot.
 					ir.push_str(&format!(
-						"{scratch_gep}%n{index}.laned = call i32 @packed_lanes_body{v}.{key}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {routing}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 {begin}, i32 {span}, i1 false, i1 false, i32 %threads, i64 0, i32 {decode}, i32 {node}, i32 {mode}, i32 {hidden}, i32 {experts}, i32 {top}, {pointer} {scratch}, i32 {row_first}, i32 {row_period}, i32 {row_local}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\n%n{index}.last.begin = add i32 {begin}, %n{index}.laned\n%n{index}.last.span = sub i32 {span}, %n{index}.laned\n%n{index}.rows.some = icmp ne i32 %n{index}.last.span, 0\nbr i1 %n{index}.rows.some, label %n{index}.rows, label %n{index}.rows.done\nn{index}.rows:\ncall void @packed_rows_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {routing}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 %n{index}.last.begin, i32 %n{index}.last.span, i1 false, i1 false, i32 %threads, i64 0, i32 {decode}, i32 {node}, i32 {mode}, i32 {hidden}, i32 {experts}, i32 {top}, {pointer} {scratch}, i32 {row_first}, i32 {row_period}, i32 {row_local}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\nbr label %n{index}.rows.done\nn{index}.rows.done:\n",
+						"{scratch_gep}%n{index}.laned = call i32 @packed_lanes_body{v}.{key}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {routing}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 {begin}, i32 {span}, i1 false, i1 false, i32 {fused}, i32 %threads, i64 0, i32 {decode}, i32 {node}, i32 {mode}, i32 {hidden}, i32 {experts}, i32 {top}, {pointer} {scratch}, i32 {row_first}, i32 {row_period}, i32 {row_local}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\n%n{index}.last.begin = add i32 {begin}, %n{index}.laned\n%n{index}.last.span = sub i32 {span}, %n{index}.laned\n%n{index}.rows.some = icmp ne i32 %n{index}.last.span, 0\nbr i1 %n{index}.rows.some, label %n{index}.rows, label %n{index}.rows.done\nn{index}.rows:\ncall void @packed_rows_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {routing}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 %n{index}.last.begin, i32 %n{index}.last.span, i1 false, i1 false, i32 {fused}, i32 %threads, i64 0, i32 {decode}, i32 {node}, i32 {mode}, i32 {hidden}, i32 {experts}, i32 {top}, {pointer} {scratch}, i32 {row_first}, i32 {row_period}, i32 {row_local}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\nbr label %n{index}.rows.done\nn{index}.rows.done:\n",
 						// A split expert table holds a share of every expert: the gate and
 						// up tables its hidden rows (placed within each expert's period),
 						// the down table its output rows.
@@ -4938,7 +5105,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::ExpertIn) => {
-					emit_runtime_window_loop(&mut ir, index, "expert.in", node.output, &window, |ir, _p, wide| {
+					emit_output_loop(&mut ir, index, "expert.in", node.output, &window, &apply_fused, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @expert_in_forward_body{v}( {pointer} {source}, {pointer} {routing}, {pointer} {weights}, {pointer} {value}, i64 {wide}, i32 {channels}, i32 {length}, i32 {hidden}, i32 {experts}, i32 {top}, i32 {decode} )\n",
 							pointer = pointer_type(backend),
@@ -4957,7 +5124,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::Read) => {
-					emit_runtime_window_loop(&mut ir, index, "read", node.output, &window, |ir, _p, wide| {
+					emit_output_loop(&mut ir, index, "read", node.output, &window, &apply_fused, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @read_forward_body{v}( {pointer} {source}, {pointer} {gate}, {pointer} {value}, i64 {wide}, i32 {channels}, i32 {length}, i32 {lanes}, i1 {gated}, i32 {pick} )\n",
 							pick = node.argument[1],
@@ -4979,7 +5146,7 @@ impl NativeModelIr {
 					let (kernel, dilation) = (integer_argument(node.argument[0], "depthwise kernel")?, integer_argument(node.argument[1], "depthwise dilation")?.max(1));
 					let tail = (kernel - 1) * dilation;
 					ir.push_str(&format!("%n{index}.dconv.fresh = icmp eq i32 %begin, 0\n"));
-					emit_runtime_window_loop(&mut ir, index, "dconv", node.output, &window, |ir, _p, wide| {
+					emit_output_loop(&mut ir, index, "dconv", node.output, &window, &apply_fused, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @dconv_window_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, i64 {wide}, i32 {channels}, i32 {length}, i32 {kernel}, i32 {dilation}, i32 {decode}, i1 %n{index}.dconv.fresh )\n",
 							pointer = pointer_type(backend), decode = plan.decode(), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context,
@@ -5007,7 +5174,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::Dconv) => {
-					emit_runtime_window_loop(&mut ir, index, "dconv", node.output, &window, |ir, _p, wide| {
+					emit_output_loop(&mut ir, index, "dconv", node.output, &window, &apply_fused, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @dconv_forward_body{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, i64 {wide}, i32 {channels}, i32 {length}, i32 {kernel}, i32 {dilation}, i32 {decode} )\n",
 							pointer = pointer_type(backend), decode = plan.decode(), source = pointers.source, weights = pointers.weights, value = pointers.value,
@@ -5050,7 +5217,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::Fold) => {
-					emit_runtime_window_loop(&mut ir, index, "fold", node.output, &window, |ir, _p, wide| {
+					emit_output_loop(&mut ir, index, "fold", node.output, &window, &apply_fused, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @fold_forward_body{v}( {pointer} {source}, {pointer} {value}, i64 {wide}, i32 {groups}, i32 {width}, i32 {length} )\n",
 							pointer = pointer_type(backend),
@@ -5083,7 +5250,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::Outer) => {
-					emit_runtime_window_loop(&mut ir, index, "outer", node.output, &window, |ir, _p, wide| {
+					emit_output_loop(&mut ir, index, "outer", node.output, &window, &apply_fused, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @outer_forward_body{v}( {pointer} {source}, {pointer} {gate}, {pointer} {value}, i64 {wide}, i32 {channels}, i32 {length}, i32 {lanes}, i1 {gated}, i32 {pick} )\n",
 							pick = node.argument[1],
@@ -5113,9 +5280,10 @@ impl NativeModelIr {
 							concat!(
 								"call void @delta_live_body{v}( {pointer} {source}, {pointer} {second}, {pointer} {value}, {pointer} {context}, i64 {wide}, ",
 								"i32 {key_heads}, i32 {key_width}, i32 {heads}, i32 {width}, i32 {length}, i32 {pairs}, ",
-								"i32 %begin, i32 %end, {ty} {scale}, i32 {origin}, {pointer} {kept}, i32 {slots} )\n"
+								"i32 %begin, i32 %end, {ty} {scale}, i32 {fused}, i32 {origin}, {pointer} {kept}, i32 {slots} )\n"
 							),
 							origin = if self.layout.window_positions < self.graph.input.length { "%begin" } else { "0" },
+							fused = fused,
 							kept = kept,
 							slots = slots,
 							v = v,
@@ -5161,7 +5329,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::ExpertOut) => {
-					emit_runtime_window_loop(&mut ir, index, "expert.out", node.output, &window, |ir, _p, wide| {
+					emit_output_loop(&mut ir, index, "expert.out", node.output, &window, &apply_fused, |ir, _p, wide| {
 						ir.push_str(&format!(
 							"call void @expert_out_forward_body{v}( {pointer} {source}, {pointer} {routing}, {pointer} {weights}, {pointer} {value}, i64 {wide}, i32 {channels}, i32 {length}, i32 {hidden}, i32 {experts}, i32 {top}, i32 {decode} )\n",
 							pointer = pointer_type(backend),
@@ -5297,11 +5465,7 @@ impl NativeModelIr {
 					let first = format!("%{prefix}.first");
 					let second = format!("%{prefix}.second");
 					let second_operand = if pointers.second == pointers.source { first.as_str() } else { second.as_str() };
-					let code_end = node
-						.program_offset
-						.checked_add(node.program_count.checked_mul(3).ok_or_else(|| RecipeError::new("scalar program length overflows"))?)
-						.ok_or_else(|| RecipeError::new("scalar program range overflows"))?;
-					let code = self.graph.programs.get(node.program_offset..code_end).ok_or_else(|| RecipeError::new(format!("node {index} scalar program range is invalid")))?;
+					let code = self.scalar_program(index)?;
 					let forward = program_ir::emit_scalar_forward(
 						code,
 						program_ir::ScalarContext {
@@ -5321,7 +5485,7 @@ impl NativeModelIr {
 						},
 					)
 					.map_err(|error| RecipeError::new(error.to_string()))?;
-					emit_runtime_window_loop(&mut ir, index, "scalar", node.output, &window, |ir, p, wide| {
+					emit_output_loop(&mut ir, index, "scalar", node.output, &window, &apply_fused, |ir, p, wide| {
 					if let Some(channel) = channel {
 						emit_channel(ir, channel, p, node.output);
 					}
@@ -5865,7 +6029,7 @@ impl NativeModelIr {
 						ir.push_str(&self.emit_normalize_stats(backend, index, node, &pointers, mode, &window)?);
 						ir.push_str(barrier(backend));
 					}
-							emit_runtime_window_loop(&mut ir, index, "normalize", node.output, &window, |ir, _p, wide| {
+							emit_output_loop(&mut ir, index, "normalize", node.output, &window, &apply_fused, |ir, _p, wide| {
 						let source_pointer = format!("%{prefix}.source.ptr");
 						let source_value = format!("%{prefix}.source.value");
 						ir.push_str(&format!(
@@ -6062,11 +6226,8 @@ impl NativeModelIr {
 			// Each forward primitive has completed its node-ending grid barrier.
 			// Stamp that boundary, so neighboring clock slots enclose one node's
 			// work rather than the next node's entry or the prior node's tail.
-			if let Some(clocks) = self.layout.clocks.filter(|_| !reverse) {
-				ir.push_str(&clock_stamp(backend, &format!("clk.n{index}"), clocks + index * 8));
-			}
-			if let Some(barriers) = self.layout.barriers.filter(|_| !reverse) {
-				ir.push_str(&barrier_stamp(backend, &format!("met.n{index}"), barriers + (index + 1) * 16));
+			if !reverse {
+				self.emit_node_stamps(backend, index, &mut ir);
 			}
 			if reverse {
 				self.emit_cast_adjoints(backend, index, &mut ir)?;
@@ -8312,6 +8473,7 @@ impl NativeModelIr {
 		ir = strip_definition(ir, "recipe.model.decode");
 		ir = strip_definition(ir, "recipe.model.dot.run");
 		ir = strip_definition(ir, "recipe.model.dot.run4");
+		ir = strip_definition(ir, "recipe.model.fused");
 		// A block that names another arithmetic calls that template's bodies, linked
 		// beside the run's under its own suffix.
 		for variant in &self.variants {
@@ -8319,6 +8481,7 @@ impl NativeModelIr {
 			let template = strip_definition(substitute(backend_template(backend, variant.precision, matrix.filter(|_| matrix_capable(variant.precision) && variant.kv == variant.precision.model), Some(variant.kv))?, variant.precision.state.bytes()), "recipe.model.decode");
 			let template = strip_definition(template, "recipe.model.dot.run");
 			let template = strip_definition(template, "recipe.model.dot.run4");
+			let template = strip_definition(template, "recipe.model.fused");
 			let linked = link_variant(&ir, &template, &variant.suffix);
 			ir.push_str(&linked);
 		}
@@ -8340,6 +8503,7 @@ impl NativeModelIr {
 		ir.push_str(&quantized_definitions);
 		ir.push_str(&weight_decode);
 		ir.push_str(&self.emit_dot_run(backend)?);
+		ir.push_str(&self.emit_fused(backend)?.1);
 		ir.push_str(&source_decode);
 		ir.push_str(&q4k_support);
 		ir.push_str(&int_activation_support);
@@ -9255,6 +9419,15 @@ fn emit_runtime_window_loop(ir: &mut String, index: usize, name: &str, shape: Sh
 	body(ir, &format!("%{prefix}.at.p.i32"), &format!("%{prefix}.at.p"));
 	ir.push_str(&format!("br label %{prefix}.step\n{prefix}.step:\n%{prefix}.at.next = add i64 %{prefix}.at.q, %{prefix}.at.threads\nbr label %{prefix}.loop\n{prefix}.done:\n"));
 	Ok(())
+}
+
+/// The loop over the elements a node writes: `body` stores one, then `fused`
+/// applies the nodes fused into this one to it.
+fn emit_output_loop(ir: &mut String, index: usize, name: &str, shape: Shape, window: &NodeWindow, fused: &dyn Fn(&mut String, &str), mut body: impl FnMut(&mut String, &str, &str)) -> Result<()> {
+	emit_runtime_window_loop(ir, index, name, shape, window, |ir, p, wide| {
+		body(ir, p, wide);
+		fused(ir, wide);
+	})
 }
 
 /// Walk all elements of the rows supplied by the current launch. Unlike
@@ -25928,6 +26101,7 @@ impl NativeTape {
 			}
 			formats.join("+")
 		}).collect();
+		let timing = TapeTiming::new(graph, gpu, layout.loops.clone())?;
 		let tape = Self {
 			observations: graph.observations,
 			tensor_history: Mutex::new(Vec::new()),
@@ -25947,7 +26121,7 @@ impl NativeTape {
 			label_count,
 			weights,
 			frozen: Buffer::upload(gpu, &frozen_mask)?,
-			timing: Mutex::new(TapeTiming::new(graph, gpu)?),
+			timing: Mutex::new(timing),
 			residency,
 			hold,
 			moments: Buffer::upload_float(gpu, &moments, precision.state)?,
@@ -27033,10 +27207,12 @@ struct TapeTiming {
 	totals: Vec<NodeTiming>,
 	/// Nodes whose clock the kernel writes. Recurrent body nodes run inside their scan.
 	measured: Vec<usize>,
+	/// The node whose loop runs each node. A fused node's work and time count there.
+	loops: Vec<usize>,
 	peak: Option<(f64, f64)>,
 }
 impl TapeTiming {
-	fn new(graph: &Graph, gpu: &Gpu) -> Result<Self> {
+	fn new(graph: &Graph, gpu: &Gpu, loops: Vec<usize>) -> Result<Self> {
 		let positions = graph_positions(graph);
 		// The peak is per worker times the workers execution uses, so the prediction and the run share one thread count.
 		let peak = if gpu.backend == Backend::Cpu { Some(cpu_peak_rates(gpu.worker_threads()?)?) } else { None };
@@ -27049,7 +27225,7 @@ impl TapeTiming {
 			device: gpu.name.clone(), node: index, block: node.block_index, kind: node.block_kind, op: node.op.name(), operations: 0.0, bytes: 0.0, predicted_seconds: peak.map(|_| 0.0), measured_seconds: 0.0, forwards: 0,
 		}).collect();
 		let measured = graph.nodes.iter().enumerate().filter(|(_, node)| node.block_kind != "recur_body").map(|(index, _)| index).collect();
-		Ok(Self { work, totals, measured, peak })
+		Ok(Self { work, totals, measured, loops, peak })
 	}
 }
 /// Adds one forward window to every node's totals. A node's clock is stamped after
@@ -27066,11 +27242,12 @@ fn record_node_timing(timing: &Mutex<TapeTiming>, span: usize, node_ticks: &[i64
 		let elapsed = (node_ticks[index] - prior).max(0) as f64 * per_tick;
 		prior = node_ticks[index];
 		let cost = node_cost(&timing.work[index], span);
-		let total = &mut timing.totals[index];
+		let head = timing.loops[index];
+		let total = &mut timing.totals[head];
 		total.operations += cost.operations;
 		total.bytes += cost.bytes;
 		total.measured_seconds += elapsed;
-		total.forwards += 1;
+		total.forwards += usize::from(head == index);
 		if let (Some(predicted), Some((flops, bandwidth))) = (total.predicted_seconds.as_mut(), peak) {
 			*predicted += (cost.operations / flops).max(cost.bytes / bandwidth);
 		}

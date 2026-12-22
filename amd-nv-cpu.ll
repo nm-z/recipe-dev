@@ -1253,6 +1253,10 @@ define internal double @recipe.model.decode(ptr addrspace(1) %matrix, i64 %index
 ; activations %stride apart: the node's format decodes each value where it lies.
 define internal RECIPE_STATE @recipe.model.dot.run(ptr addrspace(1) %matrix, i64 %row, i64 %k, i32 %node, ptr addrspace(3) %x, i32 %stride, i64 %length) #1 { entry: unreachable }
 define internal <4 x RECIPE_STATE> @recipe.model.dot.run4(ptr addrspace(1) %matrix, i64 %row, i64 %k, i32 %node, ptr addrspace(3) %x, i32 %stride, i32 %pitch, i64 %length) #1 { entry: unreachable }
+; Each forward sum hands every finished output element, just stored at %index, to
+; the elementwise nodes fused into it, which %fused names; zero names none. The model
+; compiler replaces this with one arm per distinct program.
+define internal void @recipe.model.fused(ptr addrspace(1) %output, i64 %index, i32 %fused) #1 { entry: ret void }
 ; One weight of a node-relative span: a dense node loads it, a packed node decodes it.
 define internal double @recipe.model.weight(ptr addrspace(1) %weights, i64 %index, i32 %decode) #1 { entry:
 %packed = icmp ne i32 %decode, 0 br i1 %packed, label %decoded, label %direct
@@ -1264,7 +1268,7 @@ decoded: %value = call double @recipe.model.decode(ptr addrspace(1) %weights, i6
 ; exact one-position, non-activation forward case.
 define internal void @contraction_forward_gemv_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
-i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
+i1 %has.bias, i1 %relu, i32 %fused, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
@@ -1373,6 +1377,7 @@ bias.ready:
 %output.index = add i64 %output.channel.base, %position
 %output.ptr = getelementptr inbounds double, ptr addrspace(1) %output, i64 %output.index
 store double %result, ptr addrspace(1) %output.ptr, align 8
+call void @recipe.model.fused(ptr addrspace(1) %output, i64 %output.index, i32 %fused)
 br label %job.done
 job.done:
 %job.next = add i32 %job, %groups
@@ -1384,7 +1389,7 @@ ret void
 ; walk adjacent K elements, then use the wave fadd reduction without LDS.
 define internal void @contraction_forward_gemv_wave_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
-i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
+i1 %has.bias, i1 %relu, i32 %fused, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
 %exact.partials = alloca [32 x RECIPE_STATE], align RECIPE_STATE_ALIGN, addrspace(5)
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
@@ -2381,6 +2386,8 @@ prior.none:
 %relu.now = and i1 %relu, %chunk.last
 %result = select i1 %relu.now, double %result.activated, double %result.model
 store double %result, ptr addrspace(1) %output.ptr, align 8
+%fused.now = select i1 %chunk.last, i32 %fused, i32 0
+call void @recipe.model.fused(ptr addrspace(1) %output, i64 %output.index, i32 %fused.now)
 br label %job.done
 job.done:
 %job.next = add i32 %job, %groups
@@ -2398,7 +2405,7 @@ ret void
 }
 define internal void @contraction_forward_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
-i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) RECIPE_CONTRACTION_BODY { entry:
+i1 %has.bias, i1 %relu, i32 %fused, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) RECIPE_CONTRACTION_BODY { entry:
 %one = icmp eq i32 %out.span, 1
 %kernel.zero = icmp eq i32 %kernel, 0
 %rows.one = icmp eq i32 %rows, 1
@@ -2443,15 +2450,15 @@ i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m,
 %wave.fast = and i1 %wave.f, %wave.or.blocked
 br i1 %wave.fast, label %wave, label %scalar.check
 wave:
-call void @contraction_forward_gemv_wave_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
+call void @contraction_forward_gemv_wave_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i32 %fused, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
 ret void
 scalar.check:
 br i1 %fast.f, label %scalar, label %gemm
 scalar:
-call void @contraction_forward_gemv_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
+call void @contraction_forward_gemv_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i32 %fused, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
 ret void
 gemm:
-call void @contraction_forward_gemm_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
+call void @contraction_forward_gemm_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel, i1 %has.bias, i1 %relu, i32 %fused, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode)
 ret void
 }
 ; The part of one unit (a block, or a run of smaller blocks) of row %row of a
@@ -2522,8 +2529,9 @@ case.done:
 ret RECIPE_STATE %part.active
 }
 ; Row %out.row of a packed sum at %position: the sum plus the bias on the first
-; chunk, plus what earlier chunks left in the output, rectified on the last chunk.
-define internal void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 %chunk.first, i1 %chunk.last,
+; chunk, plus what earlier chunks left in the output, rectified and handed to its
+; fused nodes on the last chunk.
+define internal void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 %chunk.first, i1 %chunk.last,
 i32 %out.row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %sum, i32 %row.first, i32 %row.period, i32 %row.share ) #1 { entry:
 %row.share.zero = icmp eq i32 %row.share, 0
 %row.share.nonzero = select i1 %row.share.zero, i32 1, i32 %row.share
@@ -2568,6 +2576,8 @@ store:
 %relu.now = and i1 %relu, %chunk.last
 %result = select i1 %relu.now, double %activated, double %result.model
 store double %result, ptr addrspace(1) %out.ptr, align 8
+%fused.now = select i1 %chunk.last, i32 %fused, i32 0
+call void @recipe.model.fused(ptr addrspace(1) %output, i64 %out.index, i32 %fused.now)
 ret void
 }
 ; Rows of a plain sum over stored weights at tiles of four positions from
@@ -2577,7 +2587,7 @@ ret void
 ; is one position or the tile cannot hold a unit for four positions.
 define internal i32 @packed_lanes4_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %rows, i32 %terms, i32 %in.length, i32 %out.length, i32 %out.begin, i32 %out.span,
-i1 %has.bias, i1 %relu, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, i32 %row.first, i32 %row.period, i32 %row.share, i32 %in.first, i32 %in.period, i32 %in.share ) RECIPE_CONTRACTION_BODY { entry:
+i1 %has.bias, i1 %relu, i32 %fused, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, i32 %row.first, i32 %row.period, i32 %row.share, i32 %in.first, i32 %in.period, i32 %in.share ) RECIPE_CONTRACTION_BODY { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
@@ -2789,19 +2799,19 @@ gather.store:
 %position1 = add i64 %position0, 1
 %position2 = add i64 %position0, 2
 %position3 = add i64 %position0, 3
-call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position0, i64 %weight.base, RECIPE_STATE %total0, i32 %row.first, i32 %row.period, i32 %row.share )
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position0, i64 %weight.base, RECIPE_STATE %total0, i32 %row.first, i32 %row.period, i32 %row.share )
 %store1 = icmp ugt i32 %tile.count, 1
 br i1 %store1, label %gather.store1, label %round.done
 gather.store1:
-call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position1, i64 %weight.base, RECIPE_STATE %total1, i32 %row.first, i32 %row.period, i32 %row.share )
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position1, i64 %weight.base, RECIPE_STATE %total1, i32 %row.first, i32 %row.period, i32 %row.share )
 %store2 = icmp ugt i32 %tile.count, 2
 br i1 %store2, label %gather.store2, label %round.done
 gather.store2:
-call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position2, i64 %weight.base, RECIPE_STATE %total2, i32 %row.first, i32 %row.period, i32 %row.share )
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position2, i64 %weight.base, RECIPE_STATE %total2, i32 %row.first, i32 %row.period, i32 %row.share )
 %store3 = icmp ugt i32 %tile.count, 3
 br i1 %store3, label %gather.store3, label %round.done
 gather.store3:
-call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position3, i64 %weight.base, RECIPE_STATE %total3, i32 %row.first, i32 %row.period, i32 %row.share )
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position3, i64 %weight.base, RECIPE_STATE %total3, i32 %row.first, i32 %row.period, i32 %row.share )
 br label %round.done
 round.done:
 call void @recipe.local.barrier()
@@ -2830,7 +2840,7 @@ ret i32 %handled
 ; down table would reach into the next slot.
 define internal i32 @packed_lanes_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %routing, i32 %rows, i32 %terms, i32 %in.length, i32 %out.length, i32 %out.begin, i32 %out.span,
-i1 %has.bias, i1 %relu, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, i32 %mode, i32 %hidden, i32 %experts, i32 %top,
+i1 %has.bias, i1 %relu, i32 %fused, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, i32 %mode, i32 %hidden, i32 %experts, i32 %top,
 ptr addrspace(1) %split.scratch, i32 %row.first, i32 %row.period, i32 %row.share, i32 %in.first, i32 %in.period, i32 %in.share ) RECIPE_CONTRACTION_BODY { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
@@ -3047,7 +3057,7 @@ split.gather.add:
 %sa.next = add i32 %sa, 1
 br label %split.gather.row
 split.gathered.store:
-call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 true, i1 true, i32 %sr, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %sa.total, i32 %row.first, i32 %row.period, i32 %row.share )
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 true, i1 true, i32 %sr, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %sa.total, i32 %row.first, i32 %row.period, i32 %row.share )
 br label %split.gathered
 split.gathered:
 %sr.next = add i32 %sr, %threads
@@ -3268,7 +3278,7 @@ gather.step:
 %g.next = add i32 %g, 1
 br label %gather.loop
 gather.store:
-call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %total, i32 %row.first, i32 %row.period, i32 %row.share )
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 %chunk.first, i1 %chunk.last, i32 %row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %total, i32 %row.first, i32 %row.period, i32 %row.share )
 br label %round.done
 round.done:
 call void @recipe.local.barrier()
@@ -3296,7 +3306,7 @@ ret i32 %handled
 ; a time, and each adds its row's part into the wave's row sums.
 define internal void @packed_rows_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %routing, i32 %rows, i32 %terms, i32 %in.length, i32 %out.length, i32 %out.begin, i32 %out.span,
-i1 %has.bias, i1 %relu, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, i32 %mode, i32 %hidden, i32 %experts, i32 %top, ptr addrspace(1) %split.scratch, i32 %row.first, i32 %row.period, i32 %row.share, i32 %in.first, i32 %in.period, i32 %in.share ) RECIPE_CONTRACTION_BODY { entry:
+i1 %has.bias, i1 %relu, i32 %fused, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, i32 %mode, i32 %hidden, i32 %experts, i32 %top, ptr addrspace(1) %split.scratch, i32 %row.first, i32 %row.period, i32 %row.share, i32 %in.first, i32 %in.period, i32 %in.share ) RECIPE_CONTRACTION_BODY { entry:
 %lid = call i32 @recipe.local.id.x()
 %in.share.zero = icmp eq i32 %in.share, 0
 %in.share.nonzero = select i1 %in.share.zero, i32 1, i32 %in.share
@@ -3600,7 +3610,7 @@ gather.add:
 %gs.next = add i32 %gs, 1
 br label %gather.sum
 gather.store:
-call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 %chunk.first, i1 %chunk.last, i32 %gr, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %gs.total, i32 %row.first, i32 %row.period, i32 %row.share )
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 %chunk.first, i1 %chunk.last, i32 %gr, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %gs.total, i32 %row.first, i32 %row.period, i32 %row.share )
 br label %gather.stored
 gather.stored:
 %gr.next = add i32 %gr, %threads
@@ -3650,7 +3660,7 @@ sweep.exit:
 br i1 %out.write, label %write, label %job.done
 write:
 %sum = load RECIPE_STATE, ptr addrspace(3) %lane.sum, align RECIPE_STATE_ALIGN
-call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 %chunk.first, i1 %chunk.last, i32 %out.row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %sum, i32 %row.first, i32 %row.period, i32 %row.share )
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i32 %fused, i1 %chunk.first, i1 %chunk.last, i32 %out.row, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %position, i64 %weight.base, RECIPE_STATE %sum, i32 %row.first, i32 %row.period, i32 %row.share )
 br label %job.done
 job.done:
 %job.next = add i32 %job, %groups
@@ -3669,7 +3679,7 @@ ret void
 
 define internal void @contraction_forward_gemm_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %activation, i32 %rows, i32 %in.channels, i32 %in.length, i32 %out.channels, i32 %out.length, i32 %out.begin, i32 %out.span, i32 %kernel,
-i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
+i1 %has.bias, i1 %relu, i32 %fused, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %weight.base, i32 %decode ) #1 { entry:
 ; A packed node passes a nonzero decoder selector and keeps its weights in the stored
 ; representation, so every weight read decodes one element instead of loading one.
 %weight.packed = icmp ne i32 %decode, 0 %weight.dense = xor i1 %weight.packed, true
@@ -3806,7 +3816,7 @@ br label %store.bias.ready
 store.bias.ready:
 %store.bias = phi double [ %store.bias.loaded, %store.bias.direct ], [ %store.bias.decoded, %store.bias.packed ]
 %store.sum.ptr = getelementptr [RECIPE_REGISTER_COUNT x RECIPE_STATE], ptr addrspace(5) %sums, i32 0, i32 %store.register %store.sum.wide = load RECIPE_STATE, ptr addrspace(5) %store.sum.ptr, align RECIPE_STATE_ALIGN %store.sum = call double @recipe.encode(RECIPE_STATE %store.sum.wide)
-%store.biased = call double @recipe.add(double %store.sum, double %store.bias) %store.raw = select i1 %has.bias, double %store.biased, double %store.sum %store.forward = xor i1 %reverse, true %store.activate = and i1 %relu, %store.forward %store.positive = call i1 @recipe.ogt(double %store.raw, double 0.0) %store.activated = select i1 %store.positive, double %store.raw, double 0.0 %store.result = select i1 %store.activate, double %store.activated, double %store.raw %store.prior = load double, ptr addrspace(1) %store.output.ptr, align 2 %store.accumulated = call double @recipe.add(double %store.prior, double %store.result) %store.value = select i1 %accumulate, double %store.accumulated, double %store.result store double %store.value, ptr addrspace(1) %store.output.ptr, align 8 br label %store.next
+%store.biased = call double @recipe.add(double %store.sum, double %store.bias) %store.raw = select i1 %has.bias, double %store.biased, double %store.sum %store.forward = xor i1 %reverse, true %store.activate = and i1 %relu, %store.forward %store.positive = call i1 @recipe.ogt(double %store.raw, double 0.0) %store.activated = select i1 %store.positive, double %store.raw, double 0.0 %store.result = select i1 %store.activate, double %store.activated, double %store.raw %store.prior = load double, ptr addrspace(1) %store.output.ptr, align 2 %store.accumulated = call double @recipe.add(double %store.prior, double %store.result) %store.value = select i1 %accumulate, double %store.accumulated, double %store.result store double %store.value, ptr addrspace(1) %store.output.ptr, align 8 call void @recipe.model.fused(ptr addrspace(1) %output, i64 %store.output.index, i32 %fused) br label %store.next
 store.next:
 %store.register.next = add i32 %store.register, 1
 ; LLVM 23.1 can turn the position remainder into one lane's value for the
@@ -4306,7 +4316,7 @@ define internal double @delta_decay( ptr addrspace(1) %gates, i64 %base, i64 %ti
 ; ascending order of every sum are those of @delta_column.
 define internal double @delta_advance( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %from, ptr addrspace(1) %to,
 i64 %k.time, i64 %q.time, i64 %o.time, i32 %kwidth, i64 %vwidth, i64 %length, i64 %column,
-double %decay, double %write.error, double %decay.ahead, double %scale, i1 %blank, i1 %ahead ) #1 { entry:
+double %decay, double %write.error, double %decay.ahead, double %scale, i32 %fused, i1 %blank, i1 %ahead ) #1 { entry:
 %k.ahead = add i64 %k.time, 1 br label %loop
 loop: %i = phi i32 [ 0, %entry ], [ %i.next, %advance ]
 %sum = phi double [ 0.0, %entry ], [ %sum.next, %advance ]
@@ -4335,12 +4345,12 @@ predict: %ahead.index = add i64 %k.ahead, %plane.row %ahead.pointer = getelement
 advance: %prediction.next = phi double [ %prediction, %step ], [ %ahead.sum, %predict ] %i.next = add nuw i32 %i, 1 br label %loop
 done: %output.pointer = getelementptr inbounds double, ptr addrspace(1) %output, i64 %o.time
 %scaled = call double @recipe.mul(double %sum, double %scale)
-store double %scaled, ptr addrspace(1) %output.pointer, align 8 ret double %prediction }
+store double %scaled, ptr addrspace(1) %output.pointer, align 8 call void @recipe.model.fused(ptr addrspace(1) %output, i64 %o.time, i32 %fused) ret double %prediction }
 ; One row, head and value column of the gated delta rule at inference: the
 ; live state carries across windows, starts at zero at position 0, and walks
 ; only the window's positions.
 define internal void @delta_live_body( ptr addrspace(1) %input, ptr addrspace(1) %gates, ptr addrspace(1) %output, ptr addrspace(1) %context,
-i64 %p, i32 %kheads, i32 %kwidth, i32 %vheads, i32 %vwidth, i32 %length, i32 %pairs, i32 %begin, i32 %end, double %scale, i32 %origin,
+i64 %p, i32 %kheads, i32 %kwidth, i32 %vheads, i32 %vwidth, i32 %length, i32 %pairs, i32 %begin, i32 %end, double %scale, i32 %fused, i32 %origin,
 ptr addrspace(1) %kept, i32 %slots ) #3 { entry:
 %kheads.wide = zext i32 %kheads to i64 %kwidth.wide = zext i32 %kwidth to i64 %vheads.wide = zext i32 %vheads to i64 %vwidth.wide = zext i32 %vwidth to i64 %length.wide = zext i32 %length to i64
 %pair = udiv i64 %p, %vwidth.wide %column.wide = urem i64 %p, %vwidth.wide
@@ -4407,11 +4417,11 @@ time.ahead: %time.next = add nuw i32 %time, 1 %time.wide.next = add i64 %time.wi
 %decay.next = call double @delta_decay(ptr addrspace(1) %gates, i64 %a.base, i64 %time.wide.next)
 %prediction.next = call double @delta_advance( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %from, ptr addrspace(1) %to,
 i64 %k.time, i64 %q.time, i64 %o.time, i32 %kwidth, i64 %vwidth.wide, i64 %length.wide, i64 %column.wide,
-double %decay, double %write.error, double %decay.next, double %scale, i1 %blank, i1 true )
+double %decay, double %write.error, double %decay.next, double %scale, i32 %fused, i1 %blank, i1 true )
 br label %time.loop
 time.last: %last.prediction = call double @delta_advance( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %from, ptr addrspace(1) %to,
 i64 %k.time, i64 %q.time, i64 %o.time, i32 %kwidth, i64 %vwidth.wide, i64 %length.wide, i64 %column.wide,
-double %decay, double %write.error, double %decay, double %scale, i1 %blank, i1 false )
+double %decay, double %write.error, double %decay, double %scale, i32 %fused, i1 %blank, i1 false )
 br label %exit
 exit: ret void }
 ; One row and head of the gated delta rule. The sequence walks in chunks of
@@ -8620,7 +8630,7 @@ br i1 %precompute.more, label %precompute.step, label %precompute.done precomput
 call void @contraction_forward_body( ptr addrspace(1) %input, ptr addrspace(1) %precompute.weights,
 ptr addrspace(1) %precompute.context, ptr addrspace(1) %input,
 i32 %rows, i32 %in.channels, i32 %length, i32 %out.channels,
-i32 %length, i32 %time.begin, i32 %time.span, i32 0, i1 false, i1 false, i1 false, i1 false, i1 false,
+i32 %length, i32 %time.begin, i32 %time.span, i32 0, i1 false, i1 false, i32 0, i1 false, i1 false, i1 false,
 i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads, i64 %precompute.base, i32 %decode )
 %precompute.next = add i32 %precompute.gate, 1 br label %precompute.loop precompute.done:
 call void @grid_barrier(i32 %threads) br label %row.loop row.loop:
