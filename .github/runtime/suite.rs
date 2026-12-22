@@ -1141,14 +1141,16 @@ fn sequence_model(family: &str, format: &str) -> Model {
 /// and training reaches a lowest loss near that of the fp32 run.
 fn check_narrow_backward(report: &mut Report, work: &Path) {
 	let path = work.join("sequence.csv");
-	write_dataset(&path, 256, 4, |row, column| (row >> (2 * column) & 3) as f64 / 2.0 - 0.75, |inputs| inputs.iter().sum::<f64>() * NARROW_SCALE);
+	// Inputs that are symmetric around zero would cancel every bias gradient. The biases
+	// start at zero, so only rounding noise would move them, and a format decides how much.
+	write_dataset(&path, 256, 4, |row, column| (row >> (2 * column) & 3) as f64 / 2.0 - 0.5, |inputs| inputs.iter().sum::<f64>() * NARROW_SCALE);
 	let data = dataset(&path);
 	for (family, checks) in [
 		("attention", &[("attention_backward_fp16", "fp16"), ("attention_backward_bf16", "bf16")][..]),
 		("rnn", &[("one_gate_backward_fp16", "fp16"), ("one_gate_backward_bf16", "bf16")][..]),
 		("gru", &[("three_gate_backward_fp16", "fp16"), ("three_gate_backward_bf16", "bf16")][..]),
 		("lstm", &[("four_gate_backward_fp16", "fp16"), ("four_gate_backward_bf16", "bf16")][..]),
-		("normalization", &[("normalization_backward_fp16", "fp16")][..]),
+		("normalization", &[("normalization_backward_fp16", "fp16"), ("normalization_backward_bf16", "bf16")][..]),
 	] {
 		let measure = |format: &str| {
 			let (model, bundle) = (sequence_model(family, format), work.join(format!("{family}-{format}.ogdl")));
