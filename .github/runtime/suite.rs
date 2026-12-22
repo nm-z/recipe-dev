@@ -159,6 +159,78 @@ fn write_gguf(path: &Path, entries: u64, metadata: &[u8], tensors: &[(&str, Vec<
 	std::fs::write(path, out).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
 }
 
+/// One tensor for each GGML block format: `BLOCK_ROWS` rows of `BLOCK_COLUMNS` values, whose
+/// blocks hold every grid entry of their format.
+const BLOCK_ROWS: usize = 8;
+const BLOCK_COLUMNS: usize = 20480;
+/// Inputs of the layer that reads the same tensor inside its blocks, where no run of whole blocks fits.
+const BLOCK_STEP: usize = 16;
+/// Name, GGUF type, bytes and values of a block, and eight times each row's sum in GGML: the
+/// `dequantize_row` function of the format decodes the bytes of `check_block_decoders`, and the
+/// values add up with its signs. The library was libggml-base.so of GGML 0.22.0, sha256
+/// 3e7c29d16a300be715314b06c8cb6fe4c9bd6f7ebdfb1bdf56b6b17c673bdb26.
+const BLOCK_SUMS: [(&str, u32, usize, usize, [i32; BLOCK_ROWS]); 9] = [
+	("decode_iq2xxs", 16, 66, 256, [-72573, 34624, 32137, 54786, -31730, 1820, -38735, 86757]),
+	("decode_iq2xs", 17, 74, 256, [-82502, -170012, 77876, -27138, -73808, 63826, 32431, -104077]),
+	("decode_iq3xxs", 18, 98, 256, [-212160, -2652, -124632, 75968, 72104, -211472, -97968, 172896]),
+	("decode_iq1s", 19, 50, 256, [4472, -11800, -2592, 13432, 13608, 5776, -4744, -13776]),
+	("decode_iq4nl", 20, 18, 32, [3944, -57664, 36312, -39544, 77072, -69144, 84408, -72216]),
+	("decode_iq3s", 21, 110, 256, [161120, -21472, -158304, 296800, -14864, -41808, 96048, -257856]),
+	("decode_iq2s", 22, 82, 256, [-62096, 54694, 29143, -27520, 23260, -24209, 68756, 42368]),
+	("decode_iq4xs", 23, 136, 256, [1908880, 2572512, -1466296, 859136, -309736, 1264456, 468616, 443832]),
+	("decode_iq1m", 29, 56, 256, [7392, -12460, -1432, -6308, -13232, 3164, 168, 1848]),
+];
+
+/// Bytes without a pattern. A block may hold any of them: each one is a valid code.
+fn noise(count: usize) -> Vec<u8> {
+	let mut state = SEED as u64;
+	(0..count).map(|_| {
+		state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+		(state >> 56) as u8
+	}).collect()
+}
+
+/// Compares the compiled decoders of each block format with GGML: the host's, the kernels' for a
+/// run of whole blocks at one position and at four, and the kernels' for a single value. Each
+/// decodes the whole tensor into eight sums, whose terms carry the signs of the input. A block's
+/// scale is 1, so every value is a multiple of 1/8 and a wrong one moves its sum by 1/8 or more.
+fn check_block_decoders(report: &mut Report, work: &Path) {
+	let signs = noise(BLOCK_STEP + BLOCK_COLUMNS / BLOCK_STEP).iter().map(|byte| if byte & 1 == 0 { 1.0 } else { -1.0 }).collect::<Vec<f64>>();
+	let (inner, outer) = signs.split_at(BLOCK_STEP);
+	let line = outer.iter().flat_map(|outer| inner.iter().map(move |inner| outer * inner)).collect::<Vec<_>>();
+	let tensors = BLOCK_SUMS.map(|(name, kind, stride, values, _)| {
+		let mut bytes = noise(BLOCK_ROWS * BLOCK_COLUMNS / values * stride);
+		for block in bytes.chunks_exact_mut(stride) {
+			if name == "decode_iq1m" {
+				// The scale lies in the top four bits of the last four words.
+				for (at, bits) in [(49, 0x00), (51, 0x00), (53, 0xC0), (55, 0x30)] { block[at] = block[at] & 15 | bits; }
+			} else {
+				block[..2].copy_from_slice(&0x3C00u16.to_le_bytes());
+			}
+		}
+		(name, vec![BLOCK_COLUMNS as u64, BLOCK_ROWS as u64], kind, bytes)
+	});
+	let path = work.join("blocks.gguf");
+	write_gguf(&path, 1, &llama_metadata(), &tensors);
+	let file = Gguf::open(&path).expect("cannot open the block checkpoint");
+	// Position p holds the signs times p + 1. Four positions share a run and the fifth has its own.
+	const POSITIONS: usize = 5;
+	let window = line.iter().flat_map(|sign| (1..=POSITIONS).map(move |factor| sign * factor as f64)).collect::<Vec<_>>();
+	for (name, .., sums) in BLOCK_SUMS {
+		let want = sums.map(|sum| f64::from(sum) / 8.0);
+		let sum = |values: &[f64], signs: &[f64]| values.iter().zip(signs).map(|(value, sign)| value * sign).sum::<f64>();
+		let values = file.values(file.tensor(name).unwrap()).expect("cannot decode the block tensor");
+		let host = worst_absolute(&values.chunks_exact(BLOCK_COLUMNS).map(|row| sum(row, &line)).collect::<Vec<_>>(), &want);
+		let plan = file.plan().named(&file, name);
+		let project = |model: Model, input: &[f64], channels: usize| file.infer(&model.fp(32), &plan, input, channels);
+		// One tap projects each position; a layer alone would take the positions as one input.
+		let run = worst_absolute(&project(recipe.model().no(bias).conv(BLOCK_ROWS, 1), &window, BLOCK_COLUMNS), &want.iter().flat_map(|want| (1..=POSITIONS).map(move |factor| want * factor as f64)).collect::<Vec<_>>());
+		let parts = project(recipe.model().no(bias).layer(BLOCK_ROWS * outer.len()), inner, BLOCK_STEP);
+		let single = worst_absolute(&parts.chunks_exact(outer.len()).map(|row| sum(row, outer)).collect::<Vec<_>>(), &want);
+		report.record(name, [host, run, single].iter().all(|error| *error < 0.0625), format!("worst_abs_err host={host} run={run} single={single} tolerance=0.0625 rows={BLOCK_ROWS} values={}", values.len()));
+	}
+}
+
 /// Writes a synthetic checkpoint: a native Q8_0 n-gram row table, a three-tap
 /// convolution dilated by the order-3 n-gram, and dense tensors for the stream
 /// around one per-layer embedding block. The tokenizer suppresses id 0.
@@ -1374,6 +1446,7 @@ fn main() {
 		report.record(name, falls && repeats, format!("initial_loss={:.9} final_loss={:.9} final_bits={:016x} repeats={repeats}", first.initial_loss(), first.final_loss(), first.final_loss().to_bits()));
 	}
 
+	check_block_decoders(&mut report, &work);
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
 	if device.ends_with(":cpu") {
