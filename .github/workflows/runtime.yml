@@ -35,8 +35,10 @@ concurrency:
   # cancellation operation, and cancelling a run can leave a pending provider
   # job alive after GitHub has forgotten its cleanup context. Give every push
   # its own group so rapid pushes cannot replace an older pending run.
-  group: recipe-runtime-${{ inputs.request_id || github.run_id }}
-  cancel-in-progress: false
+  # A run branch starts no provider job: linux/nv admission and win/nv stay off
+  # it. So its newer push cancels the older run.
+  group: recipe-runtime-${{ inputs.request_id || (startsWith(github.ref_name, 'run/') && github.ref_name) || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref_name, 'run/') }}
 
 env:
   SUITE_SEED: "17"
@@ -57,6 +59,7 @@ jobs:
     outputs:
       candidate_sha: ${{ steps.resolve.outputs.candidate_sha }}
       snapshot_sha256: ${{ steps.snapshot.outputs.sha256 }}
+      cells: ${{ steps.cells.outputs.cells }}
     steps:
       - name: Check out the controller
         uses: actions/checkout@v4
@@ -139,6 +142,18 @@ jobs:
           candidate_sha="$(git rev-parse HEAD)"
           echo "candidate_sha=$candidate_sha" >> "$GITHUB_OUTPUT"
           echo "candidate $candidate_sha merges head $HEAD_SHA (event=${{ github.event_name }})"
+
+      # A run branch starts linux/cpu alone. A line "# cells: win mac kernels" in
+      # its run.sh adds the cells it names.
+      - name: Read the cells a run branch asks for
+        id: cells
+        if: startsWith(github.ref_name, 'run/')
+        run: |
+          set -euo pipefail
+          script=controller/.github/runtime/run.sh
+          asked=""
+          [ ! -f "$script" ] || asked="$(sed -n 's/^# cells: *//p' "$script" | head -n 1 | tr -cd 'a-z ')"
+          echo "cells= $asked " >> "$GITHUB_OUTPUT"
 
       - name: Authenticate to Azure for a gateway dispatch
         if: github.event_name == 'workflow_dispatch'
@@ -374,7 +389,7 @@ jobs:
   linux-kernels:
     name: linux/kernels
     needs: prepare
-    if: ${{ !startsWith(github.ref_name, 'run/') }}
+    if: ${{ !startsWith(github.ref_name, 'run/') || contains(needs.prepare.outputs.cells, ' kernels ') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     container:
@@ -576,7 +591,7 @@ jobs:
     name: win/cpu
     needs: prepare
     # A run branch carries one model run or measurement for the linux/cpu job.
-    if: ${{ !startsWith(github.ref_name, 'run/') }}
+    if: ${{ !startsWith(github.ref_name, 'run/') || contains(needs.prepare.outputs.cells, ' win ') }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -978,7 +993,7 @@ jobs:
     name: mac/cpu
     needs: prepare
     # A run branch carries one model run or measurement for the linux/cpu job.
-    if: ${{ !startsWith(github.ref_name, 'run/') }}
+    if: ${{ !startsWith(github.ref_name, 'run/') || contains(needs.prepare.outputs.cells, ' mac ') }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
