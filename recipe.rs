@@ -5103,10 +5103,9 @@ impl NativeModelIr {
 							concat!(
 								"call void @delta_live_body{v}( {pointer} {source}, {pointer} {second}, {pointer} {value}, {pointer} {context}, i64 {wide}, ",
 								"i32 {key_heads}, i32 {key_width}, i32 {heads}, i32 {width}, i32 {length}, i32 {pairs}, ",
-								"i32 %begin, i32 %end, i1 {tiled}, {ty} {scale}, i32 {origin}, {pointer} {kept}, i32 {slots} )\n"
+								"i32 %begin, i32 %end, {ty} {scale}, i32 {origin}, {pointer} {kept}, i32 {slots} )\n"
 							),
 							origin = if self.layout.window_positions < self.graph.input.length { "%begin" } else { "0" },
-							tiled = node.argument[5] == 1.0,
 							kept = kept,
 							slots = slots,
 							v = v,
@@ -5129,7 +5128,7 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 				}
 				(false, Primitive::Delta) => {
-					require(node.argument[5] == 0.0 && (node.argument[6] == 0.0 || node.argument[6] == 1.0), "a delta block with tiled key heads or a scaled output runs at inference only")?;
+					require(node.argument[6] == 0.0 || node.argument[6] == 1.0, "a delta block with a scaled output runs at inference only")?;
 					// One row and head per element: a `[heads, 1]` shape walked whole.
 					let shape = delta_shape(node, self.rows)?;
 					let pairs = Shape { channels: shape.heads as usize, length: 1 };
@@ -15045,7 +15044,8 @@ impl Model {
 		self.head(width)
 	}
 	/// Key and query heads of the preceding `delta` block, at `width` each. Every
-	/// key head serves `heads / count` value heads.
+	/// key head serves `heads / count` value heads: value head `h` reads key head
+	/// `h % count`, as GGUF files store them.
 	pub fn keys(&self, count: usize, width: usize) -> Self {
 		self.delta_block("keys", |delta| (delta.key_heads, delta.key_width) = (count, width))
 	}
@@ -21649,7 +21649,7 @@ fn split_regions(graph: &Graph, dies: usize) -> Result<Vec<SplitRegion>> {
 			match producer.op {
 				Primitive::Elementwise | Primitive::Dconv => {}
 				Primitive::Normalize if normalize_mode(producer.argument[0]).is_ok_and(|mode| mode.per_row()) && normalize_width(producer) < producer.output.channels => widths.push(normalize_width(producer)),
-				Primitive::Delta if producer.argument[5] == 1.0 => {
+				Primitive::Delta => {
 					let (key_heads, key_width, _, width) = delta_extent(producer)?;
 					if key_width != width {
 						whole = false;
