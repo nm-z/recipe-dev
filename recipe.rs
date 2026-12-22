@@ -23302,9 +23302,14 @@ fn lower_pool(graph: &mut Graph, size: usize) -> Result<()> {
 /// The node has no weights or context: its native forward copies the source's
 /// newest position into output position zero, so a following vocabulary
 /// projection works on one row while attention state remains sequence-wide.
+/// The copy keeps its source's precision unless the block names another one.
 fn lower_last(graph: &mut Graph) -> Result<()> {
 	require(graph.output.channels != 0 && graph.output.length != 0, "last-position selection needs a nonempty stream")?;
-	push_node(graph, Primitive::Last, Shape { channels: graph.output.channels, length: 1 }, 0, arguments(0.0, 0.0), -2)
+	let named = graph.block_precision;
+	graph.block_precision = named.or_else(|| usize::try_from(graph.source).ok().map(|source| graph.nodes[source].precision));
+	let pushed = push_node(graph, Primitive::Last, Shape { channels: graph.output.channels, length: 1 }, 0, arguments(0.0, 0.0), -2);
+	graph.block_precision = named;
+	pushed
 }
 fn lower_embed(graph: &mut Graph, vocabulary: usize, width: usize) -> Result<()> {
 	require(vocabulary != 0 && width != 0, "embedding dimensions must be positive")?;

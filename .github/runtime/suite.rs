@@ -560,20 +560,17 @@ fn write_reference(path: &Path, rows: &[[f64; 2]]) {
 	std::fs::write(path, bytes).expect("cannot write the reference");
 }
 
-/// A scored text spans several windows of positions. Every recorded row must hold the logits a
+/// A scored text spans several windows of positions. Every recorded row must hold the bits a
 /// decode reaches step by step, and the comparison must report distances known in closed form.
 fn check_logit_comparison(report: &mut Report, work: &Path, data: &Data, stepped: &Model, ids: &[u32], steps: &[Vec<f64>]) {
 	let recorded = work.join("scored.bin");
 	let first = score_with("RECIPE_REFERENCE_WRITE", &recorded, ids, stepped, data);
 	let bytes = std::fs::read(&recorded).expect("the scoring pass recorded no reference");
 	let rows = bytes[24..].chunks_exact(28).map(|row| row[12..].chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().expect("eight bytes"))).collect::<Vec<_>>()).collect::<Vec<_>>();
-	// The embedding nodes compute in fp32, so a row may round differently in a window than alone.
-	let errors = rows.iter().zip(steps).map(|(row, step)| worst_absolute(row, step)).collect::<Vec<_>>();
-	let worst = errors.iter().copied().fold(0.0_f64, f64::max);
-	let largest = steps.iter().flatten().fold(0.0_f64, |largest, value| largest.max(value.abs()));
-	let apart = errors.iter().enumerate().filter(|(_, error)| **error != 0.0).map(|(position, _)| position).collect::<Vec<_>>();
-	report.record("score_windows_match_steps", rows.len() == steps.len() && worst <= f64::from(f32::EPSILON) * largest && first.comparison.is_none(),
-		format!("positions={} steps={} worst_abs_err={worst:.3e} largest_logit={largest:.3} apart={} first={:?} last={:?}", rows.len(), steps.len(), apart.len(), &apart[..apart.len().min(24)], apart.last()));
+	let apart = rows.iter().zip(steps).filter(|(row, step)| prediction_bits(row) != prediction_bits(step)).count();
+	let worst = rows.iter().zip(steps).map(|(row, step)| worst_absolute(row, step)).fold(0.0_f64, f64::max);
+	report.record("score_windows_match_steps", rows.len() == steps.len() && apart == 0 && first.comparison.is_none(),
+		format!("positions={} steps={} apart={apart} worst_abs_err={worst:.3e}", rows.len(), steps.len()));
 
 	let second = score_with("RECIPE_REFERENCE", &recorded, ids, stepped, data);
 	let compared = second.comparison.as_ref().expect("the scoring pass compared nothing");
