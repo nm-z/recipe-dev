@@ -2162,6 +2162,7 @@ fn native_weight_arena(graph: &Graph, precision: Compute, inference: bool) -> Re
 		// read sixteen bytes at a time by the block dots.
 		let offset = align(bytes, element.max(16))?;
 		let span = match packed_weight(graph, index, inference) {
+			_ if inference && graph.nodes[index].op == Primitive::Gather => gather_table_bytes(&graph.nodes[index])?,
 			Some(weight) => interleaved_span(weight),
 			None => checked_mul(graph.nodes[index].parameters, element, "native weight arena")?,
 		};
@@ -4779,7 +4780,7 @@ impl NativeModelIr {
 						ir.push_str(&format!(
 							"%{prefix}.row = udiv i64 {wide}, {per_row}\n%{prefix}.within = urem i64 {wide}, {per_row}\n%{prefix}.channel = udiv i64 %{prefix}.within, {length}\n%{prefix}.position = urem i64 %{prefix}.within, {length}\n%{prefix}.base = mul i64 %{prefix}.row, {length}\n%{prefix}.token = add i64 %{prefix}.base, %{prefix}.position\n%{prefix}.id.ptr = getelementptr inbounds i32, {pointer} {source}, i64 %{prefix}.token\n%{prefix}.id = load i32, {pointer} %{prefix}.id.ptr, align 4\n%{prefix}.id.wide = zext i32 %{prefix}.id to i64\n%{prefix}.value = call {ty} @recipe_model_quantized_{name}{v}({pointer} {table}, i64 %{prefix}.id.wide, i64 %{prefix}.channel, i64 {width})\n%{prefix}.out = getelementptr inbounds {ty}, {pointer} {value}, i64 {wide}\nstore {ty} %{prefix}.value, {pointer} %{prefix}.out, align {align}\n",
 							source = pointers.source,
-							table = pointers.context,
+							table = if self.inference { &pointers.weights } else { &pointers.context },
 							value = pointers.value,
 							wide = wide,
 							length = node.output.length,
@@ -10246,6 +10247,7 @@ mod gguf {
 	/// memory elsewhere. A stored weight holds a shard's mapping alive for as long
 	/// as the tape reads its bytes.
 	pub(super) struct Mapping {
+		pub(super) path: PathBuf,
 		pointer: *const u8,
 		length: usize,
 		owned: Option<Vec<u8>>,
@@ -10262,13 +10264,13 @@ mod gguf {
 			require(length != 0, format!("{} is empty", path.display()))?;
 			let pointer = unsafe { super::mmap(std::ptr::null_mut(), length, 1, 2, file.as_raw_fd(), 0) };
 			require(pointer as isize != -1, format!("cannot map {}: {}", path.display(), std::io::Error::last_os_error()))?;
-			Ok(Self { pointer: pointer.cast(), length, owned: None })
+			Ok(Self { path: path.to_owned(), pointer: pointer.cast(), length, owned: None })
 		}
 		#[cfg(not(unix))]
 		fn open(path: &Path) -> Result<Self> {
 			let owned = std::fs::read(path).map_err(|error| RecipeError::new(format!("cannot read {}: {error}", path.display())))?;
 			require(!owned.is_empty(), format!("{} is empty", path.display()))?;
-			Ok(Self { pointer: owned.as_ptr(), length: owned.len(), owned: Some(owned) })
+			Ok(Self { path: path.to_owned(), pointer: owned.as_ptr(), length: owned.len(), owned: Some(owned) })
 		}
 		pub(super) fn bytes(&self) -> &[u8] {
 			unsafe { std::slice::from_raw_parts(self.pointer, self.length) }
@@ -19496,11 +19498,12 @@ fn with_last_projection(model: &Model) -> Model {
 fn fitting_context(file: &Gguf, model: &Model, plan: &Binding, device: &'static Gpu, ceiling: usize, observations: u8) -> Result<usize> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	let free = device.free_bytes()?.saturating_sub(reserve);
+	let source = retained_source(file)?;
 	let bytes_at = |length: usize| -> Result<u64> {
 		let samples = vec![0.0; length];
 		let mut graph = bound_graph_on(file, model, plan, &samples, 1, device)?;
 		graph.observations = observations;
-		let bytes = part_bytes(&graph, Config::load()?.precision)? as u64;
+		let bytes = placement_required(&graph, Config::load()?.precision, device, source.as_ref())?;
 		trace(&format!("context {length}: {bytes} bytes resident, {free} bytes free"))?;
 		Ok(bytes)
 	};
@@ -21314,7 +21317,8 @@ impl Graph {
 /// The dies of a tensor split over `devices` and the graph of each: it holds its
 /// share of the split nodes' weights and the whole of every other node's. A
 /// device that computes nothing is no die, and a die is known by its place here.
-fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Result<(Vec<&'static Gpu>, Vec<Graph>)> {
+/// The source comes back with the division, for the holders of retained weights.
+fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute, source: Option<&RetainedSource>) -> Result<(Vec<&'static Gpu>, Vec<Graph>, Option<RetainedSource>)> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	// A region saves each die the weights it reads a share of and costs a sum over
 	// the dies. One a position reads few bytes of stays whole on every die,
@@ -21324,12 +21328,20 @@ fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) ->
 	// it before the weights go up.
 	let available = devices.iter().map(|device| device.free_bytes().map(|bytes| { let room = bytes.saturating_sub(reserve); room - room / 64 })).collect::<Result<Vec<_>>>()?;
 	let dies = devices.len();
+	// Weights that are still resident keep the division they were placed by.
+	let key = split_key("tensor", graph, precision, devices, source)?;
+	let resident = resident_split(key.as_deref(), devices)?.map(|split| read_tensor_split(&split, dies)).transpose()?;
+	let held = source.filter(|_| resident.is_some());
 	let items = split_items(graph, dies, &whole)?;
 	let shard = |plan: &SplitPlan, whole: &std::collections::BTreeSet<usize>| (0..dies).map(|die| shard_graph(graph, die, dies, plan, whole)).collect::<Result<Vec<_>>>();
-	let sizes = |parts: &[Graph]| parts.iter().map(|part| part_bytes(part, precision).map(|bytes| bytes as u64)).collect::<Result<Vec<_>>>();
+	let sizes = |parts: &[Graph]| parts.iter().zip(devices).map(|(part, device)| placement_required(part, precision, device, held)).collect::<Result<Vec<_>>>();
 	// The first plan fills each die's free memory; every later one fills the
 	// room past what the die measured holding whole.
 	let mut plan = plan_split(&items, &available.iter().map(|room| *room as f64).collect::<Vec<_>>());
+	let settled = resident.is_some();
+	if let Some(resident) = resident {
+		(plan, whole) = resident;
+	}
 	let mut split = shard(&plan, &whole)?;
 	let mut used = sizes(&split)?;
 	for _ in 0..8 {
@@ -21354,7 +21366,7 @@ fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) ->
 	let mut candidates = split_regions(graph, devices.len())?.into_iter().filter(|region| region.read < threshold).collect::<Vec<_>>();
 	candidates.sort_by_key(|region| region.read);
 	let mut kept = Vec::new();
-	for region in candidates {
+	for region in candidates.into_iter().filter(|_| !settled) {
 		let counts = &plan[&region.end];
 		let grown = used.iter().zip(counts).map(|(bytes, count)| bytes + (region.stored as f64 * (1.0 - *count as f64 * region.unit as f64 / region.period as f64)) as u64).collect::<Vec<_>>();
 		if grown.iter().zip(&available).all(|(bytes, room)| bytes <= room) {
@@ -21370,8 +21382,7 @@ fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) ->
 	while !whole.is_empty() {
 		drop(graphs);
 		graphs = shard(&plan, &whole)?;
-		let fits = graphs.iter().zip(&available).map(|(part, room)| part_bytes(part, precision).map(|bytes| bytes as u64 <= *room)).collect::<Result<Vec<_>>>()?;
-		if fits.iter().all(|fit| *fit) {
+		if sizes(&graphs)?.iter().zip(&available).all(|(bytes, room)| bytes <= room) {
 			break;
 		}
 		let Some(last) = kept.pop() else { break };
@@ -21381,7 +21392,7 @@ fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) ->
 			graphs = shard(&plan, &whole)?;
 		}
 	}
-	Ok((devices.to_vec(), graphs))
+	Ok((devices.to_vec(), graphs, split_source(source, key, write_tensor_split(&plan, &whole))))
 }
 /// Compiles every graph for its device at once, one thread each, through LLVM
 /// and the driver's own compile; the tapes built next load the cached objects.
@@ -21395,20 +21406,19 @@ fn prepare_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) 
 /// the slots between the dies, the bytes each die holds, and the bytes it sends
 /// the others for one token. No die leads: each takes the whole input, and all
 /// start together.
-fn place_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, Links, Vec<usize>, Vec<usize>)> {
+fn place_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute, source: Option<&RetainedSource>) -> Result<(Vec<NativeTape>, Links, Vec<usize>, Vec<usize>)> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	for (part, device) in graphs.iter().zip(devices) {
-		let required = part_bytes(part, precision)? as u64;
 		let available = device.free_bytes()?.saturating_sub(reserve);
-		if required > available {
-			return Err(RecipeError::new(format!("{}: {}", device.name, placement_memory_error(part, precision, available)?)));
+		if placement_required(part, precision, device, source)? > available {
+			return Err(with_held_bytes(RecipeError::new(format!("{}: {}", device.name, placement_memory_error(part, precision, available)?)), device));
 		}
 	}
 	prepare_dies(graphs, devices, precision)?;
 	// Every die uploads its weights at once, each from its own thread.
 	let tapes = std::thread::scope(|scope| {
 		let builds = graphs.iter().zip(devices).map(|(part, device)| {
-			scope.spawn(move || range_tape(part, &vec![0.0; part.input.elements()], &vec![0.0; graph_positions(part)], device, precision, &[], &mut 0, None))
+			scope.spawn(move || range_tape(part, &vec![0.0; part.input.elements()], &vec![0.0; graph_positions(part)], device, precision, &[], &mut 0, source))
 		}).collect::<Vec<_>>();
 		builds.into_iter().map(|build| build.join().map_err(|_| RecipeError::new("a die's tape build panicked"))?).collect::<Result<Vec<_>>>()
 	})?;
@@ -21575,7 +21585,7 @@ fn cuts_connection(graph: &Graph, start: usize) -> bool {
 /// boundary before it cuts no connection, so the device listed last takes the
 /// tail. A part that fits here is the tape the device later builds, so a
 /// placement that no device can hold is refused before any tape is created.
-fn measured_split(graph: &Graph, precision: Compute, devices: &[&'static Gpu]) -> Result<Vec<usize>> {
+fn measured_split(graph: &Graph, precision: Compute, devices: &[&'static Gpu], source: Option<&RetainedSource>) -> Result<Vec<usize>> {
 	require(!devices.is_empty(), "placement selected no devices")?;
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	let available = |device: &&'static Gpu| device.free_bytes().map(|free| free.saturating_sub(reserve));
@@ -21591,7 +21601,7 @@ fn measured_split(graph: &Graph, precision: Compute, devices: &[&'static Gpu]) -
 	// graph instead of assuming each prefix's allocation is monotonic.
 	if devices.len() == 1 {
 		require(!starts.is_empty(), "model has no block")?;
-		return if part_bytes(graph, precision)? as u64 <= free { Ok(vec![starts.len()]) } else { Err(placement_memory_error(graph, precision, free)?) };
+		return if placement_required(graph, precision, devices[0], source)? <= free { Ok(vec![starts.len()]) } else { Err(with_held_bytes(placement_memory_error(graph, precision, free)?, devices[0])) };
 	}
 	let mut candidate: Option<(usize, usize, usize)> = None;
 	for (block, &start) in starts.iter().enumerate() {
@@ -21884,6 +21894,21 @@ fn weight_terms(weight: &StoredWeight, repeats: usize, rows: usize, terms: usize
 /// How many units of each split item every die takes, keyed by the item's
 /// node: a region by its end, a sum or expert table split alone by itself.
 type SplitPlan = BTreeMap<usize, Vec<usize>>;
+/// A tensor split as one word: `node:units,units;...`, a bar, and the regions every die keeps whole.
+fn write_tensor_split(plan: &SplitPlan, whole: &BTreeSet<usize>) -> String {
+	format!("{}|{}", plan.iter().map(|(node, units)| format!("{node}:{}", join_counts(units))).collect::<Vec<_>>().join(";"), join_counts(whole))
+}
+fn read_tensor_split(text: &str, dies: usize) -> Result<(SplitPlan, BTreeSet<usize>)> {
+	let malformed = || RecipeError::new("the division of the resident weights is malformed");
+	let (plan, whole) = text.split_once('|').ok_or_else(malformed)?;
+	let plan = plan.split(';').filter(|item| !item.is_empty()).map(|item| {
+		let (node, units) = item.split_once(':').ok_or_else(malformed)?;
+		let units = split_counts(units)?;
+		require(units.len() == dies, malformed().to_string())?;
+		Ok((node.parse().map_err(|_| malformed())?, units))
+	}).collect::<Result<SplitPlan>>()?;
+	Ok((plan, split_counts(whole)?.into_iter().collect()))
+}
 /// The units node `index` outside every region splits into and the period its
 /// rows repeat with, when it is large enough to split alone.
 fn lone_split(graph: &Graph, index: usize, dies: usize) -> Option<(usize, usize)> {
@@ -22118,7 +22143,14 @@ fn window_runs(shape: Shape, begin: u32, end: u32) -> Vec<(usize, usize)> {
 /// Build one persistent tape for every contiguous device range of `graph`. An
 /// export writes the programs under `label` instead and builds no tape.
 fn place_ranges(graph: &Graph, label: &str, split: &[usize], devices: &'static [&'static Gpu], precision: Compute, bn_stats: &[f64], source: Option<&RetainedSource>) -> Result<(Vec<usize>, Vec<NativeTape>, Vec<usize>, Vec<usize>, usize)> {
-	let split = if split.is_empty() { measured_split(graph, precision, devices)? } else { split.to_vec() };
+	let key = split_key("layers", graph, precision, devices, source)?;
+	let split = if !split.is_empty() {
+		split.to_vec()
+	} else if let Some(resident) = resident_split(key.as_deref(), devices)? {
+		split_counts(&resident)?
+	} else {
+		measured_split(graph, precision, devices, source)?
+	};
 	let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
 	require(split.len() <= devices.len(), format!("the split names {} devices but {} are selected", split.len(), devices.len()))?;
 	require(split.iter().sum::<usize>() == blocks, format!("the split places {} blocks but the model has {blocks}", split.iter().sum::<usize>()))?;
@@ -22129,10 +22161,9 @@ fn place_ranges(graph: &Graph, label: &str, split: &[usize], devices: &'static [
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	let parts = split_graph(graph, &split)?;
 	for (part, device) in parts.iter().zip(devices) {
-		let required = part_bytes(part, precision)? as u64;
 		let available = device.free_bytes()?.saturating_sub(reserve);
-		if required > available {
-			return Err(placement_memory_error(graph, precision, available)?);
+		if placement_required(part, precision, device, source)? > available {
+			return Err(with_held_bytes(placement_memory_error(graph, precision, available)?, device));
 		}
 	}
 	if let Some(mut stem) = export_stem() {
@@ -22140,11 +22171,12 @@ fn place_ranges(graph: &Graph, label: &str, split: &[usize], devices: &'static [
 		export_dies(&stem, &parts.iter().zip(devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
 		return Ok((split, Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0));
 	}
+	let source = split_source(source, key, join_counts(&split));
 	prepare_dies(&parts, devices, precision)?;
 	let (mut ranges, mut resident, mut movement, mut moved, mut statistics) = (Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0, 0);
 	let tokens = vec![0.0; graph_positions(graph)];
 	for (index, (part, device)) in parts.iter().zip(devices).enumerate() {
-		let tape = range_tape(part, &vec![0.0; part.input.elements()], &tokens, device, precision, bn_stats, &mut statistics, source)?;
+		let tape = range_tape(part, &vec![0.0; part.input.elements()], &tokens, device, precision, bn_stats, &mut statistics, source.as_ref())?;
 		resident[index] = tape.resident_bytes();
 		if index + 1 < split.len() {
 			movement[index] = part.output.channels * precision.bytes();
@@ -22217,20 +22249,20 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 		"auto" => devices[0].reaches(devices),
 		_ => false,
 	};
+	let retained = retained_source(&model.file)?;
 	if tensor && devices.len() > 1 && split.is_empty() {
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
 		let precision = Config::load()?.precision;
-		let (devices, graphs) = tensor_graphs(&graph, devices, precision)?;
+		let (devices, graphs, retained) = tensor_graphs(&graph, devices, precision, retained.as_ref())?;
 		// Each die's graph has its weights; the whole one would hold them once more.
 		drop(graph);
 		if let Some(stem) = export_stem() {
 			export_dies(&stem, &graphs.iter().zip(&devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
 			end_export();
 		}
-		let (dies, links, resident, movement) = place_dies(&graphs, &devices, precision)?;
+		let (dies, links, resident, movement) = place_dies(&graphs, &devices, precision, retained.as_ref())?;
 		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), split: vec![blocks; devices.len()], devices, tapes: vec![dies], resident, moved: movement.iter().sum(), movement, links: Some(links) });
 	}
-	let retained = retained_source(&model.file)?;
 	let (split, ranges, resident, movement, moved) = place_ranges(&graph, "", split, devices, Config::load()?.precision, &[], retained.as_ref())?;
 	end_export();
 	Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split, tapes: vec![ranges], resident, movement, moved, links: None })
@@ -22241,7 +22273,8 @@ impl Placed {
 		self.tapes.iter().flatten().flat_map(|tape| tape.timing.lock().map(|timing| timing.totals.iter().filter(|total| total.forwards != 0).cloned().collect::<Vec<_>>()).unwrap_or_default()).collect()
 	}
 	pub fn residency(&self) -> Vec<WeightResidency> {
-		self.tapes.iter().flatten().map(|tape| tape.residency.clone()).collect()
+		// A lease counts from its last use, so weights in use expire no earlier than a whole TTL from now.
+		self.tapes.iter().flatten().map(|tape| WeightResidency { expires: tape.weights.retention().map_or(0, |ttl| tape.residency.expires.max(unix_now().saturating_add(ttl))), ..tape.residency.clone() }).collect()
 	}
 	fn take_tensors(&self) -> Result<Vec<TensorObservation>> {
 		let mut tensors = Vec::new();
@@ -22598,6 +22631,8 @@ impl Placed {
 			}
 			return Ok(());
 		}
+		// Asked for every device before the first one runs: a device that stops alone leaves the others waiting for its share.
+		tapes.iter().try_for_each(|tape| tape.weights.held())?;
 		if let Some(links) = &self.links {
 			return self.forward_dies(links, tapes, samples, begin, end, progress, read);
 		}
@@ -25541,8 +25576,6 @@ struct NativeTape {
 	frozen: Buffer,
 	timing: Mutex<TapeTiming>,
 	residency: WeightResidency,
-	#[allow(dead_code)]
-	hold: Option<RetainedHold>,
 	moments: Buffer,
 	variances: Buffer,
 	gradient: Buffer,
@@ -25816,9 +25849,8 @@ impl NativeTape {
 			(TapeInput::Values(values), true) => Buffer::upload(gpu, &values.iter().map(|id| token_id(*id, vocabulary)).collect::<Result<Vec<_>>>()?)?,
 			(TapeInput::Values(values), false) => Buffer::upload_float(gpu, values, layout.input_precision)?,
 		};
-		let Acquired { mut weights, mut residency, mut load, hold: reused_hold } = acquire_weights(gpu, graph, precision.model, inference, rows, source)?;
+		let Acquired { mut weights, mut residency } = acquire_weights(gpu, graph, precision.model, inference, rows, source)?;
 		let reused = residency.outcome == "reused";
-		let mut hold = reused_hold;
 		if program.model_load.is_some() && !reused {
 			let image = &program.artifact.storage;
 			require(!image.is_empty(), "native model-load storage is empty")?;
@@ -25860,10 +25892,7 @@ impl NativeTape {
 		} else if program.model_load.is_none() {
 			require(program.artifact.storage.is_empty(), "native artifact storage has no model-load entrypoint")?;
 		}
-		if let Some(pending) = load.take() {
-			weights.seal();
-			hold = Some(pending.commit(&mut residency)?);
-		}
+		weights.commit()?;
 		// The arenas are cleared on the device rather than staged whole on the
 		// host: a later position reads the zeros the earlier windows left.
 		// RECIPE_ARENA_GUARD=bytes pads every arena on both sides by that many
@@ -25878,7 +25907,7 @@ impl NativeTape {
 		// and stages the rows of every forward window from the ids it holds.
 		let (mut lookups, positions) = (Vec::new(), graph_positions(graph));
 		for (index, node) in graph.nodes.iter().enumerate() {
-			if node.op == Primitive::Gather {
+			if node.op == Primitive::Gather && !inference {
 				let table = graph.stored.get(index).and_then(Option::as_ref).ok_or_else(|| RecipeError::new("embedding table is absent"))?;
 				let at = layout.contexts[index];
 				require(checked_add(at, table.bytes.len(), "embedding table context")? <= contexts.bytes, "embedding table exceeds its context arena")?;
@@ -25939,17 +25968,16 @@ impl NativeTape {
 			context_resets,
 			lookups,
 			tokens,
-			adjoints: Buffer { runtime: gpu, pointer: gpu.allocate(adjoints_bytes)?, bytes: adjoints_bytes, mapped: false, sealed: false },
+			adjoints: Buffer { runtime: gpu, pointer: gpu.allocate(adjoints_bytes)?, bytes: adjoints_bytes, lease: None },
 			batch_normalizations,
 			samples,
-			input_adjoint: Buffer { runtime: gpu, pointer: gpu.allocate(input_adjoint_bytes)?, bytes: input_adjoint_bytes, mapped: false, sealed: false },
+			input_adjoint: Buffer { runtime: gpu, pointer: gpu.allocate(input_adjoint_bytes)?, bytes: input_adjoint_bytes, lease: None },
 			targets: Buffer::upload(gpu, &target_buffer)?,
 			label_count,
 			weights,
 			frozen: Buffer::upload(gpu, &frozen_mask)?,
 			timing: Mutex::new(TapeTiming::new(graph, gpu)?),
 			residency,
-			hold,
 			moments: Buffer::upload_float(gpu, &moments, precision.state)?,
 			variances: Buffer::upload_float(gpu, &variances, precision.state)?,
 			gradient: Buffer::zeroed(gpu, gradient_bytes)?,
@@ -27685,7 +27713,10 @@ fn embedding_row(node: &Node) -> Result<(&'static Quantization, usize)> {
 	require(node.output.channels % layout.block == 0, format!("embedding width {} must be a multiple of the {} block of {}", node.output.channels, layout.name, layout.block))?;
 	checked_mul(node.output.channels / layout.block, layout.stride, "embedding row bytes").map(|row| (layout, row))
 }
-// A table is decoded one row at a time, from the context arena or on the host,
+fn gather_table_bytes(node: &Node) -> Result<usize> {
+	checked_mul(integer_argument(node.argument[0], "embedding vocabulary")? as usize, embedding_row(node)?.1, "embedding table bytes")
+}
+// A table is decoded one row at a time, from the device or on the host,
 // so it is absent from the storage the model-load kernel expands into weights.
 fn arena_weight<'a>(node: &Node, stored: &'a Option<StoredWeight>) -> Option<&'a StoredWeight> {
 	stored.as_ref().filter(|_| !node.table())
@@ -27957,8 +27988,10 @@ fn node_context(graph: &Graph, node: &Node, rows: usize, precision: Compute, inf
 			None => Vec::new(),
 		},
 		// The packed embedding table is the node's persistent state: the gather
-		// decodes rows out of it and never expands it into the weights.
-		Primitive::Gather => vec![(checked_mul(integer_argument(node.argument[0], "embedding vocabulary")? as usize, embedding_row(node)?.1, "embedding table bytes")?, ReadOnly)],
+		// decodes rows out of it and never expands it. An inference tape keeps it
+		// among the weights, so that it stays on the device with them.
+		Primitive::Gather if inference => vec![(precision.bytes(), Unused)],
+		Primitive::Gather => vec![(gather_table_bytes(node)?, ReadOnly)],
 		Primitive::Lookup => vec![(checked_mul(state.max(1), precision.bytes(), "lookup context bytes")?, Retained)],
 		// One count per expert, then every routed position of every expert in
 		// ascending expert and position order. Only the weight gradients walk
@@ -27994,11 +28027,8 @@ struct Buffer {
 	runtime: &'static Gpu,
 	pointer: u64,
 	bytes: usize,
-	/// A retained weight buffer mapped from a shared file rather than allocated by the runtime.
-	#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-	mapped: bool,
-	/// A retained weight buffer a tape reads; writes fail once it is sealed.
-	sealed: bool,
+	/// Set for retained weights, which the holder of the device owns and this process maps.
+	lease: Option<WeightLease>,
 }
 /// The largest host buffer a zero fill stages at once, so an arena of any size
 /// clears without a host copy of its own size.
@@ -28015,7 +28045,7 @@ impl Buffer {
 	}
 	fn upload<T>(runtime: &'static Gpu, values: &[T]) -> Result<Self> {
 		let bytes = size_of_val(values);
-		Ok(Self { runtime, pointer: runtime.upload(0, values.as_ptr().cast(), bytes)?, bytes, mapped: false, sealed: false })
+		Ok(Self { runtime, pointer: runtime.upload(0, values.as_ptr().cast(), bytes)?, bytes, lease: None })
 	}
 	/// A device buffer of `bytes` zeros, filled one bounded host block at a time.
 	/// A zeroed buffer with `guard` zeroed bytes on both sides of it; the
@@ -28025,13 +28055,13 @@ impl Buffer {
 			return Self::zeroed(runtime, bytes);
 		}
 		let whole = Self::zeroed(runtime, bytes.max(1) + 2 * guard)?;
-		let inner = Self { runtime, pointer: whole.pointer + guard as u64, bytes: bytes.max(1), mapped: false, sealed: false };
+		let inner = Self { runtime, pointer: whole.pointer + guard as u64, bytes: bytes.max(1), lease: None };
 		std::mem::forget(whole);
 		Ok(inner)
 	}
 	fn zeroed(runtime: &'static Gpu, bytes: usize) -> Result<Self> {
 		let bytes = bytes.max(1);
-		let buffer = Self { runtime, pointer: runtime.allocate(bytes)?, bytes, mapped: false, sealed: false };
+		let buffer = Self { runtime, pointer: runtime.allocate(bytes)?, bytes, lease: None };
 		let zeros = vec![0_u8; bytes.min(ZERO_FILL_BYTES)];
 		for offset in (0..bytes).step_by(zeros.len()) {
 			buffer.write_bytes(offset, &zeros[..zeros.len().min(bytes - offset)])?;
@@ -28077,7 +28107,7 @@ impl Buffer {
 	/// A device buffer of `bytes` left as allocated, for a scratch every write fills before a read.
 	fn reserve(runtime: &'static Gpu, bytes: usize) -> Result<Self> {
 		let bytes = bytes.max(1);
-		Ok(Self { runtime, pointer: runtime.allocate(bytes)?, bytes, mapped: false, sealed: false })
+		Ok(Self { runtime, pointer: runtime.allocate(bytes)?, bytes, lease: None })
 	}
 	/// The weight arena. A packed weight is written from where it is mapped, a
 	/// stored weight the model-load kernel expands is left to that kernel, and
@@ -28087,7 +28117,7 @@ impl Buffer {
 		// A run decoder reads the last block of a weight as whole aligned words,
 		// up to three bytes past its end.
 		let bytes = bytes + 4;
-		let buffer = Self { runtime, pointer: runtime.allocate(bytes)?, bytes, mapped: false, sealed: false };
+		let buffer = Self { runtime, pointer: runtime.allocate(bytes)?, bytes, lease: None };
 		let fill = buffer.fill_weights(graph, &offsets, inference, rows)?;
 		Ok((buffer, fill))
 	}
@@ -28096,7 +28126,13 @@ impl Buffer {
 	fn fill_weights(&self, graph: &Graph, offsets: &[usize], inference: bool, rows: usize) -> Result<(usize, usize, usize)> {
 		let (mut read, mut converted, mut uploaded) = (0, 0, 0);
 		for (index, node) in graph.nodes.iter().enumerate() {
-			if let Some(weight) = packed_weight(graph, index, inference) {
+			if inference && node.op == Primitive::Gather {
+				let table = graph.stored.get(index).and_then(Option::as_ref).ok_or_else(|| RecipeError::new("embedding table is absent"))?;
+				require(table.bytes.len() <= gather_table_bytes(node)?, "embedding table exceeds its weight span")?;
+				self.write_runs(offsets[index], &table.bytes)?;
+				read += table.bytes.len();
+				uploaded += table.bytes.len();
+			} else if let Some(weight) = packed_weight(graph, index, inference) {
 				match row_interleave(graph, index, inference, rows, self.runtime.lanes()) {
 					Some((lanes, row_bytes, padded_row)) => {
 						let mut bytes = Vec::with_capacity(weight.bytes.len());
@@ -28129,7 +28165,7 @@ impl Buffer {
 		self.write_bytes(offset, &encoded)
 	}
 	fn write_bytes(&self, offset: usize, values: &[u8]) -> Result<()> {
-		require(!self.sealed, "retained weights are read-only")?;
+		require(self.writable(), "retained weights are read-only")?;
 		require(checked_add(offset, values.len(), "GPU byte write")? <= self.bytes, "GPU byte write exceeds buffer")?;
 		self.runtime.upload(self.pointer + offset as u64, values.as_ptr().cast(), values.len()).map(|_| ())
 	}
@@ -28192,35 +28228,14 @@ impl Buffer {
 }
 impl Drop for Buffer {
 	fn drop(&mut self) {
+		// The lease ends after this, so the holder never frees memory that is still mapped here.
 		#[cfg(target_os = "linux")]
-		if self.mapped {
-			return unmap_retained(self.pointer, self.bytes);
+		if self.lease.is_some() {
+			return unmap_weights(self.runtime, self.pointer, self.bytes);
 		}
 		self.runtime.free(self.pointer)
 	}
 }
-
-impl Buffer {
-	/// A weight buffer mapped at a retained address, filled and sealed by its tape.
-	#[cfg(target_os = "linux")]
-	fn retained(runtime: &'static Gpu, pointer: u64, bytes: usize) -> Self {
-		Self { runtime, pointer, bytes, mapped: true, sealed: false }
-	}
-	fn seal(&mut self) {
-		self.sealed = true;
-	}
-}
-/// Weight buffers retained across invocations on the CPU. Each weight buffer is a shared
-/// file mapped at an address recorded in its lease, so a later process maps the
-/// same bytes at the addresses its compiled kernels already name.
-#[cfg(target_os = "linux")]
-const RETAINED_ROOT: &str = "recipe-retained-v1";
-#[cfg(target_os = "linux")]
-const RETAINED_BASE: usize = 0x1000_0000_0000;
-#[cfg(target_os = "linux")]
-const RETAINED_SLOT: usize = 1 << 30;
-#[cfg(target_os = "linux")]
-const RETAINED_SLOTS: u64 = 1 << 16;
 #[cfg(target_os = "linux")]
 const SHA256_ROUNDS: [u32; 64] = [
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -28359,20 +28374,21 @@ fn retained_root() -> Result<PathBuf> {
 	private_directory(&root)?;
 	Ok(root)
 }
-/// The content identity of a GGUF source: the SHA-256 of each shard, cached
-/// beside the stat stamp of that shard. A stamp change rehashes the shard.
+/// The content identity of a GGUF source: the SHA-256 of every shard in order, cached
+/// beside the stat stamp of that shard. A stamp change rehashes the shard. The second
+/// value is the digest of the shard paths: it tells which source got new content.
 #[cfg(target_os = "linux")]
-fn source_digest(paths: &[PathBuf], root: &Path) -> Result<[u8; 32]> {
+fn source_digest(paths: &[PathBuf], root: &Path) -> Result<([u8; 32], String)> {
 	use std::os::unix::fs::MetadataExt as _;
 	let cache = root.join("sources");
 	private_directory(&cache)?;
-	let mut combined = Sha256::new();
+	let (mut combined, mut names) = (Sha256::new(), Sha256::new());
 	for path in paths {
 		let metadata = fs::metadata(path).map_err(|error| RecipeError::new(format!("cannot inspect {}: {error}", path.display())))?;
 		let canonical = fs::canonicalize(path).map_err(|error| RecipeError::new(format!("cannot resolve {}: {error}", path.display())))?;
-		let name = canonical.display().to_string();
+		let name = sha256(canonical.as_os_str().as_bytes());
 		let stamp = format!("{} {} {} {} {} {} {}", metadata.len(), metadata.dev(), metadata.ino(), metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec());
-		let entry = cache.join(format!("{}.stamp", hex(&sha256(name.as_bytes()))));
+		let entry = cache.join(format!("{}.stamp", hex(&name)));
 		let cached = fs::read_to_string(&entry).ok().and_then(|text| {
 			let mut lines = text.lines();
 			if lines.next()? != stamp {
@@ -28384,156 +28400,69 @@ fn source_digest(paths: &[PathBuf], root: &Path) -> Result<[u8; 32]> {
 			Some(digest) => digest,
 			None => {
 				let digest = sha256_file(path)?;
-				fs::write(&entry, format!("{stamp}\n{}\n", hex(&digest))).map_err(|error| RecipeError::new(format!("cannot write {}: {error}", entry.display())))?;
+				// Two calls at once may both hash the shard: each leaves a whole stamp.
+				let part = entry.with_extension(format!("{}.part", std::process::id()));
+				fs::write(&part, format!("{stamp}\n{}\n", hex(&digest))).and_then(|()| fs::rename(&part, &entry)).map_err(|error| RecipeError::new(format!("cannot write {}: {error}", entry.display())))?;
 				digest
 			}
 		};
-		combined.update(name.as_bytes());
+		names.update(&name);
 		combined.update(&digest);
 	}
-	Ok(combined.finish())
+	Ok((combined.finish(), hex(&names.finish())))
 }
-/// Lease and loading records, one `name value` pair per line.
-type Fields = std::collections::BTreeMap<String, String>;
+/// How a stored weight lies in the source, for the key of the bytes made from it: its
+/// format, its spans, and the shard, offset and length of every run. Bytes that lie in
+/// no shard of the source count by their content.
 #[cfg(target_os = "linux")]
-fn read_fields(path: &Path, owner: u32) -> Option<Fields> {
-	use std::os::unix::fs::MetadataExt as _;
-	if fs::metadata(path).ok()?.uid() != owner {
-		return None;
+fn stored_identity(weight: &StoredWeight, source: &RetainedSource) -> String {
+	let shard = |mapping: &Arc<gguf::Mapping>| source.paths.iter().position(|path| *path == mapping.path);
+	let mut text = format!("{} {} codebook {} arithmetic {}\n", quantization(weight.format.0), weight.count, values_digest(&weight.codebook), values_digest(&weight.arithmetic));
+	for (format, count) in weight.format_segments() {
+		text.push_str(&format!("span {} {count}\n", quantization(format.0)));
 	}
-	let text = fs::read_to_string(path).ok()?;
-	Some(text.lines().filter_map(|line| line.split_once(' ')).map(|(name, value)| (name.to_owned(), value.to_owned())).collect())
-}
-fn write_fields(path: &Path, fields: &Fields) -> Result<()> {
-	let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-	let text: String = fields.iter().map(|(name, value)| format!("{name} {value}\n")).collect();
-	fs::write(&temporary, text).and_then(|()| fs::rename(&temporary, path)).map_err(|error| RecipeError::new(format!("cannot write {}: {error}", path.display())))
-}
-#[cfg(target_os = "linux")]
-fn field_number(fields: &Fields, name: &str) -> Option<u64> {
-	fields.get(name)?.parse().ok()
-}
-#[cfg(target_os = "linux")]
-fn field_address(fields: &Fields, name: &str) -> Option<usize> {
-	usize::from_str_radix(fields.get(name)?.trim_start_matches("0x"), 16).ok()
-}
-/// The start time of a process, used to tell a live holder from a reused pid.
-#[cfg(target_os = "linux")]
-fn process_start(pid: u32) -> Option<u64> {
-	let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-	stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
-}
-#[cfg(target_os = "linux")]
-fn holder_alive(holder: Option<&String>) -> bool {
-	let Some(holder) = holder else { return false };
-	let mut parts = holder.split_whitespace().map(|part| part.parse::<u64>().ok());
-	let (Some(Some(pid)), Some(Some(start))) = (parts.next(), parts.next()) else { return false };
-	process_start(pid as u32) == Some(start)
-}
-#[cfg(target_os = "linux")]
-fn remove_retained(lease: &Path) {
-	fs::remove_file(lease).ok();
-	fs::remove_file(lease.with_extension("loading")).ok();
-	fs::remove_file(lease.with_extension("weight buffer")).ok();
-}
-/// Releases expired leases and recovers loads whose holder has exited.
-#[cfg(target_os = "linux")]
-fn sweep_retained(root: &Path, owner: u32, now: u64) -> (usize, usize) {
-	let (mut released, mut recovered) = (0, 0);
-	let Ok(entries) = fs::read_dir(root) else { return (0, 0) };
-	for entry in entries.flatten() {
-		let path = entry.path();
-		let Some(fields) = read_fields(&path, owner) else { continue };
-		match path.extension().and_then(|extension| extension.to_str()) {
-			Some("lease") if field_number(&fields, "expires").is_some_and(|expires| expires <= now) => {
-				remove_retained(&path);
-				released += 1;
-			}
-			Some("loading") if !holder_alive(fields.get("holder")) => {
-				remove_retained(&path);
-				recovered += 1;
-			}
-			_ => {}
-		}
+	for run in weight.bytes.0.iter() {
+		let place = match run {
+			StoredSegment::Mapped(mapping, at, length) => shard(mapping).map(|shard| format!("file {shard} {at} {length}\n")),
+			StoredSegment::Strided { mapping, at, length, pitch, count } => shard(mapping).map(|shard| format!("file {shard} {at} {length} {pitch} {count}\n")),
+			StoredSegment::Absent(length) => Some(format!("absent {length}\n")),
+			StoredSegment::Owned(_) => None,
+		};
+		text.push_str(&place.unwrap_or_else(|| {
+			let mut hash = Sha256::new();
+			run.pieces().for_each(|piece| hash.update(piece));
+			format!("bytes {}\n", hex(&hash.finish()))
+		}));
 	}
-	(released, recovered)
-}
-/// Removes retained weight buffers of this source whose content no longer matches.
-#[cfg(target_os = "linux")]
-fn invalidate_sources(root: &Path, owner: u32, source: &str, digest: &str) -> usize {
-	let Ok(entries) = fs::read_dir(root) else { return 0 };
-	let mut removed = 0;
-	for entry in entries.flatten() {
-		let path = entry.path();
-		if path.extension().and_then(|extension| extension.to_str()) != Some("lease") {
-			continue;
-		}
-		let Some(fields) = read_fields(&path, owner) else { continue };
-		if fields.get("source").map(String::as_str) == Some(source) && fields.get("source_digest").map(String::as_str) != Some(digest) {
-			remove_retained(&path);
-			removed += 1;
-		}
-	}
-	removed
+	text
 }
 #[cfg(target_os = "linux")]
-fn renew_retained(lease: &Path, owner: u32, ttl: u64) {
-	let Some(mut fields) = read_fields(lease, owner) else { return };
-	fields.insert("expires".to_owned(), (unix_now() + ttl).to_string());
-	write_fields(lease, &fields).ok();
+fn values_digest(values: &[f64]) -> String {
+	hex(&sha256(&values.iter().flat_map(|value| value.to_bits().to_le_bytes()).collect::<Vec<_>>()))
 }
-#[cfg(target_os = "linux")]
-fn retained_length(bytes: usize) -> usize {
-	bytes.max(1).next_multiple_of(4096)
-}
-#[cfg(target_os = "linux")]
-unsafe extern "C" {
-	#[link_name = "mmap"]
-	fn retained_map(address: *mut std::ffi::c_void, length: usize, protection: i32, flags: i32, descriptor: i32, offset: i64) -> *mut std::ffi::c_void;
-	#[link_name = "munmap"]
-	fn retained_unmap(address: *mut std::ffi::c_void, length: usize) -> i32;
-}
-/// Maps the weight file at `address` when that range is free.
-#[cfg(target_os = "linux")]
-fn map_retained(file: &fs::File, bytes: usize, address: usize) -> Option<u64> {
-	use std::os::fd::AsRawFd as _;
-	const READ_WRITE: i32 = 0x1 | 0x2;
-	const SHARED_FIXED_NOREPLACE: i32 = 0x01 | 0x10_0000;
-	let length = retained_length(bytes);
-	let pointer = unsafe { retained_map(address as *mut _, length, READ_WRITE, SHARED_FIXED_NOREPLACE, file.as_raw_fd(), 0) };
-	if pointer as isize == -1 {
-		return None;
-	}
-	// Kernels without MAP_FIXED_NOREPLACE treat the address as a hint.
-	if pointer as usize != address {
-		unsafe { retained_unmap(pointer, length) };
-		return None;
-	}
-	Some(address as u64)
-}
-#[cfg(target_os = "linux")]
-fn unmap_retained(pointer: u64, bytes: usize) {
-	unsafe { retained_unmap(pointer as *mut _, retained_length(bytes)) };
-}
-/// The source a placement retains weights for: the GGUF shards, their content
-/// digest, the label used for invalidation, and the lease lifetime in seconds.
+/// The source a placement retains weights for: the content digest of the GGUF
+/// shards, the name that tells which source got new content, the shard paths, the
+/// lease in seconds, and how the model is divided over its devices, as the key and
+/// the text a holder remembers beside the weights.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone)]
 pub(crate) struct RetainedSource {
 	digest: [u8; 32],
-	path: String,
+	name: String,
+	paths: Vec<PathBuf>,
 	ttl: u64,
+	split: (String, String),
 }
 fn retained_source(file: &Gguf) -> Result<Option<RetainedSource>> {
 	let Some(minutes) = std::env::var("RECIPE_TTL").ok().map(|value| value.parse::<u64>().map_err(|_| RecipeError::new("--ttl must be a non-negative whole number of minutes"))).transpose()? else {
 		return Ok(None);
 	};
-	let path = file.paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(";");
 	let ttl = minutes.checked_mul(60).ok_or_else(|| RecipeError::new("--ttl is too large"))?;
 	#[cfg(target_os = "linux")]
-	let digest = source_digest(&file.paths, &retained_root()?)?;
+	let (digest, name) = source_digest(&file.paths, &retained_root()?)?;
 	#[cfg(not(target_os = "linux"))]
-	let digest = [0_u8; 32];
-	Ok(Some(RetainedSource { digest, path, ttl }))
+	let (digest, name) = ([0_u8; 32], String::new());
+	Ok(Some(RetainedSource { digest, name, paths: file.paths.clone(), ttl, split: ("-".to_owned(), "-".to_owned()) }))
 }
 /// Whether a tape's weights came from a retained weight buffer, and what that weight buffer cost.
 #[derive(Clone, Debug, Default)]
@@ -28542,9 +28471,12 @@ pub struct WeightResidency {
 	/// `private` without a TTL, `created`, `reused`, or `bypassed` with a reason.
 	pub outcome: &'static str,
 	pub reason: String,
-	/// The first 16 hex digits of the retained-allocation identity.
+	/// The retained allocation: the first 16 hex digits of the key of its weights,
+	/// its holder, and its number there.
 	pub identity: String,
-	/// The address of the retained weight buffer, or zero when the weight buffer is private.
+	/// The process that holds the retained weight buffer, or zero when it is private.
+	pub holder_pid: u32,
+	/// Where this process maps the retained weight buffer, or zero when the weight buffer is private.
 	pub address: usize,
 	pub bytes: usize,
 	/// Stored source bytes staged for the weight buffer, read in this invocation.
@@ -28553,53 +28485,15 @@ pub struct WeightResidency {
 	pub converted_bytes: usize,
 	/// Bytes copied into the weight buffer in this invocation.
 	pub uploaded_bytes: usize,
-	/// Unix seconds when the retained weight buffer expires, or zero when it is private.
+	/// Unix seconds before which the retained weight buffer does not expire, or zero when it is private.
 	pub expires: u64,
 	/// Expired or superseded weight buffers removed by this invocation.
 	pub released: usize,
-	/// Interrupted loads recovered by this invocation.
-	pub recovered: usize,
 }
-/// Keeps a retained weight buffer's lease alive for its TTL after the tape is dropped.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) struct RetainedHold {
-	lease: PathBuf,
-	ttl: u64,
-	owner: u32,
-}
-#[cfg(target_os = "linux")]
-impl Drop for RetainedHold {
-	fn drop(&mut self) {
-		renew_retained(&self.lease, self.owner, self.ttl);
-	}
-}
-/// A retained weight buffer being created. Its lease is written once the weights and
-/// model-load kernel have finished; an earlier exit leaves a loading record
-/// that the next invocation recovers.
-struct RetainedLoad {
-	lease: PathBuf,
-	loading: PathBuf,
-	owner: u32,
-	ttl: u64,
-	fields: Fields,
-}
-impl RetainedLoad {
-	fn commit(mut self, residency: &mut WeightResidency) -> Result<RetainedHold> {
-		let expires = unix_now() + self.ttl;
-		self.fields.insert("state".to_owned(), "ready".to_owned());
-		self.fields.insert("expires".to_owned(), expires.to_string());
-		write_fields(&self.lease, &self.fields)?;
-		fs::remove_file(&self.loading).ok();
-		residency.expires = expires;
-		Ok(RetainedHold { lease: self.lease, ttl: self.ttl, owner: self.owner })
-	}
-}
-/// One tape's weight buffer and the residency decision that produced it.
+/// One buffer of weights and the residency decision that produced it.
 struct Acquired {
 	weights: Buffer,
 	residency: WeightResidency,
-	load: Option<RetainedLoad>,
-	hold: Option<RetainedHold>,
 }
 fn private_weights(gpu: &'static Gpu, graph: &Graph, precision: Compute, inference: bool, rows: usize, reason: &str) -> Result<Acquired> {
 	let (weights, (read_bytes, converted_bytes, uploaded_bytes)) = Buffer::upload_weights(gpu, graph, precision, inference, rows)?;
@@ -28613,128 +28507,696 @@ fn private_weights(gpu: &'static Gpu, graph: &Graph, precision: Compute, inferen
 		uploaded_bytes,
 		..Default::default()
 	};
-	Ok(Acquired { weights, residency, load: None, hold: None })
+	Ok(Acquired { weights, residency })
 }
-/// The buffer interface of the weight buffer: offsets, sizes, precisions, and
-/// stored representations of every weighted node. Node operations and indices
-/// are excluded, so a kernel-only change keeps a compatible weight buffer.
+/// The buffer interface of the weight buffer: offsets, sizes, precisions, stored
+/// representations, the order of the rows and the place of the stored bytes for every
+/// weighted node. Node operations and indices are excluded, so a kernel-only change
+/// keeps a compatible weight buffer. Two builds compare these words, so they are
+/// spelled out here.
 #[cfg(target_os = "linux")]
-fn weight_interface(graph: &Graph, offsets: &[usize], bytes: usize) -> String {
-	let mut text = format!("bytes {bytes}\n");
+fn weight_interface(graph: &Graph, offsets: &[usize], rows: usize, lanes: u32, source: &RetainedSource) -> String {
+	let mut text = String::new();
 	for (index, node) in graph.nodes.iter().enumerate() {
 		let stored = graph.stored.get(index).and_then(Option::as_ref);
-		if node.parameters == 0 && stored.is_none() && !node.packed {
+		// A lookup's table stays in machine RAM.
+		if node.op == Primitive::Lookup || node.parameters == 0 && stored.is_none() && !node.packed {
 			continue;
 		}
-		let storage = stored.map_or("none".to_owned(), |weight| format!("{}:{}:{}", quantization(weight.format.0), weight.count, weight.segments.len()));
-		text.push_str(&format!("{} {} {} {} {} {storage}\n", offsets[index], node.parameters, node.precision.label(), node.int_bits, node.packed));
+		text.push_str(&format!("node {} {} {} {} {} {} {}\n", offsets[index], node.parameters, node.precision.label(), node.int_bits, u8::from(node.packed), node.input.channels, node.output.channels));
+		let requantized = graph.requantize.get(index).and_then(Option::as_ref);
+		for (role, weight) in [("stored", stored), ("requantized", requantized)].into_iter().filter_map(|(role, weight)| weight.map(|weight| (role, weight))) {
+			text.push_str(&format!("{role} {}", stored_identity(weight, source)));
+		}
+		if let Some((lanes, row, padded)) = row_interleave(graph, index, true, rows, lanes) {
+			text.push_str(&format!("interleaved {lanes} {row} {padded}\n"));
+		}
+		if node.parameters != 0 && stored.is_none() {
+			text.push_str(&format!("values {}\n", values_digest(&graph.parameters[node.offset..node.offset + node.parameters])));
+		}
 	}
 	text
 }
+/// The key of a tape's weight buffer in the holder of `gpu`, its node offsets and its size.
+#[cfg(target_os = "linux")]
+fn weight_key(gpu: &Gpu, graph: &Graph, precision: Compute, rows: usize, source: &RetainedSource) -> Result<(String, Vec<usize>, usize)> {
+	let (offsets, bytes) = native_weight_arena(graph, precision, true)?;
+	// A run decoder reads the last block of a weight as whole aligned words, up to three bytes past its end.
+	let bytes = checked_add(bytes, 4, "retained weight bytes")?;
+	let identity = format!("weights content {} target {} bytes {bytes}\n{}", hex(&source.digest), native_target_label(&gpu.native_target), weight_interface(graph, &offsets, rows, gpu.lanes(), source));
+	Ok((hex(&sha256(identity.as_bytes())), offsets, bytes))
+}
 #[cfg(target_os = "linux")]
 fn acquire_weights(gpu: &'static Gpu, graph: &Graph, precision: Compute, inference: bool, rows: usize, source: Option<&RetainedSource>) -> Result<Acquired> {
-	use std::io::Write as _;
-	use std::os::unix::fs::MetadataExt as _;
 	let Some(source) = source else { return private_weights(gpu, graph, precision, inference, rows, "") };
 	if !inference {
 		return private_weights(gpu, graph, precision, inference, rows, "training weights are mutable");
 	}
-	if !matches!(gpu.driver, Driver::Cpu) {
+	if holder_socket(gpu)?.is_none() {
 		return private_weights(gpu, graph, precision, inference, rows, "device weights are not retained on this device");
 	}
-	let root = retained_root()?;
-	let owner = fs::metadata(&root).map_err(|error| RecipeError::new(format!("cannot inspect {}: {error}", root.display())))?.uid();
-	let now = unix_now();
-	let (released, recovered) = sweep_retained(&root, owner, now);
-	let (offsets, weight_total) = native_weight_arena(graph, precision, inference)?;
-	// A run decoder reads the last block of a weight as whole aligned words, up to three bytes past its end.
-	let bytes = weight_total + 4;
-	let digest = hex(&source.digest);
-	let interface = weight_interface(graph, &offsets, bytes);
-	let identity = format!(
-		"{RETAINED_ROOT}\nsource {}\nsource_digest {digest}\ninterface {interface}\ndevice {}\ntarget {}\nprecision {}\nrows {rows}\n",
-		source.path,
-		gpu.name,
-		native_target_label(&gpu.native_target),
-		precision.label()
-	);
-	let key = hex(&sha256(identity.as_bytes()));
-	let invalidated = invalidate_sources(&root, owner, &source.path, &digest);
-	let lease = root.join(format!("{key}.lease"));
-	let loading = root.join(format!("{key}.loading"));
-	let weights_path = root.join(format!("{key}.weights"));
-	let mut residency = WeightResidency { device: gpu.name.clone(), outcome: "created", identity: key[..16].to_owned(), bytes, released: released + invalidated, recovered, ..Default::default() };
-	if let Some(fields) = read_fields(&lease, owner) {
-		let current = field_number(&fields, "expires").is_some_and(|expires| expires > now) && field_number(&fields, "bytes") == Some(bytes as u64);
-		if current {
-			let mapped = fs::OpenOptions::new().read(true).write(true).open(&weights_path).ok().zip(field_address(&fields, "address")).and_then(|(file, address)| map_retained(&file, bytes, address));
-			let Some(pointer) = mapped else {
-				return private_weights(gpu, graph, precision, inference, rows, "retained address is unavailable");
-			};
-			let expires = now + source.ttl;
-			let mut renewed = fields;
-			renewed.insert("expires".to_owned(), expires.to_string());
-			write_fields(&lease, &renewed)?;
-			let mut weights = Buffer::retained(gpu, pointer, bytes);
-			weights.seal();
-			residency.outcome = "reused";
-			residency.address = pointer as usize;
-			residency.expires = expires;
-			return Ok(Acquired { weights, residency, load: None, hold: Some(RetainedHold { lease, ttl: source.ttl, owner }) });
-		}
+	let (key, offsets, bytes) = weight_key(gpu, graph, precision, rows, source)?;
+	let mut acquired = hold_bytes(gpu, &key, bytes, source)?;
+	if acquired.residency.outcome == "created" {
+		(acquired.residency.read_bytes, acquired.residency.converted_bytes, acquired.residency.uploaded_bytes) = acquired.weights.fill_weights(graph, &offsets, inference, rows)?;
 	}
-	let mut claimed = false;
-	for _ in 0..2 {
-		match fs::OpenOptions::new().write(true).create_new(true).open(&loading) {
-			Ok(mut file) => {
-				let holder = format!("holder {} {}\n", std::process::id(), process_start(std::process::id()).unwrap_or(0));
-				file.write_all(holder.as_bytes()).map_err(|error| RecipeError::new(format!("cannot write {}: {error}", loading.display())))?;
-				claimed = true;
-				break;
-			}
-			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-				let stale = read_fields(&loading, owner).is_some_and(|fields| !holder_alive(fields.get("holder")));
-				if !stale {
-					return private_weights(gpu, graph, precision, inference, rows, "another process is loading these weights");
-				}
-				remove_retained(&lease);
-				residency.recovered += 1;
-			}
-			Err(error) => return Err(RecipeError::new(format!("cannot create {}: {error}", loading.display()))),
-		}
-	}
-	if !claimed {
-		return private_weights(gpu, graph, precision, inference, rows, "another process is loading these weights");
-	}
-	let weight_file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&weights_path).map_err(|error| RecipeError::new(format!("cannot create {}: {error}", weights_path.display())))?;
-	weight_file.set_len(retained_length(bytes) as u64).map_err(|error| RecipeError::new(format!("cannot size {}: {error}", weights_path.display())))?;
-	let slot = u64::from_str_radix(&key[..16], 16).unwrap_or(0) % RETAINED_SLOTS;
-	let mapped = (0..64).find_map(|attempt| {
-		let address = RETAINED_BASE + ((slot + attempt) % RETAINED_SLOTS) as usize * RETAINED_SLOT;
-		map_retained(&weight_file, bytes, address)
-	});
-	let Some(pointer) = mapped else {
-		remove_retained(&lease);
-		return private_weights(gpu, graph, precision, inference, rows, "no retained address is free");
-	};
-	let weights = Buffer::retained(gpu, pointer, bytes);
-	let (read_bytes, converted_bytes, uploaded_bytes) = weights.fill_weights(graph, &offsets, inference, rows)?;
-	residency.address = pointer as usize;
-	residency.read_bytes = read_bytes;
-	residency.converted_bytes = converted_bytes;
-	residency.uploaded_bytes = uploaded_bytes;
-	let fields = Fields::from([
-		("address".to_owned(), format!("{pointer:#x}")),
-		("bytes".to_owned(), bytes.to_string()),
-		("source".to_owned(), source.path.clone()),
-		("source_digest".to_owned(), digest),
-	]);
-	Ok(Acquired { weights, residency, load: Some(RetainedLoad { lease, loading, owner, ttl: source.ttl, fields }), hold: None })
+	Ok(acquired)
 }
 #[cfg(not(target_os = "linux"))]
-fn acquire_weights(gpu: &'static Gpu, graph: &Graph, precision: Compute, inference: bool, rows: usize, _source: Option<&RetainedSource>) -> Result<Acquired> {
-	let reason = format!("retained weights require Linux, not {}", std::env::consts::OS);
+fn acquire_weights(gpu: &'static Gpu, graph: &Graph, precision: Compute, inference: bool, rows: usize, source: Option<&RetainedSource>) -> Result<Acquired> {
+	let reason = if source.is_some() { format!("retained weights require Linux, not {}", std::env::consts::OS) } else { String::new() };
 	private_weights(gpu, graph, precision, inference, rows, &reason)
+}
+/// What `graph` still needs free on `gpu`: weights the device already holds for
+/// this source are mapped, neither allocated nor loaded again. Read the free memory
+/// before this, so that weights another call takes in between count as held.
+fn placement_required(graph: &Graph, precision: Compute, gpu: &Gpu, source: Option<&RetainedSource>) -> Result<u64> {
+	let required = part_bytes(graph, precision)? as u64;
+	#[cfg(target_os = "linux")]
+	if let Some(source) = source && holder_socket(gpu)?.is_some() {
+		let (key, _, _) = weight_key(gpu, graph, precision, 1, source)?;
+		let held = held_bytes(gpu, &key)?.0;
+		if held != 0 {
+			return Ok(required.saturating_sub(held).saturating_sub(storage_scratch_bytes(graph) as u64));
+		}
+	}
+	let _ = (gpu, source);
+	Ok(required)
+}
+/// Names the weights that calls with a TTL keep on `gpu` in an error about its free memory.
+fn with_held_bytes(error: RecipeError, gpu: &Gpu) -> RecipeError {
+	#[cfg(target_os = "linux")]
+	if let Ok((_, held)) = held_bytes(gpu, "-") && held != 0 {
+		return RecipeError::new(format!("{error}  retained weights {:.3} GiB on {} until their leases end", held as f64 / (1_u64 << 30) as f64, gpu.name));
+	}
+	let _ = gpu;
+	error
+}
+/// The key under which holders remember how a model was divided over several
+/// devices. The free memory a later call measures no longer includes the weights, so
+/// it would divide the model otherwise and load every weight again.
+fn split_key(kind: &str, graph: &Graph, precision: Compute, devices: &[&'static Gpu], source: Option<&RetainedSource>) -> Result<Option<String>> {
+	#[cfg(target_os = "linux")]
+	if devices.len() > 1 && let Some(source) = source {
+		let mut identity = format!("{kind} content {}\n", hex(&source.digest));
+		for gpu in devices {
+			let Some(socket) = holder_socket(gpu)? else { return Ok(None) };
+			identity.push_str(&format!("device {}\n", socket.display()));
+		}
+		for node in &graph.nodes {
+			identity.push_str(&format!("block {} operation {}\n", node.block_index, node.op as i32));
+		}
+		let (offsets, _) = native_weight_arena(graph, precision, true)?;
+		identity.push_str(&weight_interface(graph, &offsets, 1, devices[0].lanes(), source));
+		return Ok(Some(hex(&sha256(identity.as_bytes()))));
+	}
+	let _ = (kind, graph, precision, devices, source);
+	Ok(None)
+}
+/// The division of the weights that are resident under `key`, from the first device that knows it.
+fn resident_split(key: Option<&str>, devices: &[&'static Gpu]) -> Result<Option<String>> {
+	#[cfg(target_os = "linux")]
+	if let Some(key) = key {
+		for gpu in devices {
+			if let Some(split) = holder_ask(gpu, &format!("split {key}"))? && split != "-" {
+				return Ok(Some(split));
+			}
+		}
+	}
+	let _ = (key, devices);
+	Ok(None)
+}
+/// The source with the division its weights are placed by, for the holders to remember.
+fn split_source(source: Option<&RetainedSource>, key: Option<String>, split: String) -> Option<RetainedSource> {
+	source.map(|source| RetainedSource { split: key.map_or_else(|| source.split.clone(), |key| (key, split)), ..source.clone() })
+}
+fn split_counts(text: &str) -> Result<Vec<usize>> {
+	text.split(',').filter(|count| !count.is_empty()).map(|count| count.parse().map_err(|_| RecipeError::new("the division of the resident weights is malformed"))).collect()
+}
+fn join_counts<'a>(counts: impl IntoIterator<Item = &'a usize>) -> String {
+	counts.into_iter().map(usize::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// Weight buffers retained across invocations. One holder process for each device
+/// owns them. A runner maps them and keeps its modules, values and KV state to
+/// itself, so a runner that ends, or comes back with other kernels, leaves the
+/// weights where they are. The memory is a memfd on the CPU and a CUDA allocation
+/// with an IPC handle on an NVIDIA device; the requests, the leases and the capacity
+/// rule are the same code for both.
+///
+/// A connection is a lease. The holder keeps a buffer while a connection that asked
+/// for it is open, and for that connection's TTL after it ends. A call that asks for
+/// a buffer another call is loading waits for it, and loads it itself when the other
+/// call ends before it is done. A request is one line that starts with this word:
+/// 	acquire KEY BYTES TTL SOURCE CONTENT SPLIT-KEY SPLIT
+/// 		answers created|reused HANDLE IDENTITY SECONDS-LEFT RELEASED
+/// 	loaded, release
+/// 		have no answer
+/// 	resident KEY
+/// 		answers the bytes held under KEY and in all
+/// 	split SPLIT-KEY
+/// 		answers SPLIT, or - when nothing is held under it
+/// Every refusal is a line that starts with error.
+#[cfg(target_os = "linux")]
+const HOLDER_PROTOCOL: &str = "recipe-weights-1";
+/// How long a holder without weights and without connections waits for the next call.
+#[cfg(target_os = "linux")]
+const HOLDER_IDLE: Duration = Duration::from_secs(10);
+/// The longest request: a division names a few numbers for each node and device.
+#[cfg(target_os = "linux")]
+const HOLDER_REQUEST_BYTES: usize = 4 << 20;
+#[cfg(target_os = "linux")]
+fn holder_error(error: std::io::Error) -> RecipeError {
+	RecipeError::new(format!("weight holder: {error}"))
+}
+/// The socket of the holder of `gpu`, or `None` for a device whose memory no other process can map.
+#[cfg(target_os = "linux")]
+fn holder_socket(gpu: &Gpu) -> Result<Option<PathBuf>> {
+	let name = match &gpu.driver {
+		Driver::Cpu => "cpu.sock".to_owned(),
+		#[cfg(nvidia)]
+		Driver::Cuda(cuda) => format!("gpu-{}.sock", hex(&cuda.uuid)),
+		_ => return Ok(None),
+	};
+	Ok(Some(retained_root()?.join(name)))
+}
+/// Sends one request and reads its answer, or `None` when the holder ended before it answered.
+#[cfg(target_os = "linux")]
+fn holder_request(mut stream: &std::os::unix::net::UnixStream, request: &str) -> Result<Option<String>> {
+	use std::io::{BufRead as _, ErrorKind, Write as _};
+	let mut answer = String::new();
+	match stream.write_all(format!("{HOLDER_PROTOCOL} {request}\n").as_bytes()).and_then(|()| std::io::BufReader::new(stream).read_line(&mut answer)) {
+		Ok(_) if !answer.ends_with('\n') => Ok(None),
+		Ok(_) => match answer.trim_end().strip_prefix("error ") {
+			Some(reason) => Err(RecipeError::new(reason)),
+			None => Ok(Some(answer.trim_end().to_owned())),
+		},
+		Err(error) if matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => Ok(None),
+		Err(error) => Err(holder_error(error)),
+	}
+}
+/// Asks the holder of `gpu` something, or answers `None` when it has none running.
+#[cfg(target_os = "linux")]
+fn holder_ask(gpu: &Gpu, request: &str) -> Result<Option<String>> {
+	let Some(socket) = holder_socket(gpu)? else { return Ok(None) };
+	std::os::unix::net::UnixStream::connect(socket).map_or(Ok(None), |stream| holder_request(&stream, request))
+}
+/// The bytes held on `gpu` under `key`, and in all.
+#[cfg(target_os = "linux")]
+fn held_bytes(gpu: &Gpu, key: &str) -> Result<(u64, u64)> {
+	let Some(answer) = holder_ask(gpu, &format!("resident {key}"))? else { return Ok((0, 0)) };
+	answer.split_once(' ').and_then(|(held, total)| Some((held.parse().ok()?, total.parse().ok()?))).ok_or_else(|| RecipeError::new(format!("weight holder of {} answered {answer:?}", gpu.name)))
+}
+/// Connects to the holder of `gpu` and starts it first when there is none.
+#[cfg(target_os = "linux")]
+fn holder_connect(gpu: &Gpu, socket: &Path) -> Result<std::os::unix::net::UnixStream> {
+	use std::io::BufRead as _;
+	use std::os::unix::{net::UnixStream, process::CommandExt as _};
+	use std::process::Stdio;
+	if let Ok(stream) = UnixStream::connect(socket) {
+		return Ok(stream);
+	}
+	let binary = std::env::var_os("RECIPE_BINARY").ok_or_else(|| RecipeError::new("retained weights require the recipe launcher"))?;
+	let log = socket.with_extension("log");
+	let errors = fs::OpenOptions::new().create(true).append(true).open(&log).map_err(holder_error)?;
+	let mut command = Command::new(binary);
+	command.args(["--weight-holder", gpu.name.rsplit(':').next().unwrap_or(&gpu.name)]).arg(socket);
+	// The holder outlives this call, its terminal and its working directory, and leaves its trace alone.
+	command.env_remove("RECIPE_TRACE").current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(errors);
+	unsafe {
+		command.pre_exec(|| if setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+	}
+	let mut holder = command.spawn().map_err(holder_error)?;
+	let mut ready = String::new();
+	std::io::BufReader::new(holder.stdout.take().expect("the holder's output is piped")).read_line(&mut ready).map_err(holder_error)?;
+	// A runner that outlives the holder it started still collects its exit.
+	std::thread::spawn(move || holder.wait());
+	require(ready == "ready\n", format!("the weight holder of {} did not start; {} says why", gpu.name, log.display()))?;
+	UnixStream::connect(socket).map_err(holder_error)
+}
+/// Maps `bytes` that the holder of `gpu` keeps under `key`. The outcome `created`
+/// leaves it to the caller to fill the buffer and to call `Buffer::commit`.
+#[cfg(target_os = "linux")]
+fn hold_bytes(gpu: &'static Gpu, key: &str, bytes: usize, source: &RetainedSource) -> Result<Acquired> {
+	let socket = holder_socket(gpu)?.ok_or_else(|| RecipeError::new(format!("{} has no weight holder", gpu.name)))?;
+	let request = format!("acquire {key} {bytes} {} {} {} {} {}", source.ttl, source.name, hex(&source.digest), source.split.0, source.split.1);
+	let mut answered = None;
+	// A holder without work can end between the connection and the request.
+	for _ in 0..3 {
+		let stream = holder_connect(gpu, &socket)?;
+		if let Some(answer) = holder_request(&stream, &request)? {
+			answered = Some((stream, answer));
+			break;
+		}
+	}
+	let (stream, answer) = answered.ok_or_else(|| RecipeError::new(format!("the weight holder of {} ended during three requests; {} says why", gpu.name, socket.with_extension("log").display())))?;
+	let fields = answer.split(' ').collect::<Vec<_>>();
+	let malformed = || RecipeError::new(format!("weight holder of {} answered {answer:?}", gpu.name));
+	let &[outcome, handle, identity, left, released] = fields.as_slice() else { return Err(malformed()) };
+	let loaded = outcome == "reused";
+	require(loaded || outcome == "created", malformed().to_string())?;
+	let left = left.parse::<u64>().map_err(|_| malformed())?;
+	let released = released.parse().map_err(|_| malformed())?;
+	// From here on the lease ends by itself, also when the mapping fails.
+	let lease = WeightLease { stream, device: gpu.name.clone(), ttl: source.ttl, loaded };
+	lease.stream.set_nonblocking(true).map_err(holder_error)?;
+	let pointer = map_weights(gpu, handle, bytes, !loaded)?;
+	let residency = WeightResidency {
+		device: gpu.name.clone(),
+		outcome: if loaded { "reused" } else { "created" },
+		identity: identity.to_owned(),
+		holder_pid: identity.split('-').nth(1).and_then(|pid| pid.parse().ok()).ok_or_else(malformed)?,
+		address: pointer as usize,
+		bytes,
+		expires: unix_now().saturating_add(left.max(source.ttl)),
+		released,
+		..Default::default()
+	};
+	Ok(Acquired { weights: Buffer { runtime: gpu, pointer, bytes, lease: Some(lease) }, residency })
+}
+/// Maps the memory a holder names by `handle` into this process. Loaded weights
+/// map read-only on the CPU, so no runner can write into those of another.
+#[cfg(target_os = "linux")]
+fn map_weights(gpu: &Gpu, handle: &str, bytes: usize, writable: bool) -> Result<u64> {
+	match &gpu.driver {
+		Driver::Cpu => {
+			use std::os::fd::AsRawFd as _;
+			const READ: i32 = 1;
+			const WRITE: i32 = 2;
+			const SHARED: i32 = 1;
+			let file = fs::OpenOptions::new().read(true).write(writable).open(handle).map_err(|error| RecipeError::new(format!("cannot open the retained weights {handle}: {error}")))?;
+			let pointer = unsafe { mmap(ptr::null_mut(), bytes, if writable { READ | WRITE } else { READ }, SHARED, file.as_raw_fd(), 0) };
+			require(pointer as isize != -1, format!("cannot map the retained weights {handle}: {}", std::io::Error::last_os_error()))?;
+			Ok(pointer as u64)
+		}
+		#[cfg(nvidia)]
+		Driver::Cuda(cuda) => {
+			const LAZY_ENABLE_PEER_ACCESS: u32 = 1;
+			let mut exported = CudaIpcHandle([0; 64]);
+			require(handle.len() == 2 * exported.0.len(), "the weight holder sent a malformed CUDA IPC handle")?;
+			for (byte, pair) in exported.0.iter_mut().zip(handle.as_bytes().chunks_exact(2)) {
+				*byte = std::str::from_utf8(pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok()).ok_or_else(|| RecipeError::new("the weight holder sent a malformed CUDA IPC handle"))?;
+			}
+			let mut pointer = 0;
+			gpu.activate()?;
+			gpu.status(unsafe { (cuda.ipc_open)(&mut pointer, exported, LAZY_ENABLE_PEER_ACCESS) }, "retained weight mapping")?;
+			Ok(pointer)
+		}
+		_ => Err(RecipeError::new(format!("{} cannot map retained weights", gpu.name))),
+	}
+}
+#[cfg(target_os = "linux")]
+fn unmap_weights(gpu: &Gpu, pointer: u64, bytes: usize) {
+	match &gpu.driver {
+		#[cfg(nvidia)]
+		Driver::Cuda(cuda) => {
+			// A kernel still in flight reads the weights.
+			gpu.synchronize().ok();
+			unsafe { (cuda.ipc_close)(pointer) };
+		}
+		_ => {
+			unsafe { munmap(pointer as Ptr, bytes) };
+		}
+	}
+}
+/// A runner's hold on a retained weight buffer. The holder keeps the buffer while
+/// this connection is open, and learns from `release` that it is no longer mapped.
+#[cfg(target_os = "linux")]
+struct WeightLease {
+	stream: std::os::unix::net::UnixStream,
+	device: String,
+	ttl: u64,
+	/// Weights that are loaded are shared, so nothing writes them any more.
+	loaded: bool,
+}
+#[cfg(target_os = "linux")]
+impl Drop for WeightLease {
+	fn drop(&mut self) {
+		use std::io::Write as _;
+		writeln!(self.stream, "{HOLDER_PROTOCOL} release").ok();
+	}
+}
+/// No other system retains weights, so there is no such lease.
+#[cfg(not(target_os = "linux"))]
+enum WeightLease {}
+impl Buffer {
+	/// Hands weights this runner loaded to every later one. Private weights stay as they are.
+	#[cfg(target_os = "linux")]
+	fn commit(&mut self) -> Result<()> {
+		use std::io::Write as _;
+		const READ: i32 = 1;
+		let Some(lease) = self.lease.as_mut().filter(|lease| !lease.loaded) else { return Ok(()) };
+		self.runtime.synchronize()?;
+		if self.runtime.backend == Backend::Cpu {
+			require(unsafe { mprotect(self.pointer as Ptr, self.bytes, READ) } == 0, "cannot protect the retained weights")?;
+		}
+		writeln!(lease.stream, "{HOLDER_PROTOCOL} loaded").map_err(holder_error)?;
+		lease.loaded = true;
+		Ok(())
+	}
+	#[cfg(not(target_os = "linux"))]
+	fn commit(&mut self) -> Result<()> {
+		Ok(())
+	}
+	/// Refuses to compute on weights whose holder has ended. CUDA leaves undefined
+	/// what an importer reads once the exporter gave the memory back.
+	fn held(&self) -> Result<()> {
+		#[cfg(target_os = "linux")]
+		if let Some(lease) = &self.lease {
+			use std::io::Read as _;
+			let state = (&lease.stream).read(&mut [0]);
+			require(state.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock), format!("the weight holder of {} ended, and the weights of this request with it; the next call loads them again", lease.device))?;
+		}
+		Ok(())
+	}
+	fn writable(&self) -> bool {
+		#[cfg(target_os = "linux")]
+		return self.lease.as_ref().is_none_or(|lease| !lease.loaded);
+		#[cfg(not(target_os = "linux"))]
+		return true;
+	}
+	/// The seconds the holder keeps this buffer after the runner has let go of it.
+	fn retention(&self) -> Option<u64> {
+		#[cfg(target_os = "linux")]
+		return self.lease.as_ref().map(|lease| lease.ttl);
+		#[cfg(not(target_os = "linux"))]
+		return None;
+	}
+}
+
+/// The memory of one retained buffer. Nothing reads it here: dropping it gives it back.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+enum HeldMemory {
+	Shared(fs::File),
+	#[cfg(nvidia)]
+	Device(Buffer),
+}
+/// Takes `bytes` on `gpu`, and the handle by which another process maps them.
+#[cfg(target_os = "linux")]
+fn hold_memory(gpu: &'static Gpu, bytes: usize) -> Result<(HeldMemory, String)> {
+	match &gpu.driver {
+		Driver::Cpu => {
+			const CLOSE_ON_EXEC: u32 = 1;
+			let descriptor = unsafe { memfd_create(c"recipe-weights".as_ptr(), CLOSE_ON_EXEC) };
+			require(descriptor >= 0, format!("cannot create retained memory: {}", std::io::Error::last_os_error()))?;
+			let file = unsafe { <fs::File as std::os::fd::FromRawFd>::from_raw_fd(descriptor) };
+			// The pages are taken now, as a device allocation takes them, so the next request finds them used.
+			require(unsafe { fallocate(descriptor, 0, 0, bytes as i64) } == 0, format!("cannot take {bytes} bytes of memory: {}", std::io::Error::last_os_error()))?;
+			Ok((HeldMemory::Shared(file), format!("/proc/{}/fd/{descriptor}", std::process::id())))
+		}
+		#[cfg(nvidia)]
+		Driver::Cuda(cuda) => {
+			let buffer = Buffer::reserve(gpu, bytes)?;
+			let mut handle = CudaIpcHandle([0; 64]);
+			gpu.status(unsafe { (cuda.ipc_export)(&mut handle, buffer.pointer) }, "retained weight export")?;
+			Ok((HeldMemory::Device(buffer), hex(&handle.0)))
+		}
+		_ => Err(RecipeError::new(format!("{} cannot share its memory with another process", gpu.name))),
+	}
+}
+#[cfg(target_os = "linux")]
+struct HeldWeights {
+	_memory: HeldMemory,
+	handle: String,
+	identity: String,
+	bytes: usize,
+	source: String,
+	content: String,
+	split: (String, String),
+	/// The client that fills the buffer. Without one, and not loaded, the next client in line fills it.
+	loader: Option<u64>,
+	loaded: bool,
+	/// When the last ended lease runs out, or `None` for never.
+	expires: Option<Instant>,
+	/// The source has other content now, so nothing asks for these weights again.
+	superseded: bool,
+}
+#[cfg(target_os = "linux")]
+struct HeldLease {
+	key: String,
+	ttl: u64,
+	released: usize,
+	/// Whether the client has the handle, and so may have mapped the buffer.
+	answered: bool,
+}
+#[cfg(target_os = "linux")]
+struct HolderClient {
+	id: u64,
+	stream: std::os::unix::net::UnixStream,
+	/// Becomes readable when the client's process has exited.
+	process: Option<std::os::fd::OwnedFd>,
+	input: Vec<u8>,
+	/// The connection closed without a release: the process was killed. Its mapping
+	/// lasts until it has exited, and its lease lasts as long.
+	killed: bool,
+	lease: Option<HeldLease>,
+}
+#[cfg(target_os = "linux")]
+impl HolderClient {
+	/// A connection from a process of this user, with a descriptor that tells when that process exits.
+	fn admit(id: u64, stream: std::os::unix::net::UnixStream) -> Option<Self> {
+		use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+		#[repr(C)]
+		struct Credentials {
+			process: i32,
+			user: u32,
+			group: u32,
+		}
+		const SOCKET_LEVEL: i32 = 1;
+		const PEER_CREDENTIALS: i32 = 17;
+		const PIDFD_OPEN: std::ffi::c_long = 434;
+		let mut peer = Credentials { process: 0, user: u32::MAX, group: u32::MAX };
+		let mut length = size_of::<Credentials>() as u32;
+		let known = unsafe { getsockopt(stream.as_raw_fd(), SOCKET_LEVEL, PEER_CREDENTIALS, (&mut peer as *mut Credentials).cast(), &mut length) } == 0;
+		if !known || peer.user != unsafe { geteuid() } || stream.set_nonblocking(true).is_err() {
+			return None;
+		}
+		let process = unsafe { syscall(PIDFD_OPEN, peer.process, 0_u32) };
+		let process = i32::try_from(process).ok().filter(|descriptor| *descriptor >= 0).map(|descriptor| unsafe { OwnedFd::from_raw_fd(descriptor) });
+		Some(Self { id, stream, process, input: Vec::new(), killed: false, lease: None })
+	}
+	fn watched(&self) -> i32 {
+		use std::os::fd::AsRawFd as _;
+		self.process.as_ref().filter(|_| self.killed).map_or_else(|| self.stream.as_raw_fd(), |process| process.as_raw_fd())
+	}
+	fn leases(&self, key: &str) -> bool {
+		self.lease.as_ref().is_some_and(|lease| lease.key == key)
+	}
+}
+#[cfg(target_os = "linux")]
+struct Holder {
+	gpu: &'static Gpu,
+	weights: BTreeMap<String, HeldWeights>,
+	clients: Vec<HolderClient>,
+	serial: u64,
+}
+#[cfg(target_os = "linux")]
+impl Holder {
+	/// Serves requests until nothing is held and nobody has asked for a while.
+	fn serve(mut self, listener: &std::os::unix::net::UnixListener) -> Result<()> {
+		use std::os::fd::AsRawFd as _;
+		const READABLE: i16 = 1;
+		let mut quiet = Instant::now() + HOLDER_IDLE;
+		loop {
+			self.discard();
+			self.hand_out();
+			let now = Instant::now();
+			let next = if self.weights.is_empty() && self.clients.is_empty() {
+				if quiet <= now {
+					return Ok(());
+				}
+				Some(quiet)
+			} else {
+				quiet = now + HOLDER_IDLE;
+				self.weights.iter().filter(|(key, _)| !self.clients.iter().any(|client| client.leases(key))).filter_map(|(_, held)| held.expires).min()
+			};
+			let timeout = next.map_or(-1, |next| i32::try_from(next.saturating_duration_since(now).as_millis() + 1).unwrap_or(i32::MAX));
+			let mut watched = std::iter::once(listener.as_raw_fd()).chain(self.clients.iter().map(HolderClient::watched)).map(|fd| PollFd { fd, events: READABLE, revents: 0 }).collect::<Vec<_>>();
+			if unsafe { poll(watched.as_mut_ptr(), watched.len(), timeout) } < 0 {
+				let error = std::io::Error::last_os_error();
+				require(error.kind() == std::io::ErrorKind::Interrupted, format!("weight holder: {error}"))?;
+				continue;
+			}
+			// The last one first, because a client that ended leaves the list.
+			for index in (0..self.clients.len()).rev() {
+				if watched[index + 1].revents != 0 {
+					self.hear(index);
+				}
+			}
+			while let Ok((stream, _)) = listener.accept() {
+				self.serial += 1;
+				self.clients.extend(HolderClient::admit(self.serial, stream));
+			}
+		}
+	}
+	/// Gives back what no lease protects: expired, superseded, or never loaded.
+	fn discard(&mut self) {
+		let (now, clients) = (Instant::now(), &self.clients);
+		self.weights.retain(|key, held| clients.iter().any(|client| client.leases(key)) || held.loaded && !held.superseded && held.expires.is_none_or(|expires| expires > now));
+	}
+	/// Answers every client whose weights are loaded, and one client for each buffer that nobody loads.
+	fn hand_out(&mut self) {
+		use std::io::Write as _;
+		for client in &mut self.clients {
+			let Some(lease) = client.lease.as_mut().filter(|lease| !lease.answered) else { continue };
+			let Some(held) = self.weights.get_mut(&lease.key) else { continue };
+			if !held.loaded && held.loader.is_some() {
+				continue;
+			}
+			let outcome = if held.loaded { "reused" } else { "created" };
+			if !held.loaded {
+				held.loader = Some(client.id);
+			}
+			lease.answered = true;
+			let left = held.expires.map_or(u64::MAX, |expires| expires.saturating_duration_since(Instant::now()).as_secs());
+			// A client that is gone by now is heard of in the next round.
+			writeln!(client.stream, "{outcome} {} {} {left} {}", held.handle, held.identity, lease.released).ok();
+		}
+	}
+	/// Reads what client `index` sent, and takes it off the list when it ended.
+	fn hear(&mut self, index: usize) {
+		use std::io::{ErrorKind, Read as _, Write as _};
+		let client = &mut self.clients[index];
+		// Only the exit of its process is watched after a client was killed.
+		let mut ended = client.killed;
+		let mut block = [0; 4096];
+		while !ended {
+			match client.stream.read(&mut block) {
+				Ok(0) => ended = true,
+				Ok(count) => client.input.extend_from_slice(&block[..count]),
+				Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+				Err(error) if error.kind() == ErrorKind::Interrupted => {}
+				Err(_) => ended = true,
+			}
+			ended |= client.input.len() > HOLDER_REQUEST_BYTES;
+		}
+		while let Some(end) = self.clients[index].input.iter().position(|byte| *byte == b'\n') {
+			let line = self.clients[index].input.drain(..=end).collect::<Vec<_>>();
+			let answer = self.answer(index, String::from_utf8_lossy(&line).trim_end()).unwrap_or_else(|error| Some(format!("error {}", error.to_string().replace('\n', " "))));
+			if let Some(answer) = answer {
+				writeln!(self.clients[index].stream, "{answer}").ok();
+			}
+		}
+		if !ended {
+			return;
+		}
+		let client = &mut self.clients[index];
+		if !client.killed && client.process.is_some() && client.lease.as_ref().is_some_and(|lease| lease.answered) {
+			client.killed = true;
+			return;
+		}
+		self.release(index);
+		self.clients.remove(index);
+	}
+	/// Ends the lease of client `index`: its TTL counts from now.
+	fn release(&mut self, index: usize) {
+		let client = &mut self.clients[index];
+		let Some(lease) = client.lease.take() else { return };
+		let Some(held) = self.weights.get_mut(&lease.key) else { return };
+		if held.loader == Some(client.id) {
+			held.loader = None;
+		}
+		if lease.answered {
+			let expires = Instant::now().checked_add(Duration::from_secs(lease.ttl));
+			held.expires = held.expires.zip(expires).map(|(before, after)| before.max(after));
+		}
+	}
+	fn answer(&mut self, index: usize, line: &str) -> Result<Option<String>> {
+		let (protocol, request) = line.split_once(' ').unwrap_or((line, ""));
+		require(protocol == HOLDER_PROTOCOL, format!("weight holder {} speaks {HOLDER_PROTOCOL} and was asked in {protocol:?}; end that process to load the weights with this build", std::process::id()))?;
+		match request.split(' ').collect::<Vec<_>>().as_slice() {
+			["acquire", key, bytes, ttl, source, content, split, division] => {
+				require(self.clients[index].lease.is_none(), "this connection already holds weights")?;
+				let bytes = bytes.parse::<usize>().ok().filter(|bytes| *bytes != 0).ok_or_else(|| RecipeError::new("the size of the weights is malformed"))?;
+				let ttl = ttl.parse::<u64>().map_err(|_| RecipeError::new("the lease of the weights is malformed"))?;
+				let before = self.weights.len();
+				for held in self.weights.values_mut().filter(|held| held.source == *source) {
+					held.superseded = held.content != *content;
+				}
+				self.discard();
+				let released = before - self.weights.len();
+				if let Some(held) = self.weights.get(*key) {
+					require(held.bytes == bytes, "the resident weights have another size")?;
+				} else {
+					let free = self.gpu.free_bytes()?;
+					let total = self.weights.values().map(|held| held.bytes).sum::<usize>();
+					require(bytes as u64 <= free, format!("{} has {free} bytes free and the weights need {bytes}; {total} bytes stay held for other calls until their leases end", self.gpu.name))?;
+					let (memory, handle) = hold_memory(self.gpu, bytes)?;
+					self.serial += 1;
+					let held = HeldWeights {
+						_memory: memory,
+						handle,
+						identity: format!("{}-{}-{}", key.get(..16).unwrap_or(*key), std::process::id(), self.serial),
+						bytes,
+						source: (*source).to_owned(),
+						content: (*content).to_owned(),
+						split: ((*split).to_owned(), (*division).to_owned()),
+						loader: None,
+						loaded: false,
+						expires: Some(Instant::now()),
+						superseded: false,
+					};
+					self.weights.insert((*key).to_owned(), held);
+				}
+				self.clients[index].lease = Some(HeldLease { key: (*key).to_owned(), ttl, released, answered: false });
+				Ok(None)
+			}
+			["loaded"] => {
+				let client = &self.clients[index];
+				let key = client.lease.as_ref().map_or("-", |lease| lease.key.as_str());
+				match self.weights.get_mut(key) {
+					Some(held) if held.loader == Some(client.id) => (held.loader, held.loaded) = (None, true),
+					_ => return Err(RecipeError::new("this connection loads no weights")),
+				}
+				Ok(None)
+			}
+			["release"] => {
+				self.release(index);
+				Ok(None)
+			}
+			["resident", key] => Ok(Some(format!("{} {}", self.weights.get(*key).map_or(0, |held| held.bytes), self.weights.values().map(|held| held.bytes).sum::<usize>()))),
+			["split", key] => Ok(Some(self.weights.values().find(|held| held.split.0 == *key).map_or_else(|| "-".to_owned(), |held| held.split.1.clone()))),
+			_ => Err(RecipeError::new(format!("weight holder {} does not know the request {request:?}", std::process::id()))),
+		}
+	}
+}
+/// The process that owns the retained weights of one device. The launcher runs it
+/// for the first call with a TTL; `socket` is where calls reach it.
+#[doc(hidden)]
+pub fn weight_holder(device: &str, socket: &str) -> Result<()> {
+	#[cfg(not(target_os = "linux"))]
+	return Err(RecipeError::new(format!("{device} has no weight holder at {socket}: retained weights require Linux")));
+	#[cfg(target_os = "linux")]
+	{
+		use std::io::Write as _;
+		use std::os::unix::net::{UnixListener, UnixStream};
+		let socket = Path::new(socket);
+		let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(socket.with_extension("lock")).map_err(holder_error)?;
+		// Of two holders started at once the second waits until the first can be reached, or takes over when it ended.
+		while let Err(error) = lock.try_lock() {
+			require(matches!(error, fs::TryLockError::WouldBlock), format!("weight holder: {error}"))?;
+			if UnixStream::connect(socket).is_ok() {
+				writeln!(std::io::stdout(), "ready").ok();
+				return Ok(());
+			}
+			std::thread::sleep(Duration::from_millis(10));
+		}
+		let gpu: &'static Gpu = if device == "cpu" {
+			shared_cpu_device()?
+		} else {
+			let loaded = load_nvidia(Some(&[device.to_owned()]))?.into_iter().next().ok_or_else(|| RecipeError::new(format!("{device} is absent")))?;
+			&*Box::leak(Box::new(loaded))
+		};
+		require(holder_socket(gpu)?.as_deref() == Some(socket), format!("{device} is not the device of {}", socket.display()))?;
+		fs::remove_file(socket).ok();
+		let listener = UnixListener::bind(socket).map_err(holder_error)?;
+		listener.set_nonblocking(true).map_err(holder_error)?;
+		writeln!(std::io::stdout(), "ready").ok();
+		let served = Holder { gpu, weights: BTreeMap::new(), clients: Vec::new(), serial: 0 }.serve(&listener);
+		fs::remove_file(socket).ok();
+		served
+	}
 }
 #[derive(Clone, Copy)]
 struct Kernel {
@@ -28942,13 +29404,23 @@ struct CudaCopy2d {
 	width: usize,
 	height: usize,
 }
+/// What cuIpcGetMemHandle writes: 64 bytes another process hands to cuIpcOpenMemHandle.
 #[cfg(nvidia)]
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct CudaIpcHandle([u8; 64]);
+#[cfg(nvidia)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct Cuda {
 	_runtime: std::sync::Arc<Library>,
 	context: Ptr,
 	set: unsafe extern "C" fn(Ptr) -> i32,
 	allocate: unsafe extern "C" fn(*mut u64, usize) -> i32,
 	free: unsafe extern "C" fn(u64) -> i32,
+	ipc_export: unsafe extern "C" fn(*mut CudaIpcHandle, u64) -> i32,
+	ipc_open: unsafe extern "C" fn(*mut u64, CudaIpcHandle, u32) -> i32,
+	ipc_close: unsafe extern "C" fn(u64) -> i32,
+	uuid: [u8; 16],
 	upload: unsafe extern "C" fn(u64, *const c_void, usize) -> i32,
 	download: unsafe extern "C" fn(Ptr, u64, usize) -> i32,
 	copy_2d: unsafe extern "C" fn(*const CudaCopy2d) -> i32,
@@ -30892,6 +31364,9 @@ fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
 				if attribute(&mut reported, BLOCK_LDS_OPTIN, device) == 0 && reported > block_lds { optin_lds = reported as u32; }
 			}
 			let native_target = BackendTarget::Nvidia { architecture };
+			let identify: unsafe extern "C" fn(*mut [u8; 16], i32) -> i32 = runtime.function(b"cuDeviceGetUuid\0")?;
+			let mut uuid = [0; 16];
+			check(identify(&mut uuid, device), "device identity query")?;
 			check(create(&mut context, 0, device), "context creation")?;
 			let cuda = Cuda {
 				_runtime: runtime.clone(),
@@ -30899,6 +31374,10 @@ fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
 				set: runtime.function(b"cuCtxSetCurrent\0")?,
 				allocate: runtime.function(b"cuMemAlloc_v2\0")?,
 				free: runtime.function(b"cuMemFree_v2\0")?,
+				ipc_export: runtime.function(b"cuIpcGetMemHandle\0")?,
+				ipc_open: runtime.function(b"cuIpcOpenMemHandle_v2\0").or_else(|_| runtime.function(b"cuIpcOpenMemHandle\0"))?,
+				ipc_close: runtime.function(b"cuIpcCloseMemHandle\0")?,
+				uuid,
 				upload: runtime.function(b"cuMemcpyHtoD_v2\0")?,
 				download: runtime.function(b"cuMemcpyDtoH_v2\0")?,
 				copy_2d: runtime.function(b"cuMemcpy2D_v2\0")?,
@@ -31130,6 +31609,16 @@ unsafe extern "C" {
 	fn munmap(address: Ptr, length: usize) -> i32;
 	fn madvise(address: Ptr, length: usize, advice: i32) -> i32;
 	fn getpagesize() -> i32;
+}
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+	fn mprotect(address: Ptr, length: usize, protection: i32) -> i32;
+	fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> i32;
+	fn fallocate(descriptor: i32, mode: i32, offset: i64, length: i64) -> i32;
+	fn getsockopt(descriptor: i32, level: i32, option: i32, value: Ptr, length: *mut u32) -> i32;
+	fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+	fn geteuid() -> u32;
+	fn setsid() -> i32;
 }
 #[cfg(unix)]
 unsafe fn native_library(name: &OsStr) -> Ptr {

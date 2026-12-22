@@ -254,6 +254,11 @@ fn run(source: &Path, device: Option<&str>, config: Option<&str>, settings: &[(S
 
 fn main() {
 	let mut arguments = std::env::args().skip(1);
+	// The library starts this for the first call with --ttl on a device.
+	if std::env::args().nth(1).as_deref() == Some("--weight-holder") {
+		let (Some(device), Some(socket)) = (std::env::args().nth(2), std::env::args().nth(3)) else { invalid(USAGE) };
+		return recipe::weight_holder(&device, &socket).unwrap_or_else(|error| invalid(&error.to_string()));
+	}
 	let (mut source, mut device, mut config) = (None::<String>, None::<String>, None::<String>);
 	let mut run_seen = false;
 	let mut export_seen = false;
