@@ -283,6 +283,17 @@ jobs:
           cargo build --release --lib --bin recipe
           file target/release/recipe
 
+      # A branch named run/* carries one script, .github/runtime/run.sh, for a model
+      # run or a measurement. It starts in the checkout after the build, with the
+      # program in target/release/recipe; what it writes into evidence/ is uploaded.
+      - name: Run the script of a run branch
+        if: startsWith(github.ref_name, 'run/')
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/candidate"
+          mkdir -p evidence
+          bash "$GITHUB_WORKSPACE/controller/.github/runtime/run.sh"
+
       - name: Execute the runtime suite on the CPU backend
         run: |
           set -euo pipefail
@@ -415,7 +426,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/candidate"
-          index="$(echo target/debug/build/recipe-*/out/template-index.rs)"
+          # The folder has another depth from cargo 1.100 on.
+          index="$(find target/debug/build -name template-index.rs)"
           [ -f "$index" ] || { echo "expected one build output, got $index" >&2; exit 1; }
           bash "$GITHUB_WORKSPACE/controller/.github/runtime/kernel-ir.sh" "$(dirname "$index")" recipe.rs Cargo.toml
 
@@ -545,7 +557,7 @@ jobs:
   linux-nv:
     name: linux/nv
     needs: [prepare, linux-gpu]
-    if: always() && needs.linux-gpu.outputs.admission_blocked != 'true'
+    if: always() && needs.linux-gpu.outputs.admission_blocked != 'true' && !startsWith(github.ref_name, 'run/')
     runs-on: ubuntu-24.04
     steps:
       - name: Require completed NVIDIA execution
