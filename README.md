@@ -430,6 +430,12 @@ Keep the weights on their devices for 30 minutes after the call. Later calls map
 recipe run rnj-1.rs --device archy:nv6.nv7 --ttl 30 -p "Hello"
 ```
 
+Keep them until the machine loses its power, together with the lookup tables of per-layer embeddings:
+
+```bash
+recipe run qwen4exp.rs --device archy:nv0.nv1.nv2.nv3.nv4.nv5 --ttl forever -p "Hello"
+```
+
 ## GGUF statistics
 
 ```bash
