@@ -39,6 +39,47 @@ declare i32 @llvm.amdgcn.workitem.id.x()
 declare void @llvm.amdgcn.s.barrier() declare i64 @__ockl_steadyctr_u64()
 ; RECIPE_WAVE_HELPERS
 ; RECIPE_BLOCK_HELPERS
+; The grid barrier of a traced run. It measures how far apart the workgroups arrive and then passes the plain barrier.
+; A workgroup arrives when its last thread does. The words hold the workgroups arrived, their first and last clock, and,
+; over the program's life, the barriers passed and the sum of the spreads. The last workgroup to count itself has the
+; words alone: every other one has stamped, and none leaves the plain barrier before this one enters it.
+define internal void @grid_barrier_measured(i32 %all) #1 { entry:
+call void @recipe.local.barrier()
+%lid = call i32 @recipe.local.id.x()
+%leader = icmp eq i32 %lid, 0
+br i1 %leader, label %arrive, label %met arrive:
+%words = call ptr addrspace(1) @grid_words()
+%first.ptr = getelementptr i64, ptr addrspace(1) %words, i64 1
+%last.ptr = getelementptr i64, ptr addrspace(1) %words, i64 2
+%now = call i64 @recipe.clock()
+%earlier = atomicrmw umin ptr addrspace(1) %first.ptr, i64 %now syncscope("agent") monotonic
+%later = atomicrmw umax ptr addrspace(1) %last.ptr, i64 %now syncscope("agent") monotonic
+fence syncscope("agent") release
+%prior = atomicrmw add ptr addrspace(1) %words, i64 1 syncscope("agent") monotonic
+%arrived = add i64 %prior, 1
+%width = call i32 @recipe.workgroup.size.x()
+%groups = udiv i32 %all, %width
+%groups.wide = zext i32 %groups to i64
+%complete = icmp eq i64 %arrived, %groups.wide
+br i1 %complete, label %reduce, label %met reduce:
+fence syncscope("agent") acquire
+%first = load i64, ptr addrspace(1) %first.ptr, align 8
+%last = load i64, ptr addrspace(1) %last.ptr, align 8
+%gap = sub i64 %last, %first
+%barriers.ptr = getelementptr i64, ptr addrspace(1) %words, i64 3
+%barriers = load i64, ptr addrspace(1) %barriers.ptr, align 8
+%barriers.next = add i64 %barriers, 1
+store i64 %barriers.next, ptr addrspace(1) %barriers.ptr, align 8
+%spread.ptr = getelementptr i64, ptr addrspace(1) %words, i64 4
+%spread = load i64, ptr addrspace(1) %spread.ptr, align 8
+%spread.next = add i64 %spread, %gap
+store i64 %spread.next, ptr addrspace(1) %spread.ptr, align 8
+store i64 0, ptr addrspace(1) %words, align 8
+store i64 -1, ptr addrspace(1) %first.ptr, align 8
+store i64 0, ptr addrspace(1) %last.ptr, align 8
+br label %met met:
+call void @grid_barrier(i32 %all)
+ret void }
 declare void @llvm.trap() @contraction_tile = external addrspace(3) global [0 x double], align 16
 define internal double @contraction_input(
 ptr addrspace(1) %input, i64 %row.base, i32 %position, i32 %term, i32 %span, i32 %length, i1 %conv ) #1 { entry:
