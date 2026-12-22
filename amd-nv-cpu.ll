@@ -2529,6 +2529,99 @@ store:
 store double %result, ptr addrspace(1) %out.ptr, align 8
 ret void
 }
+; The staged activations of an int8 run, coded where they lie. Every %step floats
+; become one record in their own place: signed 16-bit codes from -128 to 127, then
+; the scale that turns a code back into its value. A lane takes whole records and
+; reads every value before a code lands on it, so nothing is staged twice.
+define internal void @packed_codes_body( ptr addrspace(3) %x, i32 %values, i32 %columns, i32 %pitch, i32 %step ) RECIPE_CONTRACTION_BODY { entry:
+%lid = call i32 @recipe.local.id.x()
+%block = call i32 @recipe.workgroup.size.x()
+%zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
+%one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
+%levels = call RECIPE_STATE @recipe.state.from.s32(i32 -127)
+%records = udiv i32 %values, %step
+%jobs = mul i32 %records, %columns
+%scale.at = mul i32 %step, 2
+br label %record.loop
+record.loop:
+%job = phi i32 [ %lid, %entry ], [ %job.next, %code.done ]
+%job.more = icmp ult i32 %job, %jobs
+br i1 %job.more, label %record.step, label %exit
+record.step:
+%column = udiv i32 %job, %records
+%within = urem i32 %job, %records
+%column.at = mul i32 %column, %pitch
+%within.at = mul i32 %within, %step
+%record.at = add i32 %column.at, %within.at
+%record = getelementptr double, ptr addrspace(3) %x, i32 %record.at
+br label %extreme.loop
+extreme.loop:
+%e = phi i32 [ 0, %record.step ], [ %e.next, %extreme.step ]
+%extreme = phi RECIPE_STATE [ %zero, %record.step ], [ %extreme.next, %extreme.step ]
+%e.more = icmp ult i32 %e, %step
+br i1 %e.more, label %extreme.step, label %extreme.done
+extreme.step:
+%e.ptr = getelementptr double, ptr addrspace(3) %record, i32 %e
+%e.model = load double, ptr addrspace(3) %e.ptr, align 8
+%e.value = call RECIPE_STATE @recipe.decode(double %e.model)
+%e.abs = call RECIPE_STATE @recipe.state.abs(RECIPE_STATE %e.value)
+%extreme.abs = call RECIPE_STATE @recipe.state.abs(RECIPE_STATE %extreme)
+%e.larger = call i1 @recipe.state.ogt(RECIPE_STATE %e.abs, RECIPE_STATE %extreme.abs)
+%extreme.next = select i1 %e.larger, RECIPE_STATE %e.value, RECIPE_STATE %extreme
+%e.next = add i32 %e, 1
+br label %extreme.loop
+; The scale is signed as in the whole-column coding: the largest value is code -127.
+extreme.done:
+%largest = call RECIPE_STATE @recipe.state.abs(RECIPE_STATE %extreme)
+%some = call i1 @recipe.state.ogt(RECIPE_STATE %largest, RECIPE_STATE %zero)
+%extreme.safe = select i1 %some, RECIPE_STATE %extreme, RECIPE_STATE %one
+%inverse.raw = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %levels, RECIPE_STATE %extreme.safe)
+%scale.raw = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %one, RECIPE_STATE %inverse.raw)
+%inverse = select i1 %some, RECIPE_STATE %inverse.raw, RECIPE_STATE %zero
+%scale = select i1 %some, RECIPE_STATE %scale.raw, RECIPE_STATE %zero
+br label %code.loop
+code.loop:
+%c = phi i32 [ 0, %extreme.done ], [ %c.next, %code.step ]
+%c.more = icmp ult i32 %c, %step
+br i1 %c.more, label %code.step, label %code.done
+code.step:
+%c.ptr = getelementptr double, ptr addrspace(3) %record, i32 %c
+%c.model = load double, ptr addrspace(3) %c.ptr, align 8
+%c.value = call RECIPE_STATE @recipe.decode(double %c.model)
+%c.scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %c.value, RECIPE_STATE %inverse)
+%c.even = call RECIPE_STATE @recipe.state.roundeven(RECIPE_STATE %c.scaled)
+%c.raw = call i32 @recipe.state.to.s32(RECIPE_STATE %c.even)
+%c.low = icmp slt i32 %c.raw, -128
+%c.raised = select i1 %c.low, i32 -128, i32 %c.raw
+%c.high = icmp sgt i32 %c.raised, 127
+%c.code = select i1 %c.high, i32 127, i32 %c.raised
+%c.half = trunc i32 %c.code to i16
+%c.slot = getelementptr i16, ptr addrspace(3) %record, i32 %c
+store i16 %c.half, ptr addrspace(3) %c.slot, align 2
+%c.next = add i32 %c, 1
+br label %code.loop
+code.done:
+%scale.ptr = getelementptr i8, ptr addrspace(3) %record, i32 %scale.at
+store RECIPE_STATE %scale, ptr addrspace(3) %scale.ptr, align RECIPE_STATE_ALIGN
+%job.next = add i32 %job, %block
+br label %record.loop
+exit:
+ret void
+}
+; Codes the staged columns when the node's run dots int8 activations. A node
+; whose run dots floats has no step, and its columns stay as they are.
+define internal void @packed_stage_codes( i32 %node, i32 %values, i32 %columns, i32 %pitch ) #1 { entry:
+%step = call i32 @recipe.model.dot.run.step(i32 %node)
+%coded = icmp ne i32 %step, 0
+br i1 %coded, label %codes, label %done
+codes:
+%x = getelementptr [0 x double], ptr addrspace(3) @contraction_tile, i32 0, i32 0
+call void @packed_codes_body( ptr addrspace(3) %x, i32 %values, i32 %columns, i32 %pitch, i32 %step )
+call void @recipe.local.barrier()
+br label %done
+done:
+ret void
+}
 ; Rows of a plain sum over stored weights at tiles of four positions from
 ; %out.begin, one row per lane as in the lane body: each decoded weight adds
 ; into the lane's four positions, the last tile's past the window left unused.
@@ -2657,6 +2750,7 @@ store double %stage.value, ptr addrspace(3) %stage.slot, align 8
 br label %stage.loop
 stage.done:
 call void @recipe.local.barrier()
+call void @packed_stage_codes( i32 %node, i32 %chunk.terms, i32 4, i32 %chunk.span )
 br label %round.loop
 round.loop:
 %round = phi i32 [ 0, %stage.done ], [ %round.next, %round.done ]
@@ -2942,6 +3036,7 @@ store double %ss.value, ptr addrspace(3) %ss.slot, align 8
 br label %split.stage
 split.staged:
 call void @recipe.local.barrier()
+call void @packed_stage_codes( i32 %node, i32 %terms, i32 1, i32 0 )
 br label %split.unit
 split.unit:
 %su = phi i32 [ %split.first.unit, %split.staged ], [ %su.next, %split.unit.step ]
@@ -3140,6 +3235,7 @@ store double %stage.value, ptr addrspace(3) %stage.slot, align 8
 br label %stage.loop
 stage.done:
 call void @recipe.local.barrier()
+call void @packed_stage_codes( i32 %node, i32 %chunk.terms, i32 1, i32 0 )
 br label %round.loop
 round.loop:
 %round = phi i32 [ 0, %stage.done ], [ %round.next, %round.done ]

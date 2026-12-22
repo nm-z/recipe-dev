@@ -2852,7 +2852,16 @@ impl NativeModelIr {
 			if !inference || int_conv || node.int_bits == 0 || node.int_bits == 32 {
 				continue;
 			}
-			let needed = node.input.channels.div_ceil(32).saturating_mul(32 * usize::from(node.int_bits.max(8) / 8) + NativePrecision::new(node.precision, node.acc)?.state.bytes());
+			let native = NativePrecision::new(node.precision, node.acc)?;
+			let stored = packed_weight(graph, index, true);
+			let needed = if let Some((_, run)) = int_run(node, stored) {
+				// What `packed_lanes_body` keeps beside the staged inputs, and one run of them.
+				(schedule.block as usize + 64) * native.state.bytes() + 288 + run * native.model.bytes()
+			} else if stored.is_some_and(q2_0_matrix) {
+				continue;
+			} else {
+				node.input.channels.div_ceil(32).saturating_mul(32 * usize::from(node.int_bits.max(8) / 8) + native.state.bytes())
+			};
 			require(needed <= tile_bytes, format!("{} computes in int{} over {} inputs, whose activation codes take {needed} bytes of the {tile_bytes}-byte tile; increase contraction-cpu-shared-values", node.identity(index), node.int_bits, node.input.channels))?;
 		}
 		require(rows != 0, "native model rows must be positive")?;
@@ -3276,7 +3285,7 @@ fn interleaved_span(weight: &StoredWeight) -> usize {
 fn row_interleave(graph: &Graph, index: usize, inference: bool, rows: usize, lanes: u32) -> Option<(u32, usize, usize)> {
 	let node = &graph.nodes[index];
 	let stored = graph.stored.get(index).and_then(Option::as_ref)?;
-	if lanes <= 1 || !inference || rows != 1 || !node.packed || node.int_bits != 0 || graph.requantize.get(index).is_some_and(Option::is_some) || stored.bytes.absent_runs() {
+	if lanes <= 1 || !inference || rows != 1 || !node.packed || (node.int_bits != 0 && int_run(node, Some(stored)).is_none()) || graph.requantize.get(index).is_some_and(Option::is_some) || stored.bytes.absent_runs() {
 		return None;
 	}
 	let [(segment, _)] = stored.format_segments()[..] else { return None };
@@ -3329,6 +3338,117 @@ fn interleave_rows(bytes: &[u8], rows: usize, row_bytes: usize, lanes: usize, st
 /// wide loads, or 32 values of smaller blocks.
 fn dot_run(block: usize) -> usize {
 	if block >= 32 { block } else { 32 }
+}
+/// Whether a stored weight is a matrix of Q2_0 blocks, with or without a float
+/// bias after it.
+fn q2_0_matrix(weight: &StoredWeight) -> bool {
+	let segments = weight.format_segments();
+	let blocks = segments.first().and_then(|(format, _)| format.spec()).is_some_and(|spec| spec.codec == StorageCodec::Q2_0);
+	blocks && (segments.len() == 1 || bias_tail(weight).is_some())
+}
+/// The inputs that share one activation step and the weights one lane dots at a
+/// time in an int8 sum over Q2_0 blocks, or `None` for every other node. Both are
+/// powers of two that divide a stored row, so no step spans the inputs of two
+/// experts, and a run of two blocks or more starts and ends on a word.
+fn int_run(node: &Node, stored: Option<&StoredWeight>) -> Option<(usize, usize)> {
+	if node.int_bits != 8 || !stored.is_some_and(q2_0_matrix) {
+		return None;
+	}
+	let row = match node.op {
+		Primitive::Contraction => node.shard.terms.local(node.input.channels),
+		// The lane body lists at most 64 routed experts.
+		_ if node.argument[1] > 64.0 => return None,
+		Primitive::ExpertIn => node.shard.terms.local(node.input.channels),
+		Primitive::ExpertOut if node.shard.terms.count != 0 => node.shard.terms.count,
+		Primitive::ExpertOut => node.argument[2] as usize,
+		_ => return None,
+	};
+	let longest = 1_usize << row.trailing_zeros().min(8);
+	let step = longest.min(1 << node.int_step.trailing_zeros().min(8));
+	(longest >= 64).then(|| (step, longest.min(step.max(128))))
+}
+/// The adjacent weights one lane dots at a time in a sum the lane bodies take: a
+/// float sum over any run format, or an int8 sum whose format has an int8 run.
+fn lane_run(plan: &NodePlan) -> Option<usize> {
+	let (_, _, block, _) = dot_run_format(plan)?;
+	if plan.node.int_bits == 0 { Some(dot_run(block)) } else { int_run(&plan.node, plan.stored.as_ref()).map(|(_, run)| run) }
+}
+/// The sums of `length` adjacent Q2_0 weights with the int8 activations of each
+/// column, which `packed_codes_body` left in records of `step`: signed codes of 16
+/// bits, then their scale. `run` reads the words of the run's blocks.
+///
+/// A code q weighs q - 1. With its low bit flipped it is 1 - q in two's
+/// complement, so one flip per word and one signed bit-field extract per weight
+/// decode it, and each product is one 16-bit multiply-add into i32. The sums come
+/// out negated and turn back once at the end. An activation scale applies once
+/// per step and a weight scale once per block, as in ggml_vec_dot_q2_0_q8_0.
+fn emit_q2_0_dots(run: &mut RunQuantOps, step: usize, length: usize, columns: &[String], zero: &str) -> Vec<String> {
+	let StorageSpec { block, stride, .. } = StorageFormat::named("q2_0").and_then(StorageFormat::spec).expect("the quantization table holds q2_0");
+	let (backend, state, suffix) = (run.inner.backend, run.inner.precision.state_type, run.inner.suffix.clone());
+	let (record, shared) = (step * run.inner.precision.model.bytes(), if backend == Backend::Cpu { "ptr" } else { "ptr addrspace(3)" });
+	let madd = |run: &mut RunQuantOps, sum: &str, left: &str, right: &str| run.inner.instruction(format!("call {state} @recipe.state.madd{suffix}({state} {sum}, {state} {left}, {state} {right})"));
+	let block_scale = |run: &mut RunQuantOps, at: usize| {
+		let offset = run.integer((at / block * stride) as u64);
+		run.half(offset)
+	};
+	let step_scale = |run: &mut RunQuantOps, column: &str, at: usize| {
+		let address = run.inner.instruction(format!("getelementptr i8, {shared} {column}, i32 {}", at / step * record + 2 * step));
+		run.inner.instruction(format!("load {state}, {shared} {address}, align {}", alignment(state)))
+	};
+	let mut flipped = HashMap::new();
+	let mut totals = vec![zero.to_owned(); columns.len()];
+	// The scale that covers fewer weights applies inside the one that covers more.
+	let (part, whole) = (step.min(block), step.max(block));
+	for first in (0..length).step_by(whole) {
+		let mut sums = vec![zero.to_owned(); columns.len()];
+		for start in (first..first + whole).step_by(part) {
+			let mut dots = vec!["0".to_owned(); columns.len()];
+			let mut codes = vec![String::new(); columns.len()];
+			for at in start..start + part {
+				let byte = run.skew as usize + at / block * stride + 2 + at % block / 4;
+				let word = flipped.entry(byte / 4).or_insert_with(|| {
+					let word = run.word(byte as u64 / 4);
+					let word = run.inner.instruction(format!("trunc i64 {word} to i32"));
+					run.inner.instruction(format!("xor i32 {word}, {}", 0x5555_5555))
+				}).clone();
+				let raised = run.inner.instruction(format!("shl i32 {word}, {}", 30 - (byte % 4 * 8 + at % 4 * 2)));
+				let weight = run.inner.instruction(format!("ashr i32 {raised}, 30"));
+				let place = at % step;
+				for ((column, codes), dot) in columns.iter().zip(codes.iter_mut()).zip(dots.iter_mut()) {
+					if place % 8 == 0 {
+						let address = run.inner.instruction(format!("getelementptr i8, {shared} {column}, i32 {}", at / step * record + 2 * place));
+						*codes = run.inner.instruction(format!("load <4 x i32>, {shared} {address}, align 16"));
+					}
+					let pair = run.inner.instruction(format!("extractelement <4 x i32> {codes}, i32 {}", place % 8 / 2));
+					let pair = if place % 2 == 0 { pair } else { run.inner.instruction(format!("lshr i32 {pair}, 16")) };
+					let code = run.inner.instruction(format!("trunc i32 {pair} to i16"));
+					*dot = if backend == Backend::Nvidia {
+						// LLVM narrows a 32-bit product only where it sees both operands
+						// extended, and folds this extract's extension away. Maxwell has no
+						// 32-bit multiplier: a product it cannot narrow takes three.
+						let weight = run.inner.instruction(format!("trunc i32 {weight} to i16"));
+						run.inner.instruction(format!("call i32 asm \"mad.wide.s16 $0, $1, $2, $3;\", \"=r,h,h,r\"(i16 {code}, i16 {weight}, i32 {dot})"))
+					} else {
+						let code = run.inner.instruction(format!("sext i16 {code} to i32"));
+						let product = run.inner.instruction(format!("mul nsw i32 {code}, {weight}"));
+						run.inner.instruction(format!("add nsw i32 {dot}, {product}"))
+					};
+				}
+			}
+			let weights = if part == block { Some(block_scale(run, start)) } else { None };
+			for ((column, sum), dot) in columns.iter().zip(sums.iter_mut()).zip(&dots) {
+				let dot = run.inner.instruction(format!("call {state} @recipe.state.from.s32{suffix}(i32 {dot})"));
+				let scale = weights.clone().unwrap_or_else(|| step_scale(run, column, start));
+				*sum = madd(run, sum, &dot, &scale);
+			}
+		}
+		let weights = if part == block { None } else { Some(block_scale(run, first)) };
+		for ((column, total), sum) in columns.iter().zip(totals.iter_mut()).zip(&sums) {
+			let scale = weights.clone().unwrap_or_else(|| step_scale(run, column, first));
+			*total = madd(run, total, sum, &scale);
+		}
+	}
+	totals.iter().map(|total| run.inner.instruction(format!("call {state} @recipe.state.neg{suffix}({state} {total})"))).collect()
 }
 fn pointer_type(backend: Backend) -> &'static str {
 	if backend == Backend::Cpu { "ptr" } else { "ptr addrspace(1)" }
@@ -3946,6 +4066,22 @@ mod quantized {
 		}
 	}
 
+	/// Q2_0: an fp16 scale, then 64 codes of two bits, the first in the lowest bits
+	/// of its byte. Codes 0 to 3 stand for -1, 0, 1 and 2 times the scale.
+	pub(super) fn dequant_q2_0<Q: QuantOps>(quant: &mut Q) -> Q::Value {
+		let local = quant.index();
+		let byte = quant_int(quant, QuantIntOp::Divide, local.clone(), 4);
+		let byte = quant_int(quant, QuantIntOp::Add, byte, 2);
+		let codes = quant.load(8, byte);
+		let lane = quant_int(quant, QuantIntOp::Remainder, local, 4);
+		let shift = quant_int(quant, QuantIntOp::Multiply, lane, 2);
+		let code = quant_bits(quant, codes, shift, 2);
+		let code = quant_int(quant, QuantIntOp::Subtract, code, 1);
+		let code = quant.number(code, true);
+		let scale = quant.half(quant.integer(0));
+		quant.value(QuantValueOp::Multiply, code, scale)
+	}
+
 	pub(super) fn dequant_q2k<Q: QuantOps>(quant: &mut Q) -> Q::Value {
 		let local = quant.index();
 		let order = quant_int(quant, QuantIntOp::Divide, local.clone(), 16);
@@ -4382,7 +4518,7 @@ mod quantized {
 		fn word_bytes(&self) -> u64 {
 			self.align.min(4)
 		}
-		fn word(&mut self, word: u64) -> String {
+		pub(super) fn word(&mut self, word: u64) -> String {
 			let key = (self.block.clone(), word);
 			if let Some(name) = self.words.get(&key) {
 				return name.clone();
@@ -4664,9 +4800,9 @@ impl NativeModelIr {
 				// A weight that joins formats a row at a time takes it once per format.
 				(false, Primitive::Contraction)
 					if self.inference
-						&& self.rows == 1 && node.int_bits == 0
+						&& self.rows == 1
 						&& node.argument[0] <= 1.0
-						&& (dot_run_format(plan).is_some_and(|(_, _, block, _)| node.input.channels % dot_run(block) == 0) || segments[index].is_some()) =>
+						&& (lane_run(plan).is_some_and(|run| node.input.channels % run == 0) || segments[index].is_some()) =>
 				{
 					let rows = node.shard.rows.local(node.output.channels);
 					// Each part: its decoder key, dispatch id, first row, rows, and first byte.
@@ -4883,8 +5019,7 @@ impl NativeModelIr {
 				// An expert table in a stored format with a run dot is a contraction
 				// whose rows or inputs the position's routed experts select.
 				(false, Primitive::ExpertIn | Primitive::ExpertOut)
-					if self.inference && self.rows == 1 && node.int_bits == 0 && dot_run_format(plan).is_some_and(|(_, _, block, _)| {
-						let unit = dot_run(block);
+					if self.inference && self.rows == 1 && lane_run(plan).is_some_and(|unit| {
 						node.input.channels % unit == 0 && (node.op == Primitive::ExpertIn || (node.argument[2] as usize) % unit == 0)
 					}) =>
 				{
@@ -7770,12 +7905,15 @@ impl NativeModelIr {
 		let (pointer, shared) = (pointer_type(backend), if backend == Backend::Cpu { "ptr" } else { "ptr addrspace(3)" });
 		let eligible = dot_run_format;
 		let mut ir = String::new();
-		let (mut available, mut cases) = (String::new(), String::new());
+		let (mut available, mut cases, mut steps) = (String::new(), String::new(), String::new());
 		let segments = row_segments(&self.plans, self.inference, self.rows);
 		for (index, plan) in self.plans.iter().enumerate() {
-			if let Some((_, _, block, _)) = eligible(plan) {
+			if let Some(run) = lane_run(plan) {
 				available.push_str(&format!("i32 {}, label %yes\n", index + 1));
-				cases.push_str(&format!("i32 {}, label %c{}\n", index + 1, dot_run(block)));
+				cases.push_str(&format!("i32 {}, label %c{run}\n", index + 1));
+			}
+			if let Some((step, _)) = int_run(&plan.node, plan.stored.as_ref()) {
+				steps.push_str(&format!("i32 {}, label %s{step}\n", index + 1));
 			}
 			for segment in segments[index].iter().flatten() {
 				available.push_str(&format!("i32 {}, label %yes\n", segment.id));
@@ -7786,6 +7924,9 @@ impl NativeModelIr {
 		// The runs a block holds: the places a run can start at inside one block.
 		let counts = (1..=256).filter(|count| cases.contains(&format!("label %c{count}\n"))).map(|count| format!("c{count}:\nret i32 {count}\n")).collect::<String>();
 		ir.push_str(&format!("define internal i32 @recipe.model.dot.run.length(i32 %node) #1 {{\nentry:\nswitch i32 %node, label %c0 [\n{cases}]\n{counts}c0:\nret i32 32\n}}\n"));
+		// The inputs that share one step where a run dots int8 activations; zero where it dots floats.
+		let returns = (5..=8).map(|power| format!("s{step}:\nret i32 {step}\n", step = 1 << power)).collect::<String>();
+		ir.push_str(&format!("define internal i32 @recipe.model.dot.run.step(i32 %node) #1 {{\nentry:\nswitch i32 %node, label %s0 [\n{steps}]\n{returns}s0:\nret i32 0\n}}\n"));
 		// How many waves share a packed sum's row group is a hardware knob the lane
 		// tuner writes for each node while the model runs; zero keeps the body's
 		// own choice. The runtime points @recipe_knobs at the table.
@@ -7807,7 +7948,7 @@ impl NativeModelIr {
 		}
 		for (precision, suffix) in self.precisions() {
 			let (ty, state) = (precision.model_type, precision.state_type);
-			let (mut arms, mut bodies, mut formats) = (String::new(), String::new(), Vec::<(String, NativeDequant, usize, usize, u32)>::new());
+			let (mut arms, mut bodies, mut formats) = (String::new(), String::new(), Vec::<(String, NativeDequant, usize, usize, u32, Option<(usize, usize)>)>::new());
 			for (index, plan) in self.plans.iter().enumerate() {
 				if self.variant(&plan.node) != suffix {
 					continue;
@@ -7817,24 +7958,24 @@ impl NativeModelIr {
 					arms.push_str(&format!("i32 {}, label %{name}\n", segment.id));
 					if !formats.iter().any(|(known, ..)| *known == name) {
 						bodies.push_str(&format!("{name}:\n%{name}.sum = call {state} @recipe_model_run_{name}{suffix}({pointer} %matrix, i64 %row, i64 %k, {shared} %x, i32 %stride, i64 %length)\nret {state} %{name}.sum\n"));
-						formats.push((name, segment.native, segment.block, segment.stride, 1));
+						formats.push((name, segment.native, segment.block, segment.stride, 1, None));
 					}
 				}
 				let Some((_, native, block, stride)) = eligible(plan) else { continue };
 				// Nodes of one format and row layout share one call, so its decoder is
 				// inlined once.
 				let lanes = interleaved_lanes(&self.graph, index, self.inference, self.rows, self.schedule.lanes);
-				let name = self.run_key(index).ok_or_else(|| RecipeError::new("a run decoder's node has no run format"))?;
+				let Some(name) = self.run_key(index) else { continue };
 				arms.push_str(&format!("i32 {}, label %{name}\n", index + 1));
 				if !formats.iter().any(|(known, ..)| *known == name) {
 					bodies.push_str(&format!("{name}:\n%{name}.sum = call {state} @recipe_model_run_{name}{suffix}({pointer} %matrix, i64 %row, i64 %k, {shared} %x, i32 %stride, i64 %length)\nret {state} %{name}.sum\n"));
-					formats.push((name, native, block, stride, lanes));
+					formats.push((name, native, block, stride, lanes, int_run(&plan.node, plan.stored.as_ref())));
 				}
 			}
-			for (name, native, block, stride, lanes) in &formats {
+			for (name, native, block, stride, lanes, int) in &formats {
 				let stride = if *lanes > 1 { interleaved_stride(*block, *stride) } else { *stride };
-				ir.push_str(&self.emit_run_decoder(backend, precision, &suffix, name, *native, *block, stride, 1, *lanes));
-				ir.push_str(&self.emit_run_decoder(backend, precision, &suffix, name, *native, *block, stride, 4, *lanes));
+				ir.push_str(&self.emit_run_decoder(backend, precision, &suffix, name, *native, *block, stride, 1, *lanes, *int));
+				ir.push_str(&self.emit_run_decoder(backend, precision, &suffix, name, *native, *block, stride, 4, *lanes, *int));
 			}
 			ir.push_str(&format!("define internal {state} @recipe.model.dot.run{suffix}({pointer} %matrix, i64 %row, i64 %k, i32 %node, {shared} %x, i32 %stride, i64 %length) #1 {{\nentry:\nswitch i32 %node, label %absent [\n{arms}]\n{bodies}absent:\nunreachable\n}}\n"));
 			// The same formats over four positions at once.
@@ -7844,12 +7985,20 @@ impl NativeModelIr {
 		}
 		Ok(ir)
 	}
-	/// The name of node `index`'s run decoder: its stored format, and the lanes
-	/// its rows interleave when they do.
+	/// The name of node `index`'s run decoder: its stored format, the step and
+	/// length of an int8 run, and the lanes its rows interleave when they do.
 	fn run_key(&self, index: usize) -> Option<String> {
-		let (format, ..) = dot_run_format(&self.plans[index])?;
+		let plan = &self.plans[index];
+		lane_run(plan)?;
+		let mut key = dot_run_format(plan)?.0.name.to_owned();
+		if let Some((step, run)) = int_run(&plan.node, plan.stored.as_ref()) {
+			key.push_str(&format!("_int8_step{step}_run{run}"));
+		}
 		let lanes = interleaved_lanes(&self.graph, index, self.inference, self.rows, self.schedule.lanes);
-		Some(if lanes > 1 { format!("{}_lanes{lanes}", format.name) } else { format.name.to_owned() })
+		if lanes > 1 {
+			key.push_str(&format!("_lanes{lanes}"));
+		}
+		Some(key)
 	}
 	fn trace_precision_nodes(&self, device: &str) -> Result<()> {
 		for (index, plan) in self.plans.iter().enumerate() {
@@ -7935,19 +8084,20 @@ impl NativeModelIr {
 	/// constant offsets; a run over several smaller blocks steps block by block.
 	/// With `positions` of 4 the run adds each weight into four staged positions
 	/// `%pitch` apart and returns the four sums; its format's tables come with the
-	/// one-position run.
-	fn emit_run_decoder(&self, backend: Backend, precision: NativePrecision, suffix: &str, name: &str, native: NativeDequant, block: usize, stride: usize, positions: usize, lanes: u32) -> String {
+	/// one-position run. `int` is the step and length of a run over int8 activations.
+	fn emit_run_decoder(&self, backend: Backend, precision: NativePrecision, suffix: &str, name: &str, native: NativeDequant, block: usize, stride: usize, positions: usize, lanes: u32, int: Option<(usize, usize)>) -> String {
 		let (pointer, shared) = (pointer_type(backend), if backend == Backend::Cpu { "ptr" } else { "ptr addrspace(3)" });
 		let (ty, state) = (precision.model_type, precision.state_type);
+		let run = int.map_or_else(|| dot_run(block), |(_, run)| run);
 		let align = {
-			let (mut a, mut b) = (stride as u64, 16_u64);
+			// An int8 run starts at a multiple of its own bytes.
+			let (mut a, mut b) = (int.map_or(stride, |(_, run)| run / block * stride) as u64, 16_u64);
 			while b != 0 {
 				(a, b) = (b, a % b);
 			}
 			a
 		};
 		let mut operations = NativeQuantOps { globals: String::new(), ir: String::new(), backend, precision, suffix: suffix.to_owned(), next: 0 };
-		let run = dot_run(block);
 		// Blocks aligned to less than a four-byte word are read as aligned words:
 		// the run's place within its word selects one of a body per place, each
 		// with that place folded into its byte offsets.
@@ -7989,8 +8139,12 @@ impl NativeModelIr {
 			};
 			let pitch = if interleaved { 4 * u64::from(lanes) } else { word_align.min(4) };
 			let mut words = std::collections::HashMap::new();
-			let mut sums = vec![zero.clone(); positions];
-			for j in 0..run {
+			let mut sums = match int {
+				Some((step, run)) => emit_q2_0_dots(&mut RunQuantOps { inner: &mut operations, local: 0, block: base.clone(), align: word_align, words: &mut words, skew, pitch }, step, run, &columns, &zero),
+				None => vec![zero.clone(); positions],
+			};
+			let floats = if int.is_none() { run } else { 0 };
+			for j in 0..floats {
 				let (relative, local) = if block >= run { (0, j) } else { (j / block, j % block) };
 				// A later block of the run starts `relative * stride` bytes on: its own
 				// place within a word follows from the run's.
@@ -10213,6 +10367,7 @@ mod gguf {
 			22 => "iq2s",
 			23 => "iq4xs",
 			29 => "iq1m",
+			42 => "q2_0",
 			other => return Err(RecipeError::new(format!("GGUF tensor type {other} is unsupported"))),
 		};
 		let spec = StorageFormat::named(name).and_then(|format| format.spec().map(|spec| (format, spec)));
@@ -15981,6 +16136,7 @@ enum NativeDequant {
 	F32,
 	Nf4,
 	Scalar(ScalarLayout),
+	Q2_0,
 	Q2K,
 	Q3K,
 	Q45K(u8),
@@ -16006,6 +16162,7 @@ impl NativeDequant {
 			}
 			Self::Nf4 => unreachable!("NF4 dequantization requires its model codebook"),
 			Self::Scalar(layout) => quantized::dequant_scalar(operations, layout),
+			Self::Q2_0 => quantized::dequant_q2_0(operations),
 			Self::Q2K => quantized::dequant_q2k(operations),
 			Self::Q3K => quantized::dequant_q3k(operations),
 			Self::Q45K(man) => quantized::dequant_q45k(operations, man),
@@ -16058,6 +16215,7 @@ impl NativeQuantTable {
 enum Quantizer {
 	Raw,
 	Scalar { bits: u8, variant: u8 },
+	Q2_0,
 	Q2K,
 	Q3K,
 	Q45K { bits: u8 },
@@ -16104,6 +16262,7 @@ quantizations! {
 	Q8_0 { code: (0, 8, [0]), block: 32, stride: 34, name: "q8_0", quant: Quantizer::Scalar { bits: 8, variant: 0 }, native: Some(NativeDequant::Scalar(ScalarLayout { sign: 1, exp: 5, man: 8, variant: 0 })) }
 	Q8_1 { code: (0, 8, [1]), block: 32, stride: 36, name: "q8_1", quant: Quantizer::Scalar { bits: 8, variant: 1 }, native: Some(NativeDequant::Scalar(ScalarLayout { sign: 1, exp: 5, man: 8, variant: 1 })) }
 	NF4 { code: (0, 4, [2]), block: 0, stride: 0, name: "q4_nf", quant: Quantizer::Nf4, native: Some(NativeDequant::Nf4) }
+	Q2_0 { code: (0, 2, [0]), block: 64, stride: 18, name: "q2_0", quant: Quantizer::Q2_0, native: Some(NativeDequant::Q2_0) }
 	Q2K { code: (0, 2, [3]), block: 256, stride: 84, name: "q2k", quant: Quantizer::Q2K, native: Some(NativeDequant::Q2K) }
 	Q3K { code: (0, 3, [3, 4, 5, 6]), block: 256, stride: 110, name: "q3k", quant: Quantizer::Q3K, native: Some(NativeDequant::Q3K) }
 	Q4K { code: (0, 4, [3, 4, 5, 6]), block: 256, stride: 144, name: "q4k", quant: Quantizer::Q45K { bits: 4 }, native: Some(NativeDequant::Q45K(4)) }
@@ -16393,7 +16552,7 @@ impl StorageFormat {
 	}
 	fn unavailable(self) -> RecipeError {
 		RecipeError::new(format!(
-			"{} is unavailable; available GGML formats: Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, Q2_K, Q3_K, Q3_K_S, Q3_K_M, Q3_K_L, Q4_K, Q4_K_S, Q4_K_M, Q5_K, Q5_K_S, Q5_K_M, Q6_K, Q8_K, Q4_NF, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ2_M, IQ3_XXS, IQ3_XS, IQ3_S, IQ3_M, IQ4_XS, and IQ4_NL",
+			"{} is unavailable; available GGML formats: Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, Q2_K, Q3_K, Q3_K_S, Q3_K_M, Q3_K_L, Q4_K, Q4_K_S, Q4_K_M, Q5_K, Q5_K_S, Q5_K_M, Q6_K, Q8_K, Q4_NF, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ2_M, IQ3_XXS, IQ3_XS, IQ3_S, IQ3_M, IQ4_XS, and IQ4_NL",
 			quantization(self.0)
 		))
 	}
@@ -16540,6 +16699,16 @@ impl Integer for StorageFormat {
 						_ => unreachable!(),
 					}],
 				);
+			});
+		}
+		if matches!(quantizer, Quantizer::Q2_0) {
+			return encode_blocks(weights, 64, |_, values, data| {
+				let scale = values.iter().fold(0.0_f32, |extreme, value| extreme.max(value.abs()));
+				let inverse = if scale > 0.0 { scale.recip() } else { 0.0 };
+				put_half(data, scale);
+				for lane in values.chunks_exact(4) {
+					data.push(lane.iter().rev().fold(0, |codes, value| codes << 2 | ((value * inverse).round() + 1.0).max(0.0).min(3.0) as u8));
+				}
 			});
 		}
 		if matches!(quantizer, Quantizer::Q2K) {
@@ -23303,11 +23472,14 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 		graph.nodes[index].precision = values;
 		return Ok(());
 	}
-	require(node.op == Primitive::Contraction && node.weights() != 0, format!("{} computes in int{}, which is a precision for a layer's sum; name fp or bf on it", node.identity(index), format.bits))?;
-	let convolution = node.argument[0] != 0.0;
+	// Q2_0 blocks have an int8 run, for a sum's matrix and for an expert table.
+	let runs = format.bits == 8 && graph.stored.get(index).and_then(Option::as_ref).is_some_and(q2_0_matrix);
+	let expert = runs && matches!(node.op, Primitive::ExpertIn | Primitive::ExpertOut);
+	require((node.op == Primitive::Contraction || expert) && node.weights() != 0, format!("{} computes in int{}, which is a precision for a layer's sum; name fp or bf on it", node.identity(index), format.bits))?;
+	let convolution = !expert && node.argument[0] != 0.0;
 	if convolution {
 		require(format.bits == 8, format!("{} requires int8 or floating point for convolution", node.identity(index)))?;
-	} else {
+	} else if !expert {
 		require(node.input.channels % 32 == 0, format!("{} computes in int{} over {} inputs; an int sum walks whole blocks of 32 inputs", node.identity(index), format.bits, node.input.channels))?;
 		require(node.argument[1] == 0.0, format!("{} computes in int{} with a fused relu; the relu of an int sum is its own op", node.identity(index), format.bits))?;
 	}
@@ -23318,10 +23490,11 @@ fn finish_int_sums(graph: &mut Graph, index: usize, config: Config) -> Result<()
 	}
 	.ok_or_else(|| RecipeError::new(format!("{} computes in int{}, which has no block storage; int8 and int4 do", node.identity(index), format.bits)))?;
 	// K-block weights have their own dot products against int8 activations.
-	// Retain the file's packed bytes for single and mixed projection planes.
+	// Retain the file's packed bytes for single and mixed projection planes, and
+	// for the blocks a run dots.
 	let kept = graph.stored.get(index).and_then(Option::as_ref).filter(|weight| {
 		if !weight.codebook.is_empty() || weight.segments.is_empty() { return false; }
-		weight.segments.iter().all(|(span, _)| *span == storage || !convolution && format.bits == 8 && span.spec().is_some_and(|spec| matches!(spec.codec, StorageCodec::Q4K | StorageCodec::Q5K | StorageCodec::Q6K)))
+		runs && !convolution || weight.segments.iter().all(|(span, _)| *span == storage || !convolution && format.bits == 8 && span.spec().is_some_and(|spec| matches!(spec.codec, StorageCodec::Q4K | StorageCodec::Q5K | StorageCodec::Q6K)))
 	});
 	let kept = kept.map(|weight| weight.format);
 	let node = &mut graph.nodes[index];
@@ -23475,6 +23648,12 @@ fn push_node(graph: &mut Graph, op: Primitive, output: Shape, parameters: usize,
 			}
 		}
 	};
+	// An expert table is a sum over its rows: where the block's sums compute in
+	// int8 and the table's blocks have an int8 run, the table does as well.
+	let sum = graph.profile.resolve(graph.block_blck_precision.unwrap_or(graph.profile.sum));
+	if matches!(op, Primitive::ExpertIn | Primitive::ExpertOut) && sum == Compute::INT8 && stored.as_ref().is_some_and(q2_0_matrix) {
+		(node.precision, node.kv_precision, node.acc) = (sum, sum, graph.profile.acc_of(PrecisionKind::Sum));
+	}
 	// A node bound to stored bytes owns no host span: the load kernel writes its
 	// weights on the device from those bytes. Every other node reserves its span here.
 	if stored.is_none() {
@@ -23484,7 +23663,7 @@ fn push_node(graph: &mut Graph, op: Primitive, output: Shape, parameters: usize,
 	graph.nodes.push(node);
 	graph.stored.push(stored);
 	graph.requantize.push(None);
-	if matches!(precision, Compute::Int(_)) {
+	if matches!(graph.nodes[index].precision, Compute::Int(_)) {
 		let config = graph.config.ok_or_else(|| RecipeError::new("integer sum graph has no run configuration"))?;
 		finish_int_sums(graph, index, config)?;
 	}
@@ -25708,7 +25887,7 @@ impl NativeTape {
 			let route = if node.op == Primitive::Contraction && program.schedule.matrix && matrix_capable(native) {
 				capability.matrix.map(|(_, name)| name).or(capability.vector).unwrap_or("none")
 			} else { capability.vector.or(capability.matrix.map(|(_, name)| name)).unwrap_or("none") };
-			let storage = if node.int_bits == 4 { "q4_1" } else if node.int_bits != 0 { "q8_0" } else { "file" };
+			let storage = StorageFormat(node.storage).spec().filter(|_| node.int_bits != 0).map_or("file", |spec| spec.codec.quantization().name);
 			let detail = if node.int_bits != 0 && inference {
 				format!("; {storage} weights, {} activations", if node.int_bits == 32 { "unchanged fp32".to_owned() } else { format!("int{}", node.int_bits) })
 			} else if node.int_bits != 0 {

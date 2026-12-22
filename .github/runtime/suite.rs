@@ -766,6 +766,163 @@ fn check_short_projection(report: &mut Report, work: &Path) {
 	);
 }
 
+/// Writes a GGUF file of tensors given as name, dimensions, GGML type and bytes.
+fn write_tensors(path: &Path, tensors: &[(&str, [usize; 3], u32, Vec<u8>)]) {
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+	out.extend_from_slice(&1u64.to_le_bytes());
+	gguf_text(&mut out, "general.architecture");
+	out.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut out, "llama");
+	let mut data = Vec::new();
+	for (name, shape, kind, bytes) in tensors {
+		let shape = &shape[..if shape[2] == 1 { 2 } else { 3 }];
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+		for dimension in shape { out.extend_from_slice(&(*dimension as u64).to_le_bytes()); }
+		out.extend_from_slice(&kind.to_le_bytes());
+		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		data.extend_from_slice(bytes);
+		while data.len() % 32 != 0 { data.push(0); }
+	}
+	while out.len() % 32 != 0 { out.push(0); }
+	out.extend(data);
+	std::fs::write(path, out).expect("cannot write the tensor file");
+}
+
+fn random_bits(state: &mut u64) -> u64 {
+	*state ^= *state << 13;
+	*state ^= *state >> 7;
+	*state ^= *state << 17;
+	*state
+}
+
+/// Random Q2_0 rows, as bytes and as the weights they stand for: 64 to a block of
+/// an fp16 scale and two bits each, whose codes are -1, 0, 1 and 2 scales.
+fn q2_0_rows(state: &mut u64, columns: usize, rows: usize) -> (Vec<u8>, Vec<f64>) {
+	let (mut bytes, mut weights) = (Vec::new(), Vec::with_capacity(columns * rows));
+	for block in 0..columns * rows / 64 {
+		let power = block % 3;
+		bytes.extend_from_slice(&((10 + power as u16) << 10).to_le_bytes());
+		for _ in 0..16 {
+			let codes = (random_bits(state) >> 24) as u8;
+			bytes.push(codes);
+			weights.extend((0..4).map(|lane| (f64::from(codes >> (2 * lane) & 3) - 1.0) * 2f64.powi(power as i32 - 5)));
+		}
+	}
+	(bytes, weights)
+}
+
+/// The inputs an int8 sum sees: every `step` of them rounded to codes of one scale.
+fn int8_inputs(values: &[f64], step: usize) -> Vec<f64> {
+	values.chunks(step).flat_map(|chunk| {
+		let extreme = chunk.iter().map(|value| *value as f32).fold(0.0_f32, |extreme, value| if value.abs() > extreme.abs() { value } else { extreme });
+		let inverse = -127.0 / extreme;
+		chunk.iter().map(|value| if extreme == 0.0 { 0.0 } else { f64::from((*value as f32 * inverse).round_ties_even().clamp(-128.0, 127.0)) / f64::from(inverse) }).collect::<Vec<_>>()
+	}).collect()
+}
+
+fn matrix_product(weights: &[f64], input: &[f64]) -> Vec<f64> {
+	weights.chunks(input.len()).map(|row| row.iter().zip(input).map(|(weight, value)| weight * value).sum()).collect()
+}
+
+/// Q2_0 weights decode as they are defined, and a projection and a mixture of
+/// experts over them give the sums of that algebra: over the inputs as they are
+/// in fp32, and over their codes in int8.
+fn check_q2_0(report: &mut Report, work: &Path) {
+	const POSITIONS: usize = 6;
+	const WIDTH: usize = 256;
+	// The last layer projects onto the vocabulary, so an identity there needs as many tokens as channels.
+	const TOKENS: usize = WIDTH;
+	const HIDDEN: usize = 64;
+	const EXPERTS: usize = 4;
+	// The llama.cpp table gives 256 inputs one step, every other table 32.
+	let step = if std::env::var("RECIPE_CONFIG").as_deref() == Ok("llamacpp") { 256 } else { 32 };
+	let mut state = 0x9E37_79B9_7F4A_7C15;
+	// The first channel alone scores the experts: the first two alike where it is
+	// positive, the last two alike where it is negative, so each has weight one half.
+	let embedding = (0..TOKENS * WIDTH)
+		.map(|at| if at % WIDTH == 0 { if at / WIDTH % 2 == 0 { 4.0 } else { -4.0 } } else { (random_bits(&mut state) >> 40) as f64 / 8_388_608.0 - 1.0 })
+		.collect::<Vec<f64>>();
+	let floats = |values: &[f64]| values.iter().flat_map(|value| (*value as f32).to_le_bytes()).collect::<Vec<u8>>();
+	let (matrix_bytes, matrix) = q2_0_rows(&mut state, WIDTH, TOKENS);
+	let projection_path = work.join("q2-0-projection.gguf");
+	write_tensors(&projection_path, &[("token_embd.weight", [WIDTH, TOKENS, 1], 0, floats(&embedding)), ("output.weight", [WIDTH, TOKENS, 1], 42, matrix_bytes)]);
+	let projection = Gguf::open(&projection_path).expect("cannot open the Q2_0 projection");
+	let stored = projection.tensor("output.weight").expect("the Q2_0 projection has no matrix");
+	let decoded = (0..TOKENS).flat_map(|row| projection.row(stored, row).expect("cannot decode a Q2_0 row")).collect::<Vec<_>>();
+	report.record("q2_0_rows", prediction_bits(&decoded) == prediction_bits(&matrix), format!("weights={} blocks={}", decoded.len(), decoded.len() / 64));
+
+	let (gate_bytes, gate) = q2_0_rows(&mut state, WIDTH, HIDDEN * EXPERTS);
+	let (up_bytes, up) = q2_0_rows(&mut state, WIDTH, HIDDEN * EXPERTS);
+	let (down_bytes, down) = q2_0_rows(&mut state, HIDDEN, WIDTH * EXPERTS);
+	let (shared_gate_bytes, shared_gate) = q2_0_rows(&mut state, WIDTH, HIDDEN);
+	let (shared_up_bytes, shared_up) = q2_0_rows(&mut state, WIDTH, HIDDEN);
+	let (shared_down_bytes, shared_down) = q2_0_rows(&mut state, HIDDEN, WIDTH);
+	let router = (0..WIDTH * EXPERTS).map(|at| if at % WIDTH != 0 { 0.0 } else if at / WIDTH < 2 { 0.5 } else { -0.5 }).collect::<Vec<f64>>();
+	let identity = (0..WIDTH * TOKENS).map(|at| if at % WIDTH == at / WIDTH { 1.0 } else { 0.0 }).collect::<Vec<f64>>();
+	let experts_path = work.join("q2-0-experts.gguf");
+	write_tensors(&experts_path, &[
+		("token_embd.weight", [WIDTH, TOKENS, 1], 0, floats(&embedding)),
+		("blk.0.ffn_gate_inp.weight", [WIDTH, EXPERTS, 1], 0, floats(&router)),
+		("blk.0.ffn_gate_exps.weight", [WIDTH, HIDDEN, EXPERTS], 42, gate_bytes),
+		("blk.0.ffn_up_exps.weight", [WIDTH, HIDDEN, EXPERTS], 42, up_bytes),
+		("blk.0.ffn_down_exps.weight", [HIDDEN, WIDTH, EXPERTS], 42, down_bytes),
+		("blk.0.ffn_gate_shexp.weight", [WIDTH, HIDDEN, 1], 42, shared_gate_bytes),
+		("blk.0.ffn_up_shexp.weight", [WIDTH, HIDDEN, 1], 42, shared_up_bytes),
+		("blk.0.ffn_down_shexp.weight", [HIDDEN, WIDTH, 1], 42, shared_down_bytes),
+		("output.weight", [WIDTH, TOKENS, 1], 0, floats(&identity)),
+	]);
+	let experts = Gguf::open(&experts_path).expect("cannot open the Q2_0 experts");
+
+	let product = |weights: &[f64], input: &[f64], int8: bool| if int8 { matrix_product(weights, &int8_inputs(input, step.min(input.len()))) } else { matrix_product(weights, input) };
+	let feed = |gate: &[f64], up: &[f64], down: &[f64], input: &[f64], int8: bool| {
+		let gated = product(gate, input, int8).iter().zip(product(up, input, int8)).map(|(gate, up)| gate / (1.0 + (-gate).exp()) * up).collect::<Vec<_>>();
+		product(down, &gated, int8)
+	};
+	let wanted = |mixture: bool, token: usize, int8: bool| {
+		let input = &embedding[token * WIDTH..(token + 1) * WIDTH];
+		if !mixture { return product(&matrix, input, int8); }
+		// The mixture adds to its own input.
+		let mut sum = feed(&shared_gate, &shared_up, &shared_down, input, int8).iter().zip(input).map(|(shared, input)| shared + input).collect::<Vec<_>>();
+		let table = WIDTH * HIDDEN;
+		let routed = if input[0] > 0.0 { [0, 1] } else { [2, 3] };
+		for expert in routed {
+			let span = expert * table..(expert + 1) * table;
+			for (sum, part) in sum.iter_mut().zip(feed(&gate[span.clone()], &up[span.clone()], &down[span], input, int8)) { *sum += part / 2.0; }
+		}
+		sum
+	};
+	for (name, mixture, int8) in [("q2_0_projection_fp32", false, false), ("q2_0_projection_int8", false, true), ("q2_0_experts_fp32", true, false), ("q2_0_experts_int8", true, true)] {
+		let model = recipe.model().no(bias).embed(TOKENS, WIDTH).fp(32);
+		let routed = recipe.model().gguf_moe(EXPERTS, 2, HIDDEN, Activation::Silu, Scoring::Softmax, true, SharedExpert::Ungated { count: 1 }, 1.0, false);
+		let model = match (mixture, int8) {
+			(false, false) => model.layer(TOKENS).fp(32),
+			(false, true) => model.layer(TOKENS).int(8),
+			(true, false) => model.res([Block::from(routed.fp(32))]).layer(TOKENS).fp(32),
+			(true, true) => model.res([Block::from(routed.int(8))]).layer(TOKENS).fp(32),
+		};
+		let file = if mixture { &experts } else { &projection };
+		let placed = file.place(&model, POSITIONS, &[]);
+		let (mut worst, mut other, mut range) = (0.0_f64, 0.0_f64, 0.0_f64);
+		let mut compare = |token: usize, got: Vec<f64>| {
+			let want = wanted(mixture, token, int8);
+			worst = worst.max(worst_absolute(&got, &want));
+			other = other.max(worst_absolute(&got, &wanted(mixture, token, !int8)));
+			range = range.max(want.iter().fold(0.0_f64, |range, value| range.max(value.abs())));
+		};
+		// Windows of one to five positions, then one position more.
+		for count in 1..POSITIONS {
+			let ids = (0..count as u32).collect::<Vec<_>>();
+			compare(count - 1, placed.prefill(&ids));
+			compare(count, placed.step(count as u32));
+		}
+		// The two algebras differ by the rounding of the inputs, so the bound tells them apart.
+		report.record(name, worst < 1e-5 * range && other > 1e-3 * range, format!("worst_abs_err={worst:.9} largest={range:.6} step={step} other_algebra_err={other:.6}"));
+	}
+}
+
 /// Compare a public GPT-2 GGUF with teacher-forced CPU logits from llama.cpp b10705.
 /// The reference stores GPTNORM1, four u32 counts (prompt, sequence, vocabulary,
 /// steps), sequence u32 token IDs, then step-major fp32 logits, all little-endian.
@@ -942,6 +1099,11 @@ fn main() {
 		println!("DIES PASS executed={}", report.checks.len());
 		return;
 	}
+	if std::env::args().any(|argument| argument == "--q2-0") {
+		check_q2_0(&mut report, &work);
+		assert!(report.checks.iter().all(|check| check.passed), "Q2_0 weights give other sums than their algebra");
+		return;
+	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
@@ -979,6 +1141,8 @@ fn main() {
 		return;
 	}
 	for (mode, config, name) in [
+		("--q2-0", None, "q2_0_step_32"),
+		("--q2-0", Some("llamacpp"), "q2_0_step_256"),
 		("--attention", None, "attention_fp16_kv_wide_sum"),
 		("--attention-rescale", None, "attention_fp16_kv_wide_rescale"),
 		("--attention", Some("llamacpp"), "attention_online_fp16_kv_wide_sum"),
