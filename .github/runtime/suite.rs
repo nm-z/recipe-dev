@@ -435,6 +435,87 @@ fn main() {
 	report.record("script_dependency_failure", !output.status.success() && output.stdout.is_empty() && stderr.contains("intentional compile failure"), format!("exit_code={:?} output_bytes={}", output.status.code(), output.stdout.len()));
 }
 
+/// A sum over every stored weight format, one position alone and a window of 39
+/// (a whole panel of 32, a group of four and three single positions), against the
+/// decoded weights summed in f64. The scales are 2^-10; every other bit is random.
+fn check_packed_windows(report: &mut Report, work: &Path) {
+	const TERMS: usize = 1024;
+	const ROWS: usize = 37;
+	// Name, GGUF type, values and bytes of a block, and where its half-precision scales are.
+	const FORMATS: [(&str, u32, usize, usize, &[usize]); 23] = [
+		("f32", 0, 1, 4, &[]), ("f16", 1, 1, 2, &[]), ("q4_0", 2, 32, 18, &[0]), ("q4_1", 3, 32, 20, &[0, 2]), ("q5_0", 6, 32, 22, &[0]), ("q5_1", 7, 32, 24, &[0, 2]),
+		("q8_0", 8, 32, 34, &[0]), ("q2k", 10, 256, 84, &[80, 82]), ("q3k", 11, 256, 110, &[108]), ("q4k", 12, 256, 144, &[0, 2]), ("q5k", 13, 256, 176, &[0, 2]), ("q6k", 14, 256, 210, &[208]),
+		("q8k", 15, 256, 292, &[]), ("iq2xxs", 16, 256, 66, &[0]), ("iq2xs", 17, 256, 74, &[0]), ("iq3xxs", 18, 256, 98, &[0]), ("iq1s", 19, 256, 50, &[0]), ("iq4nl", 20, 32, 18, &[0]),
+		("iq3s", 21, 256, 110, &[0]), ("iq2s", 22, 256, 82, &[0]), ("iq4xs", 23, 256, 136, &[0]), ("iq1m", 29, 256, 56, &[]), ("q4k narrow", 12, 256, 144, &[0, 2]),
+	];
+	const SCALE: u16 = 0x1400;
+	let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+	let mut random = || {
+		state ^= state << 13;
+		state ^= state >> 7;
+		state ^= state << 17;
+		state
+	};
+	let mut header = b"GGUF".to_vec();
+	header.extend_from_slice(&3u32.to_le_bytes());
+	header.extend_from_slice(&(FORMATS.len() as u64).to_le_bytes());
+	header.extend_from_slice(&1u64.to_le_bytes());
+	gguf_text(&mut header, "general.architecture");
+	header.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut header, "llama");
+	let mut data = Vec::new();
+	for (name, kind, block, stride, scales) in FORMATS {
+		gguf_text(&mut header, name);
+		header.extend_from_slice(&2u32.to_le_bytes());
+		header.extend_from_slice(&(TERMS as u64).to_le_bytes());
+		header.extend_from_slice(&(ROWS as u64).to_le_bytes());
+		header.extend_from_slice(&kind.to_le_bytes());
+		header.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		for _ in 0..ROWS * TERMS / block {
+			let mut bytes = (0..stride).map(|_| (random() >> 24) as u8).collect::<Vec<_>>();
+			for at in scales { bytes[*at..at + 2].copy_from_slice(&SCALE.to_le_bytes()); }
+			match name {
+				"f32" => bytes.copy_from_slice(&((random() % 129) as f32 / 64.0 - 1.0).to_le_bytes()),
+				"f16" => bytes[1] = bytes[1] & 0x83 | 0x30,
+				"q8k" => bytes[..4].copy_from_slice(&(1.0f32 / 1024.0).to_le_bytes()),
+				// The scale is spread over the top four bits of four words.
+				"iq1m" => for (word, bits) in [0u8, 0, 4, 1].into_iter().enumerate() { bytes[49 + 2 * word] = bytes[49 + 2 * word] & 0x0f | bits << 4; },
+				_ => {}
+			}
+			data.extend(bytes);
+		}
+		while data.len() % 32 != 0 { data.push(0); }
+	}
+	while header.len() % 32 != 0 { header.push(0); }
+	header.extend(data);
+	let path = work.join("packed.gguf");
+	std::fs::write(&path, header).expect("cannot write the packed checkpoint");
+	let file = Gguf::open(&path).expect("cannot open the packed checkpoint");
+	let (mut worst, mut worst_format, mut finite) = (0.0f64, "none", true);
+	for (name, ..) in FORMATS {
+		let tensor = file.tensor(name).expect("a packed tensor is absent");
+		let weights = file.values(tensor).expect("cannot decode a packed tensor");
+		let plan = file.plan().node(&[tensor.clone()]);
+		// A narrow model rounds each weight and result to 11 bits.
+		let (model, unit) = if name == "q4k narrow" { (recipe.model().no(bias).layer(ROWS).fp(16), 1e-3) } else { (recipe.model().no(bias).layer(ROWS).fp(32), 1e-6) };
+		for length in [1, 39] {
+			let input = (0..TERMS * length).map(|_| (random() % 129) as f64 / 64.0 - 1.0).collect::<Vec<_>>();
+			let got = file.infer(&model, &plan, &input, TERMS);
+			assert_eq!(got.len(), ROWS * length, "{name} returned a wrong shape");
+			for row in 0..ROWS {
+				for position in 0..length {
+					let products = (0..TERMS).map(|term| weights[row * TERMS + term] * input[term * length + position]);
+					let (sum, size) = products.fold((0.0, 0.0), |(sum, size), product| (sum + product, size + f64::abs(product)));
+					let error = (got[row * length + position] - sum).abs() / (size * unit);
+					finite &= error.is_finite();
+					if error > worst { (worst, worst_format) = (error, name); }
+				}
+			}
+		}
+	}
+	report.record("packed_windows", finite && worst <= 1.0, format!("formats={} worst_error_of_bound={worst:.6} in {worst_format}", FORMATS.len()));
+}
+
 /// A three-channel identity projection makes the affine normalization's output directly observable.
 fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 	let mut tensors = vec![
@@ -766,6 +847,8 @@ fn main() {
 		return;
 	}
 	script_dependencies(&work, &mut report);
+	// The packed sums of the CPU; a GPU has kernels of its own.
+	if std::env::var_os("RECIPE_FORCE_CPU").is_some() { check_packed_windows(&mut report, &work); }
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
