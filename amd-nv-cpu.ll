@@ -7778,7 +7778,7 @@ ptr addrspace(1) nocapture writeonly %output, ptr addrspace(1) %context, ptr add
 i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %query.begin, i32 %query.span, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
 i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width, i32 %select.block, double %epsilon,
 i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1 %online, i1 %round.values, i32 %buffer.length, i32 %buffer.origin,
-i32 %width, i1 %half.bit, i32 %record.bytes ) #3 { entry:
+i32 %window, i32 %width, i1 %half.bit, i32 %record.bytes ) #3 { entry:
 %x = alloca [256 x RECIPE_STATE], align 16, addrspace(5)
 %a = alloca [256 x RECIPE_STATE], align 16, addrspace(5)
 %lid = call i32 @recipe.local.id.x()
@@ -7912,9 +7912,16 @@ clear.done:
 %q.values = add i64 %q.cache.row, %q.value.records
 %q.score.row = mul i64 %q.row.wide, %score.stride
 %q.scores = add i64 %score.base, %q.score.row
+; A sliding layer reads the last %window positions, and zero names no window.
+%window.none = icmp eq i32 %window, 0
+%window.fits = icmp ult i32 %q.position, %window
+%window.whole = or i1 %window.none, %window.fits
+%window.before = sub i32 %q.position, %window
+%window.start = add i32 %window.before, 1
+%first.key = select i1 %window.whole, i32 0, i32 %window.start
 br label %key.loop
 key.loop:
-%k = phi i32 [ 0, %clear.done ], [ %k.next, %key.done ]
+%k = phi i32 [ %first.key, %clear.done ], [ %k.next, %key.done ]
 %peak = phi RECIPE_STATE [ 0x0000000000000000, %clear.done ], [ %peak.kept, %key.done ]
 %total = phi RECIPE_STATE [ 0x0000000000000000, %clear.done ], [ %total.kept, %key.done ]
 %k.more = icmp ule i32 %k, %q.position
