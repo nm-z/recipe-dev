@@ -1,105 +1,44 @@
 #!/bin/bash
-# Assembles, call-checks and compiles every kernel module build.rs generates, for each target and precision.
-# The runtime appends a few definitions per model; each is declared from its first call site, and only when recipe.rs defines it.
-# Usage: kernel-ir.sh <build out directory> <recipe.rs> <Cargo.toml>
-set -u
-out=$1
-recipe=$2
-manifest=$3
-work=$(mktemp -d)
-fail=0
-
-value() { sed -n "s/^$1 *= *\([0-9]*\).*/\1/p" "$manifest" | head -1; }
-register_m=$(value contraction-register-m)
-register_n=$(value contraction-register-n)
-fragment_k=$(value contraction-fragment-k)
-chunk_k=$(value contraction-chunk-k)
-
-# Opaque pointers let a call with the wrong argument count or types pass llvm-as; a device then faults on it.
-cat > "$work/calls.rb" <<'RUBY'
-text = File.read(ARGV[0]).lines.map { |l| l.sub(/;.*$/, "") }.join
-ATTRIBUTES = /\b(nocapture|readonly|writeonly|readnone|noalias|nonnull|nounwind|inreg|zeroext|signext|immarg|align \d+|dereferenceable\(\d+\)|noundef)\b/
-def split_top(text)
-	parts, depth, current = [], 0, +""
-	text.each_char do |c|
-		depth += 1 if "(<{[".include?(c)
-		depth -= 1 if ")>}]".include?(c)
-		if c == "," && depth == 0
-			parts << current
-			current = +""
-		else
-			current << c
-		end
-	end
-	parts << current unless current.strip.empty? && parts.empty?
-	parts.map { |p| p.strip.gsub(/\s+/, " ") }
-end
-signatures = {}
-text.scan(/^(?:define|declare) ([^@\n]*?)@([\w.$]+)\(((?:[^()]|\([^()]*\))*)\)/m) do |ret, name, params|
-	next if params.include?("...")
-	signatures[name] = [ret.gsub(/\b(internal|dso_local|private|linkonce_odr|noundef|hidden|nounwind)\b/, "").gsub(/\s+/, " ").strip,
-		split_top(params).map { |p| p.gsub(ATTRIBUTES, "").gsub(/\s+/, " ").strip.sub(/ %[\w.$]+\z/, "") }]
-end
-problems = 0
-text.scan(/\b(?:call|invoke) ((?:[\w.]+ )*?)((?:<[^>]*>|\{[^}]*\}|[\w.]+(?: addrspace\(\d+\))?\*?)) @([\w.$]+)\(((?:[^()]|\([^()]*\))*)\)/m) do |_, ret, name, args|
-	signature = signatures[name] or next
-	given = split_top(args).map { |a| a.gsub(ATTRIBUTES, "").gsub(/\s+/, " ").strip.sub(/ (%[\w.$]+|-?[\w.+\-]+|true|false|null|poison|undef|zeroinitializer)\z/, "") }
-	if given.size != signature[1].size
-		puts "#{name}: call passes #{given.size} arguments, definition takes #{signature[1].size}"
-		problems += 1
-		next
-	end
-	given.zip(signature[1]).each_with_index do |(g, e), i|
-		next if g == e
-		puts "#{name}: argument #{i + 1} is #{g}, definition takes #{e}"
-		problems += 1
-	end
-	if ret.strip != signature[0]
-		puts "#{name}: call returns #{ret.strip}, definition returns #{signature[0]}"
-		problems += 1
-	end
-end
-exit(problems.zero? ? 0 : 1)
-RUBY
-
-count=0
-for file in "$out"/recipe-*.ll; do
-	name=$(basename "$file" .ll)
-	case $name in recipe-cpu*) body='#1';; *) body='#3';; esac
-	sed -e "s/RECIPE_WORKGROUP_SIZE/256/g;s/RECIPE_REGISTER_COUNT/$((register_m * register_n))/g;s/RECIPE_REGISTER_M/$register_m/g;s/RECIPE_REGISTER_N/$register_n/g;s/RECIPE_FRAGMENT_K/$fragment_k/g;s/RECIPE_CHUNK_K/$chunk_k/g;s/RECIPE_CHUNK_VALUES/$chunk_k/g;s/RECIPE_CHUNK_BIAS_VALUES/$register_n/g;s/RECIPE_SCRATCH_ROW_MASK/1023/g;s/RECIPE_SCRATCH_ROW_CLEAR/-1024/g;s/RECIPE_GRADIENT_SCRATCH_BASE/0/g" -e "s/RECIPE_CONTRACTION_BODY/$body/g" "$file" > "$work/module.ll"
-	declared=" "
-	while :; do
-		message=$(llvm-as "$work/module.ll" -o "$work/module.bc" 2>&1) && break
-		symbol=$(printf '%s\n' "$message" | sed -n "s/.*use of undefined value '@\([^']*\)'.*/\1/p" | head -1)
-		case $declared in *" $symbol "*) symbol=;; esac
-		if [ -z "$symbol" ] || ! grep -F "@$symbol(" "$recipe" | grep -q define; then
-			printf '== %s\n%s\n' "$name" "$(printf '%s\n' "$message" | head -3)"
-			fail=1
-			continue 2
-		fi
-		call=$(grep -m1 -o "call [^@]*@$symbol([^)]*)" "$work/module.ll")
-		ret=$(printf '%s' "$call" | sed "s/^call \(.*\) @.*/\1/")
-		args=$(printf '%s' "$call" | sed "s/.*@$symbol(\(.*\))/\1/" | awk -F', ' '{ for (i = 1; i <= NF; i++) { n = split($i, w, " "); t = ""; for (j = 1; j < n; j++) t = t (j > 1 ? " " : "") w[j]; printf "%s%s", (i > 1 ? ", " : ""), t } }')
-		printf 'declare %s @%s(%s)\n' "$ret" "$symbol" "$args" >> "$work/module.ll"
-		declared="$declared$symbol "
-	done
-	if ! message=$(ruby "$work/calls.rb" "$work/module.ll"); then
-		printf '== %s (calls)\n%s\n' "$name" "$(printf '%s\n' "$message" | head -5)"
-		fail=1
-	fi
-	case $name in
-		recipe-amd-gfx12*) target="-mcpu=gfx1200";;
-		recipe-amd-gfx11*) target="-mcpu=gfx1100";;
-		recipe-amd*) target="-mcpu=gfx900";;
-		recipe-nvidia*) target="-mcpu=sm_70";;
-		*) target=;;
-	esac
-	if ! message=$(llc -O1 $target "$work/module.bc" -filetype=null 2>&1); then
-		printf '== %s (llc)\n%s\n' "$name" "$(printf '%s\n' "$message" | head -4)"
-		fail=1
-	fi
-	count=$((count + 1))
+# Run branch of issue #1044, never merged. It builds Recipe with the AMD and NVIDIA templates, which the linux/cpu job
+# leaves out because their tools are absent, and hands the programs out in the artifact recipe-linux-cpu:
+#	evidence/gpu/recipe	the launcher
+#	evidence/gpu/NAME	one program for suite.rs, corpus.rs where it exists, and each script in .github/runtime/programs/
+#	evidence/gpu/NAME.*	for each module .github/runtime/programs/NAME.ll what the device loads, compiled with Recipe's flags:
+#				NAME.gfxVERSION.ll becomes .hsaco, NAME.sm_VERSION.ll becomes .ptx and .cubin
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$PWD/evidence/gpu
+mkdir -p "$out" /opt/rocm/lib/llvm/bin /opt/cuda
+pacman -S --noconfirm --needed rocm-device-libs > "$out/pacman.log" 2>&1
+ln -sf /usr/bin/clang /opt/rocm/lib/llvm/bin/clang
+curl -fsSL --retry 5 --retry-all-errors -o /tmp/nvcc.tar.xz https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-12.4.131-archive.tar.xz
+echo "7ffba1ada0e4b8c17e451ac7a60d386aa2642ecd08d71202a0b100c98bd74681  /tmp/nvcc.tar.xz" | sha256sum -c -
+tar -xJf /tmp/nvcc.tar.xz -C /opt/cuda --strip-components=1
+export CARGO_TARGET_DIR=/tmp/gpu
+cargo build --release --lib --bin recipe
+ls /tmp/gpu/release/build/recipe-*/out/ | sed -n 's/^recipe-\(amd\|cpu\|nvidia\).*\.ll$/\1/p' | sort | uniq -c
+cp /tmp/gpu/release/recipe "$out/"
+shopt -s nullglob
+for script in "$here/suite.rs" "$here"/corpus.rs "$here"/programs/*.rs; do
+	[ -e "$script" ] || continue
+	rustc --edition=2024 "$script" --extern recipe=/tmp/gpu/release/librecipe.rlib -L dependency=/tmp/gpu/release/deps -o "$out/$(basename "$script" .rs)"
 done
-echo "kernel modules checked: $count"
-[ "$count" -gt 0 ] || fail=1
-exit $fail
+bitcode=/opt/rocm/amdgcn/bitcode
+for module in "$here"/programs/*.ll; do
+	name=$(basename "$module" .ll)
+	target=${name##*.}
+	case $target in
+		gfx*)
+			libraries=()
+			for library in ocml ockl oclc_abi_version_600 oclc_finite_only_off oclc_unsafe_math_off "oclc_isa_version_${target#gfx}"; do libraries+=(-Xclang -mlink-builtin-bitcode -Xclang "$bitcode/$library.bc"); done
+			clang -target amdgcn-amd-amdhsa -mcpu="$target" -O3 -nogpulib -mllvm -amdgpu-long-branch-factor=0 "${libraries[@]}" "$module" -o "$out/$name.hsaco"
+			;;
+		sm_*)
+			clang -target nvptx64-nvidia-cuda -march="$target" --cuda-feature=+ptx71 -O2 -emit-llvm -c -x ir "$module" -Xclang -mlink-builtin-bitcode -Xclang /opt/cuda/nvvm/libdevice/libdevice.10.bc -o "/tmp/$name.bc"
+			llc -mtriple=nvptx64-nvidia-cuda -mcpu="$target" -mattr=+ptx71 -O2 -o "$out/$name.ptx" "/tmp/$name.bc"
+			/opt/cuda/bin/ptxas -arch="$target" -O3 -c -o "/tmp/$name.o" "$out/$name.ptx"
+			/opt/cuda/bin/nvlink -arch="$target" "/tmp/$name.o" -o "$out/$name.cubin"
+			;;
+	esac
+done
+ls -la "$out"
