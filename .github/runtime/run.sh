@@ -42,3 +42,15 @@ for module in "$here"/programs/*.ll; do
 	esac
 done
 ls -la "$out"
+# The weight holder alone with this build, and the two models of its checks for a run on a card.
+# held-3.gguf is written once and deleted at the end; the link keeps it.
+work=/tmp/weights
+mkdir -p "$work"
+(until ln "$work/held-3.gguf" /tmp/held-3.gguf 2> /dev/null; do sleep 0.2; done) &
+link=$!
+RECIPE_FORCE_CPU=1 RECIPE_SUITE_GROUP=weights RECIPE_SUITE_ROOT=$here RECIPE_SUITE_WORK=$work RECIPE_EVIDENCE=$out/weights.json RECIPE_BINARY=/tmp/gpu/release/recipe \
+	timeout 600 "$out/suite" > "$out/weights.log" 2>&1 && echo "weight holder checks passed" || echo "weight holder checks ended with $?"
+kill "$link" 2> /dev/null || true
+grep -E 'WEIGHTS PASS|passed|panicked|failed' "$out/weights.log" | head -40 || true
+for model in "$work/held-lookup.gguf" /tmp/held-3.gguf; do [ ! -e "$model" ] || gzip -c "$model" > "$out/$(basename "$model").gz"; done
+ls -la "$out"
