@@ -1,0 +1,31 @@
+diff --git a/recipe.rs b/recipe.rs
+index 47189922..de558091 100644
+--- a/recipe.rs
++++ b/recipe.rs
+@@ -5255,7 +5255,7 @@ impl NativeModelIr {
+ 					let fast_attention = self.inference
+ 						&& !online_order
+ 						&& self.rows == 1
+-						&& backend == Backend::Amd
++						&& backend != Backend::Cpu
+ 						&& self.node_precision(node).state.bytes() <= self.node_precision(node).model.bytes().saturating_mul(2)
+ 						&& self.schedule.shared_values >= extent.k.saturating_mul(2)
+ 						&& attention == "attention_forward_body"
+@@ -5280,8 +5280,15 @@ impl NativeModelIr {
+ 					if fast_attention {
+ 						let prefix = format!("n{index}.attention.step");
+ 						let kv_heads = integer_argument(node.argument[1], "attention key-value heads")?;
+-						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0, i32 {sliding} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
+-						ir.push_str(&format!("br i1 %{prefix}.one, label %{prefix}.fast, label %{prefix}.generic\n{prefix}.fast:\n{fast_call}br label %{prefix}.done\n{prefix}.generic:\n{normal_call}br label %{prefix}.done\n{prefix}.done:\n"));
++						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 %{prefix}.at, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0, i32 {sliding} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, kv_heads = kv_heads);
++						// A step and a window that verifies drafts take the step body once for
++						// each position: every position scores the keys before it, which the
++						// calls before it have cached. The next call reuses the score rows.
++						ir.push_str(&format!(
++							"%{prefix}.over = sub i32 {span}, 1\n%{prefix}.few = icmp ule i32 %{prefix}.over, {drafts}\nbr i1 %{prefix}.few, label %{prefix}.enter, label %{prefix}.generic\n{prefix}.enter:\nbr label %{prefix}.fast\n{prefix}.fast:\n%{prefix}.at = phi i32 [ {begin}, %{prefix}.enter ], [ %{prefix}.next, %{prefix}.again ]\n{fast_call}%{prefix}.next = add i32 %{prefix}.at, 1\n%{prefix}.count = sub i32 %{prefix}.at, {begin}\n%{prefix}.more = icmp ult i32 %{prefix}.count, %{prefix}.over\nbr i1 %{prefix}.more, label %{prefix}.again, label %{prefix}.done\n{prefix}.again:\n{barrier}br label %{prefix}.fast\n{prefix}.generic:\n{normal_call}br label %{prefix}.done\n{prefix}.done:\n",
++							drafts = draft_positions()?,
++							barrier = barrier(backend)
++						));
+ 					} else {
+ 						ir.push_str(&normal_call);
+ 					}
