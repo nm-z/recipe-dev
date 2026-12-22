@@ -27310,16 +27310,13 @@ fn structural(value: f64) -> Result<i32> {
 fn graph_rows_buffer(shape: Shape, rows: usize, element: usize) -> Result<usize> {
 	checked_mul(checked_mul(rows, shape.elements(), "node elements")?, element, "node bytes")
 }
-/// The records a `kv-turboquant` cache holds for one attention node: the code bits
-/// of a key and of a value coordinate, whether the second half of each vector takes
-/// one more, and the bytes of each record. A key spends one bit of its width on the
-/// sign beside each code.
+/// The records a `kv-turboquant` cache holds for one attention node, one for each
+/// key and each value: the bits of a coordinate's code, whether the second half of
+/// each vector takes one more, and the bytes of a record.
 struct TurboQuant {
-	key_bits: usize,
-	value_bits: usize,
+	bits: usize,
 	half_bit: bool,
-	key_bytes: usize,
-	value_bytes: usize,
+	bytes: usize,
 }
 impl TurboQuant {
 	/// The cache format of the whole program, so `None` for every node without the feature.
@@ -27327,24 +27324,22 @@ impl TurboQuant {
 		if !cfg!(feature = "kv-turboquant") {
 			return Ok(None);
 		}
-		let (key_bits, value_bits, half_bit) = match env!("RECIPE_KV_TURBOQUANT_BITS") {
-			"3" => (2, 3, false),
-			"3.5" => (2, 3, true),
-			"4" => (3, 4, false),
+		let (bits, half_bit) = match env!("RECIPE_KV_TURBOQUANT_BITS") {
+			"3" => (3, false),
+			"3.5" => (3, true),
+			"4" => (4, false),
 			other => return Err(RecipeError::new(format!("kv-turboquant-bits {other} is not 3, 3.5 or 4"))),
 		};
 		let width = attention_head_width(node)?;
 		require(width <= 256, format!("attention head width {width} exceeds the 256 a TurboQuant record holds"))?;
-		// One byte holds one bit of eight coordinates, behind an fp16 length and, in a key, a second one.
+		// One byte holds one bit of eight coordinates, behind an fp16 factor.
 		let groups = width.div_ceil(8);
 		let wider = if half_bit { groups - groups / 2 } else { 0 };
-		let key_bytes = (4 + groups * (key_bits + 1) + wider).next_multiple_of(2);
-		let value_bytes = (2 + groups * value_bits + wider).next_multiple_of(2);
-		Ok(Some(Self { key_bits, value_bits, half_bit, key_bytes, value_bytes }))
+		Ok(Some(Self { bits, half_bit, bytes: (2 + groups * bits + wider).next_multiple_of(2) }))
 	}
 	/// The last arguments of `attention_turboquant_body`.
 	fn arguments(&self) -> String {
-		format!(", i32 {}, i32 {}, i1 {}, i32 {}, i32 {}", self.key_bits, self.value_bits, self.half_bit, self.key_bytes, self.value_bytes)
+		format!(", i32 {}, i1 {}, i32 {}", self.bits, self.half_bit, self.bytes)
 	}
 }
 fn attention_head_width(node: &Node) -> Result<usize> {
@@ -27360,7 +27355,7 @@ fn attention_kv_bytes(node: &Node, rows: usize, precision: Compute) -> Result<us
 	require(heads != 0 && kv != 0 && heads % kv == 0, "attention key-value head partition is invalid")?;
 	let width = attention_head_width(node)?;
 	if let Some(records) = TurboQuant::of(node)? {
-		let position = checked_add(checked_mul(kv, records.key_bytes, "key records")?, checked_mul(attention_value_heads(node), records.value_bytes, "value records")?, "attention records")?;
+		let position = checked_mul(checked_add(kv, attention_value_heads(node), "key and value heads")?, records.bytes, "attention records")?;
 		return checked_mul(checked_mul(rows, node.output.length, "attention K/V positions")?, position, "attention K/V bytes");
 	}
 	let elements = checked_mul(
