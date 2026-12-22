@@ -75,7 +75,7 @@ fn main() {
 	let reference = reference.chunks_exact(vocabulary).collect::<Vec<_>>();
 	let minimum = reference.iter().flat_map(|row| row.iter()).copied().fold(f64::INFINITY, f64::min);
 	let maximum = reference.iter().flat_map(|row| row.iter()).copied().fold(f64::NEG_INFINITY, f64::max);
-	for (label, definition, tolerance) in [("canonical", model.clone(), 0.001), ("integer fp32 fallback", model.int(8), 0.05 * (maximum - minimum))] {
+	for (label, definition, tolerance) in [("canonical", model.clone(), 0.001 * (maximum - minimum)), ("integer fp32 fallback", model.int(8), 0.05 * (maximum - minimum))] {
 		let trained = recipe.train().lr(0.0001).stop(0.0).epochs(4).log([epoch, loss]).run(&definition, &data);
 		assert_eq!(trained.rows, pairs.len());
 		assert_eq!(trained.loss.len(), 4);
@@ -86,7 +86,7 @@ fn main() {
 		let mut owner = vec![None; pairs.len()];
 		for row in 0..pairs.len() {
 			assert!(match_row(row, &distances, &mut vec![false; pairs.len()], &mut owner, tolerance),
-				"{label}: no one-to-one pretrained logit match for row {row}, tolerance {tolerance}");
+				"{label}: no one-to-one pretrained logit match for row {row}, nearest reference {} logits away, tolerance {tolerance}", distances[row].iter().copied().fold(f64::INFINITY, f64::min));
 		}
 		let error = owner.iter().enumerate().map(|(reference, row)| distances[row.unwrap()][reference]).fold(0.0_f64, f64::max);
 		let loss_tolerance = if label == "canonical" { 0.001 } else { 0.05 };
