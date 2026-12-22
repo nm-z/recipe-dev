@@ -10,7 +10,12 @@ recipe run train.rs --cfg recipe --device amd0.cpu.archy:nv7.nv8 --ctx 4096 -p "
 
 ```bash
 recipe run rnj-1.rs --device cpu.cpu --ctx 128 "Hello"  // the processor as two dies, each with its share of the threads
+recipe rnj-1.rs --device archy:nv6.nv7 export           // rnj-1.die0.nv6.(ll|ptx|tsv), rnj-1.die1.nv7.(ll|ptx|tsv)
 ```
+
+`export` runs the script up to its placement and writes every die's program:
+its LLVM IR, the object its device loads (`so`, `hsaco`, `ptx` or `cubin`), and the table
+of its nodes in execution order.
 
 The AMD backend supports discrete GPUs only and requires gfx8 or newer. AMD APUs and integrated GPUs are unsupported.
 

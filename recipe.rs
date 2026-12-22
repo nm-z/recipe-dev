@@ -1944,6 +1944,8 @@ pub(crate) struct NativeArtifact {
 	pub(crate) precision: NativePrecision,
 	pub(crate) artifact: Vec<u8>,
 	pub(crate) path: PathBuf,
+	/// The LLVM IR the artifact comes from, kept only for `recipe export`.
+	ir: Option<String>,
 	pub(crate) storage: StorageImage,
 	pub(crate) training: bool,
 	step: bool,
@@ -7829,10 +7831,7 @@ impl NativeModelIr {
 				String::new()
 			} else {
 				let formats = if node.table() || plan.packed {
-					plan.stored.as_ref().map(|stored| stored.format_segments().into_iter().map(|(format, count)| {
-						let name = format.spec().map_or_else(|| if format.0 == 0 { node.precision.label().to_owned() } else { quantization(format.0).to_ascii_lowercase() }, |spec| spec.codec.quantization().name.to_owned());
-						format!("{name}:{count}")
-					}).collect::<Vec<_>>().join("+"))
+					plan.stored.as_ref().map(|stored| node.stored_formats(stored))
 						.unwrap_or_else(|| format!("{}:{}", node.precision.label(), node.weights()))
 				} else {
 					format!("{}:{}", node.precision.label(), node.parameters)
@@ -9738,7 +9737,7 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 		let source = directory.join(format!("{stem}.ll"));
 		let output = directory.join(format!("{stem}.{}", target.artifact_extension()));
 		let temporary = NativeTemporaryFiles { paths: vec![source.clone(), output.clone()] };
-		fs::write(&source, ir).map_err(|error| RecipeError::new(format!("cannot write native LLVM IR: {error}")))?;
+		fs::write(&source, &ir).map_err(|error| RecipeError::new(format!("cannot write native LLVM IR: {error}")))?;
 		trace(&format!("native source key={key} path={}", source.display()))?;
 		// The artifact is cached on disk, so this is the one moment the compiler's
 		// view of the kernel exists. A cooperative grid requires every workgroup to
@@ -9756,7 +9755,7 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 		fs::read(&path).map_err(|error| RecipeError::new(format!("cannot read native artifact {}: {error}", path.display())))?
 	};
 	require(!artifact.is_empty(), format!("native artifact {} is empty", path.display()))?;
-	Ok(NativeArtifact { backend: target.clone(), layout: model.layout.clone(), precision: model.precision, artifact, path, storage: model.storage(), training: epoch, step, llvm, compile_seconds: compile_started.elapsed().as_secs_f64() })
+	Ok(NativeArtifact { backend: target.clone(), layout: model.layout.clone(), precision: model.precision, artifact, path, ir: export_stem().map(|_| ir), storage: model.storage(), training: epoch, step, llvm, compile_seconds: compile_started.elapsed().as_secs_f64() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20999,11 +20998,57 @@ impl Gpu {
 		}
 	}
 }
-/// Every die of a tensor split over `devices` with its tape, the slots between
-/// them, the bytes each die holds, and the bytes it sends the others for one
-/// token. Each die holds its share of the split nodes' weights and the whole of
-/// every other node's.
-fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, Links, Vec<usize>, Vec<usize>)> {
+/// The path `recipe export` writes the programs beside: the script's, without
+/// its extension, as the launcher passes it.
+fn export_stem() -> Option<PathBuf> {
+	std::env::var_os("RECIPE_EXPORT").map(PathBuf::from)
+}
+/// Ends an export run: the programs are written, and nothing is to be computed.
+fn end_export() {
+	if export_stem().is_some() {
+		std::process::exit(0);
+	}
+}
+/// Writes the program of every die as `STEM.die<index>.<device>`: its LLVM IR,
+/// the object the device loads, and the table of its nodes in their order.
+/// Each die is its graph, its device and the rows its program takes.
+fn export_dies(stem: &Path, dies: &[(&Graph, &'static Gpu, usize)], precision: Compute, loss: Option<LossFunction>) -> Result<()> {
+	let artifacts = std::thread::scope(|scope| {
+		let compiles = dies.iter().map(|(graph, device, rows)| scope.spawn(move || device.native_compile(graph, *rows, precision, loss, loss.is_some()).map(|(artifact, ..)| artifact))).collect::<Vec<_>>();
+		compiles.into_iter().map(|compile| compile.join().map_err(|_| RecipeError::new("a die compile panicked"))?).collect::<Result<Vec<_>>>()
+	})?;
+	for (die, ((graph, device, _), artifact)) in dies.iter().zip(&artifacts).enumerate() {
+		let ir = artifact.ir.as_ref().ok_or_else(|| RecipeError::new("an exported program has no LLVM IR"))?;
+		for (extension, bytes) in [("ll", ir.as_bytes()), (artifact.backend.artifact_extension(), &artifact.artifact[..]), ("tsv", graph.node_table().as_bytes())] {
+			let mut path = stem.as_os_str().to_owned();
+			path.push(format!(".die{die}.{}.{extension}", device.name.replace(':', ".")));
+			fs::write(&path, bytes).map_err(|error| RecipeError::new(format!("cannot export {}: {error}", path.to_string_lossy())))?;
+			eprintln!("exported: {}", path.to_string_lossy());
+		}
+	}
+	Ok(())
+}
+impl Graph {
+	/// One line for each node in the order the program runs them.
+	fn node_table(&self) -> String {
+		let run = |run: Run| if run.count == 0 { "all".to_owned() } else { format!("{}:{}:{}", run.first, run.count, run.period) };
+		let mut table = "node\toperation\tblock\tkind\tsource\tsecond\tinput\toutput\tprecision\tcache\trows\tterms\tweight_bytes\tweight_formats\targuments\n".to_owned();
+		for (index, node) in self.nodes.iter().enumerate() {
+			let stored = self.stored.get(index).and_then(Option::as_ref);
+			table.push_str(&format!(
+				"{index}\t{}\t{}\t{}\t{}\t{}\t{}x{}\t{}x{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+				node.primitive_name(), node.block_index, node.block_kind, node.source, node.second, node.input.channels, node.input.length, node.output.channels, node.output.length,
+				node.precision.label(), node.kv_precision.label(), run(node.shard.rows), run(node.shard.terms),
+				stored.map_or(node.parameters * node.precision.bytes(), |weight| weight.bytes.len()), stored.map_or_else(|| "none".to_owned(), |weight| node.stored_formats(weight)),
+				node.argument.iter().map(f64::to_string).collect::<Vec<_>>().join(",")
+			));
+		}
+		table
+	}
+}
+/// The graph of every die of a tensor split over `devices`: each holds its share
+/// of the split nodes' weights and the whole of every other node's.
+fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Result<Vec<Graph>> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	// A region saves each die the weights it reads a share of and costs a sum over
 	// the dies. One a position reads few bytes of stays whole on every die,
@@ -21070,6 +21115,22 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 			graphs = shard(&plan, &whole)?;
 		}
 	}
+	Ok(graphs)
+}
+/// Compiles every graph for its device at once, one thread each, through LLVM
+/// and the driver's own compile; the tapes built next load the cached objects.
+fn prepare_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) -> Result<()> {
+	std::thread::scope(|scope| {
+		let compiles = graphs.iter().zip(devices).map(|(part, device)| scope.spawn(move || device.native_prepare(part, 1, precision, None, false))).collect::<Vec<_>>();
+		compiles.into_iter().try_for_each(|compile| compile.join().map_err(|_| RecipeError::new("a die compile panicked"))?)
+	})
+}
+/// One tape for every die, each the program of its own graph on its own device,
+/// the slots between the dies, the bytes each die holds, and the bytes it sends
+/// the others for one token. No die leads: each takes the whole input, and all
+/// start together.
+fn place_dies(graphs: &[Graph], devices: &'static [&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, Links, Vec<usize>, Vec<usize>)> {
+	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	for (part, device) in graphs.iter().zip(devices) {
 		let required = part_bytes(part, precision)? as u64;
 		let available = device.free_bytes()?.saturating_sub(reserve);
@@ -21077,16 +21138,11 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 			return Err(RecipeError::new(format!("{}: {}", device.name, placement_memory_error(part, precision, available)?)));
 		}
 	}
-	std::thread::scope(|scope| {
-		let compiles = graphs.iter().zip(devices).map(|(part, device)| scope.spawn(move || device.native_prepare(part, 1, precision, None, false))).collect::<Vec<_>>();
-		compiles.into_iter().try_for_each(|compile| compile.join().map_err(|_| RecipeError::new("a die compile panicked"))?)
-	})?;
+	prepare_dies(graphs, devices, precision)?;
 	// Every die uploads its weights at once, each from its own thread.
-	let tokens = vec![0.0; graph_positions(graph)];
 	let tapes = std::thread::scope(|scope| {
 		let builds = graphs.iter().zip(devices).map(|(part, device)| {
-			let tokens = &tokens;
-			scope.spawn(move || range_tape(part, &vec![0.0; part.input.elements()], tokens, device, precision, &[], &mut 0, None))
+			scope.spawn(move || range_tape(part, &vec![0.0; part.input.elements()], &vec![0.0; graph_positions(part)], device, precision, &[], &mut 0, None))
 		}).collect::<Vec<_>>();
 		builds.into_iter().map(|build| build.join().map_err(|_| RecipeError::new("a die's tape build panicked"))?).collect::<Result<Vec<_>>>()
 	})?;
@@ -21765,8 +21821,9 @@ fn window_runs(shape: Shape, begin: u32, end: u32) -> Vec<(usize, usize)> {
 	let (begin, end) = (begin as usize, end as usize);
 	if begin == 0 && end == shape.length { vec![(0, shape.elements())] } else { (0..shape.channels).map(|channel| (channel * shape.length + begin, end - begin)).collect() }
 }
-/// Build one persistent tape for every contiguous device range of `graph`.
-fn place_ranges(graph: &Graph, split: &[usize], devices: &'static [&'static Gpu], precision: Compute, bn_stats: &[f64], source: Option<&RetainedSource>) -> Result<(Vec<usize>, Vec<NativeTape>, Vec<usize>, Vec<usize>, usize)> {
+/// Build one persistent tape for every contiguous device range of `graph`. An
+/// export writes the programs under `label` instead and builds no tape.
+fn place_ranges(graph: &Graph, label: &str, split: &[usize], devices: &'static [&'static Gpu], precision: Compute, bn_stats: &[f64], source: Option<&RetainedSource>) -> Result<(Vec<usize>, Vec<NativeTape>, Vec<usize>, Vec<usize>, usize)> {
 	let split = if split.is_empty() { measured_split(graph, precision, devices)? } else { split.to_vec() };
 	let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
 	require(split.len() <= devices.len(), format!("the split names {} devices but {} are selected", split.len(), devices.len()))?;
@@ -21784,12 +21841,12 @@ fn place_ranges(graph: &Graph, split: &[usize], devices: &'static [&'static Gpu]
 			return Err(placement_memory_error(graph, precision, available)?);
 		}
 	}
-	// Every range compiles at once, one thread each, through LLVM and the
-	// driver's own compile; the tapes below then load the cached objects.
-	std::thread::scope(|scope| {
-		let compiles = parts.iter().zip(devices).map(|(part, device)| scope.spawn(move || device.native_prepare(part, 1, precision, None, false))).collect::<Vec<_>>();
-		compiles.into_iter().try_for_each(|compile| compile.join().map_err(|_| RecipeError::new("a range compile panicked"))?)
-	})?;
+	if let Some(mut stem) = export_stem() {
+		stem.as_mut_os_string().push(label);
+		export_dies(&stem, &parts.iter().zip(devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
+		return Ok((split, Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0));
+	}
+	prepare_dies(&parts, devices, precision)?;
 	let (mut ranges, mut resident, mut movement, mut moved, mut statistics) = (Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0, 0);
 	let tokens = vec![0.0; graph_positions(graph)];
 	for (index, (part, device)) in parts.iter().zip(devices).enumerate() {
@@ -21824,9 +21881,10 @@ fn place_model(path: &Path, split: &[usize], devices: &'static [&'static Gpu]) -
 	let path = resolve_path(path)?;
 	let (_, graphs) = bundle::load_semantic(&path)?;
 	let (mut chosen, mut tapes, mut resident, mut movement, mut moved) = (split.to_vec(), Vec::new(), vec![0; devices.len()], vec![0; devices.len()], 0);
-	for stored in &graphs {
+	for (index, stored) in graphs.iter().enumerate() {
 		let graph = materialize_saved_graph(stored, &vec![0.0; stored.input.elements()], devices[0], Config::load()?)?;
-		let (next, ranges, bytes, graph_movement, graph_moved) = place_ranges(&graph, &chosen, devices, stored.precision, &stored.bn_stats, None)?;
+		let label = if graphs.len() > 1 { format!(".graph{index}") } else { String::new() };
+		let (next, ranges, bytes, graph_movement, graph_moved) = place_ranges(&graph, &label, &chosen, devices, stored.precision, &stored.bn_stats, None)?;
 		if chosen.is_empty() {
 			chosen = next;
 		}
@@ -21839,6 +21897,7 @@ fn place_model(path: &Path, split: &[usize], devices: &'static [&'static Gpu]) -
 		moved += graph_moved;
 		tapes.push(ranges);
 	}
+	end_export();
 	Ok(Placed { source: PlacedSource::Saved(graphs), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: chosen, tapes, resident, movement, moved, links: None })
 }
 /// Place a GGUF-bound model over the selected devices through the same graph
@@ -21866,11 +21925,18 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 	};
 	if tensor && devices.len() > 1 && split.is_empty() {
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
-		let (dies, links, resident, movement) = place_tensor(&graph, devices, Config::load()?.precision)?;
+		let precision = Config::load()?.precision;
+		let graphs = tensor_graphs(&graph, devices, precision)?;
+		if let Some(stem) = export_stem() {
+			export_dies(&stem, &graphs.iter().zip(devices).map(|(part, device)| (part, *device, 1)).collect::<Vec<_>>(), precision, None)?;
+			end_export();
+		}
+		let (dies, links, resident, movement) = place_dies(&graphs, devices, precision)?;
 		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, moved: movement.iter().sum(), movement, links: Some(links) });
 	}
 	let retained = retained_source(&model.file)?;
-	let (split, ranges, resident, movement, moved) = place_ranges(&graph, split, devices, Config::load()?.precision, &[], retained.as_ref())?;
+	let (split, ranges, resident, movement, moved) = place_ranges(&graph, "", split, devices, Config::load()?.precision, &[], retained.as_ref())?;
+	end_export();
 	Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split, tapes: vec![ranges], resident, movement, moved, links: None })
 }
 impl Placed {
@@ -22368,6 +22434,13 @@ impl ScalarProgram {
 	}
 }
 impl Node {
+	/// The formats of this node's stored weights and the values in each.
+	fn stored_formats(&self, stored: &StoredWeight) -> String {
+		stored.format_segments().into_iter().map(|(format, count)| {
+			let name = format.spec().map_or_else(|| if format.0 == 0 { self.precision.label().to_owned() } else { quantization(format.0).to_ascii_lowercase() }, |spec| spec.codec.quantization().name.to_owned());
+			format!("{name}:{count}")
+		}).collect::<Vec<_>>().join("+")
+	}
 	// A gather owns no trainable parameters: its table is the packed context the
 	// kernel reads, so its tensor spans the vocabulary instead of a parameter span.
 	// A lookup's table stays on the host and spans its rows of the head width.
@@ -26947,6 +27020,10 @@ impl DeviceTape {
 			"batch normalization computes whole-batch statistics, so this model trains on one device",
 		)?;
 		let (route, counts, mut placement) = select_route(gpus, graph, rows, loss, config)?;
+		if let Some(stem) = export_stem() {
+			export_dies(&stem, &route.iter().zip(&counts).map(|(device, count)| (graph, gpus[*device], *count)).collect::<Vec<_>>(), precision, Some(loss))?;
+			end_export();
+		}
 		let (mut shards, mut start) = (Vec::new(), 0);
 		for (device, count) in route.iter().zip(&counts) {
 			let end = start + count;
