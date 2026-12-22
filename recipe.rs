@@ -9706,7 +9706,7 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 	let compile_started = Instant::now();
 	require(!epoch || loss.is_some(), "an epoch requires a loss function")?;
 	target.validate()?;
-	let model = NativeModelIr::from_graph(graph, rows, precision, schedule, loss.is_none(), target.backend() == Backend::Cpu)?;
+	let model = NativeModelIr::from_graph(graph, rows, precision, schedule, loss.is_none(), graph.timed || target.backend() == Backend::Cpu)?;
 	if tracing() {
 		model.trace_precision_nodes(device)?;
 	}
@@ -21108,78 +21108,6 @@ impl Graph {
 		table
 	}
 }
-/// The dies of a tensor split over `devices` and the graph of each: it holds its
-/// share of the split nodes' weights and the whole of every other node's. A
-/// device that computes nothing is no die, and a die is known by its place here.
-fn tensor_graphs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Result<(Vec<&'static Gpu>, Vec<Graph>)> {
-	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
-	// A region saves each die the weights it reads a share of and costs a sum over
-	// the dies. One a position reads few bytes of stays whole on every die,
-	// the fewest first, while every die still holds its weights.
-	let mut whole = std::collections::BTreeSet::new();
-	// The plan keeps 1/64 of each die free: setting up the dies takes some of
-	// it before the weights go up.
-	let available = devices.iter().map(|device| device.free_bytes().map(|bytes| { let room = bytes.saturating_sub(reserve); room - room / 64 })).collect::<Result<Vec<_>>>()?;
-	let dies = devices.len();
-	let items = split_items(graph, dies, &whole)?;
-	let shard = |plan: &SplitPlan, whole: &std::collections::BTreeSet<usize>| (0..dies).map(|die| shard_graph(graph, die, dies, plan, whole)).collect::<Result<Vec<_>>>();
-	let sizes = |parts: &[Graph]| parts.iter().map(|part| part_bytes(part, precision).map(|bytes| bytes as u64)).collect::<Result<Vec<_>>>();
-	// The first plan fills each die's free memory; every later one fills the
-	// room past what the die measured holding whole.
-	let mut plan = plan_split(&items, &available.iter().map(|room| *room as f64).collect::<Vec<_>>());
-	let mut split = shard(&plan, &whole)?;
-	let mut used = sizes(&split)?;
-	for _ in 0..8 {
-		if used.iter().zip(&available).all(|(bytes, room)| bytes <= room) {
-			break;
-		}
-		let rooms = (0..dies).map(|die| {
-			let held = items.iter().map(|(key, units, bytes)| plan[key][die] as f64 * *bytes as f64 / *units as f64).sum::<f64>();
-			available[die] as f64 - (used[die] as f64 - held)
-		}).collect::<Vec<_>>();
-		plan = plan_split(&items, &rooms);
-		drop(split);
-		split = shard(&plan, &whole)?;
-		used = sizes(&split)?;
-	}
-	if used.iter().zip(&available).any(|(bytes, room)| bytes > room) {
-		let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
-		let dies = devices.iter().zip(used.iter().zip(&available)).map(|(device, (bytes, room))| format!("{} {:.3} of {:.3} GiB", device.name, gib(*bytes), gib(*room))).collect::<Vec<_>>();
-		return Err(RecipeError::new(format!("no tensor split fits every die: {}", dies.join(", "))));
-	}
-	let threshold = natural("tensor split region bytes", env!("RECIPE_TENSOR_SPLIT_REGION_BYTES"))?;
-	let mut candidates = split_regions(graph, devices.len())?.into_iter().filter(|region| region.read < threshold).collect::<Vec<_>>();
-	candidates.sort_by_key(|region| region.read);
-	let mut kept = Vec::new();
-	for region in candidates {
-		let counts = &plan[&region.end];
-		let grown = used.iter().zip(counts).map(|(bytes, count)| bytes + (region.stored as f64 * (1.0 - *count as f64 * region.unit as f64 / region.period as f64)) as u64).collect::<Vec<_>>();
-		if grown.iter().zip(&available).all(|(bytes, room)| bytes <= room) {
-			whole.insert(region.end);
-			kept.push(region.end);
-			used = grown;
-		}
-	}
-	// The first shards go before the second are cut, so the machine holds one
-	// set. The estimate above can miss a die's real size: while a die does not
-	// fit, the region kept last is split again.
-	let mut graphs = split;
-	while !whole.is_empty() {
-		drop(graphs);
-		graphs = shard(&plan, &whole)?;
-		let fits = graphs.iter().zip(&available).map(|(part, room)| part_bytes(part, precision).map(|bytes| bytes as u64 <= *room)).collect::<Result<Vec<_>>>()?;
-		if fits.iter().all(|fit| *fit) {
-			break;
-		}
-		let Some(last) = kept.pop() else { break };
-		whole.remove(&last);
-		if whole.is_empty() {
-			drop(graphs);
-			graphs = shard(&plan, &whole)?;
-		}
-	}
-	Ok((devices.to_vec(), graphs))
-}
 /// Compiles every graph for its device at once, one thread each, through LLVM
 /// and the driver's own compile; the tapes built next load the cached objects.
 fn prepare_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) -> Result<()> {
@@ -21214,6 +21142,29 @@ fn place_dies(graphs: &[Graph], devices: &[&'static Gpu], precision: Compute) ->
 	let movement = graphs.iter().map(sent).collect();
 	let resident = tapes.iter().map(|tape| tape.resident_bytes() + links.resident_bytes(tape.program.gpu)).collect();
 	Ok((tapes, links, resident, movement))
+}
+/// Runs a window on every die at once, and says how far the last die is.
+fn run_dies(links: &Links, tapes: &[NativeTape], begin: u32, end: u32, reached: &(dyn Fn(u32) + Sync)) -> Result<()> {
+	let gate = StartGate::new(tapes.len());
+	let runs = std::thread::scope(|scope| {
+		let runs = tapes.iter().enumerate().map(|(index, tape)| {
+			let gate = &gate;
+			scope.spawn(move || {
+				let _pass = StartPass(gate);
+				let run = tape.forward_window_gated(tape.samples.pointer, begin, end, ForwardMode::Inference, &mut |position, _| {
+					if index + 1 == tapes.len() { reached(position); }
+				}, Some(gate));
+				if run.is_err() { links.release(tapes, index); }
+				run
+			})
+		}).collect::<Vec<_>>();
+		runs.into_iter().map(|run| run.join().unwrap_or_else(|_| Err(RecipeError::new("a die's window panicked")))).collect::<Vec<_>>()
+	});
+	if runs.iter().any(Result::is_err) { links.rearm(tapes)?; }
+	// The die that failed says why; the others only that they did not start.
+	let refused = |run: &Result<()>| run.as_ref().is_err_and(|error| error.to_string().contains(START_REFUSED));
+	let (stopped, ended): (Vec<_>, Vec<_>) = runs.into_iter().partition(refused);
+	ended.into_iter().chain(stopped).collect()
 }
 /// The whole output of a tensor split over `tapes`, in channel order: `read`
 /// takes each die's rows of it, until the dies read make it whole.
@@ -21422,6 +21373,7 @@ fn graph_part(graph: &Graph, start: usize, end: usize) -> Result<Graph> {
 	let parameters = graph.nodes.get(end).map_or(graph.parameters.len(), |node| node.offset);
 	Ok(Graph {
 		observations: graph.observations,
+		timed: graph.timed,
 		nodes,
 		parameters: graph.parameters[base..parameters].to_vec(),
 		frozen: graph.frozen[base..parameters].to_vec(),
@@ -21491,9 +21443,6 @@ struct SplitRegion {
 	end: usize,
 	period: usize,
 	unit: usize,
-	/// The weight bytes one position reads of the region, and the bytes it stores.
-	read: usize,
-	stored: usize,
 }
 /// Every region of `graph` a split can keep apart: grown back from each sum that
 /// can split its inputs, through ops that keep channels apart, to the sums that
@@ -21582,24 +21531,13 @@ fn split_regions(graph: &Graph, dies: usize) -> Result<Vec<SplitRegion>> {
 		if period == 0 || period % unit != 0 || period / unit < dies || !channels_fit {
 			continue;
 		}
-		let read = starts.iter().chain(std::iter::once(&end)).map(|at| position_weight_bytes(graph, *at)).sum::<usize>();
-		let stored = starts.iter().chain(std::iter::once(&end)).map(|at| graph.stored.get(*at).and_then(Option::as_ref).map_or(0, |weight| weight.bytes.len())).sum::<usize>();
 		for at in &inside {
 			claimed[*at] = true;
 		}
 		claimed[end] = true;
-		regions.push(SplitRegion { starts, inside, end, period, unit, read, stored });
+		regions.push(SplitRegion { starts, inside, end, period, unit });
 	}
 	Ok(regions)
-}
-/// The stored weight bytes one position reads of node `index`: all of a sum's,
-/// and of an expert table the share its routed experts hold.
-fn position_weight_bytes(graph: &Graph, index: usize) -> usize {
-	let (node, bytes) = (&graph.nodes[index], graph.stored.get(index).and_then(Option::as_ref).map_or(0, |weight| weight.bytes.len()));
-	match node.op {
-		Primitive::ExpertIn | Primitive::ExpertOut if node.argument[0] >= 1.0 => (bytes as f64 * node.argument[1] / node.argument[0]) as usize,
-		_ => bytes,
-	}
 }
 /// Rows `run` of a row-major weight of `rows` rows repeated `repeats` times
 /// (once per expert), as views of the stored bytes.
@@ -21654,21 +21592,6 @@ fn weight_terms(weight: &StoredWeight, repeats: usize, rows: usize, terms: usize
 		None => Ok(StoredWeight { format, count, bytes, codebook: weight.codebook.clone(), arithmetic: Vec::new(), segments: vec![(format, count)] }),
 	}
 }
-/// How many units of each split item every die takes, keyed by the item's
-/// node: a region by its end, a sum or expert table split alone by itself.
-type SplitPlan = BTreeMap<usize, Vec<usize>>;
-/// The units node `index` outside every region splits into and the period its
-/// rows repeat with, when it is large enough to split alone.
-fn lone_split(graph: &Graph, index: usize, dies: usize) -> Option<(usize, usize)> {
-	let node = &graph.nodes[index];
-	let (weight, _, _) = sliceable(graph, index)?;
-	match node.op {
-		Primitive::Contraction if plain_sum(graph, index) && weight.bytes.len() >= 16 << 20 && node.output.channels >= dies => Some((node.output.channels, 0)),
-		Primitive::ExpertIn if node.argument[0] as usize > 1 && node.argument[2] as usize >= dies => Some((node.argument[2] as usize, node.argument[2] as usize)),
-		Primitive::ExpertOut if node.argument[0] as usize > 1 && node.output.channels >= dies => Some((node.output.channels, 0)),
-		_ => None,
-	}
-}
 /// For each node, whether the output alone reads it, through nothing but ops
 /// that keep channels apart: a die's share of its rows is then that share of
 /// the output's rows, and no other die needs it.
@@ -21687,41 +21610,6 @@ fn output_apart(graph: &Graph) -> Vec<bool> {
 	}
 	apart.into_iter().map(|apart| apart == Some(true)).collect()
 }
-/// Every item a split over `dies` cuts, as its key, its units and its stored
-/// bytes: each region not kept `whole`, then each large node outside them.
-fn split_items(graph: &Graph, dies: usize, whole: &std::collections::BTreeSet<usize>) -> Result<Vec<(usize, usize, usize)>> {
-	let regions = split_regions(graph, dies)?.into_iter().filter(|region| !whole.contains(&region.end)).collect::<Vec<_>>();
-	let inside = regions.iter().flat_map(|region| region.starts.iter().copied().chain([region.end])).collect::<std::collections::BTreeSet<_>>();
-	let mut items = regions.iter().map(|region| (region.end, region.period / region.unit, region.stored)).collect::<Vec<_>>();
-	for index in (0..graph.nodes.len()).filter(|index| !inside.contains(index)) {
-		if let Some((units, _)) = lone_split(graph, index, dies) {
-			items.push((index, units, graph.stored[index].as_ref().map_or(0, |weight| weight.bytes.len())));
-		}
-	}
-	Ok(items)
-}
-/// Each item's units over the dies, largest unit first, in proportion to the
-/// room each die has left: the coarse items go first and the fine ones even
-/// out what their whole units left over.
-fn plan_split(items: &[(usize, usize, usize)], rooms: &[f64]) -> SplitPlan {
-	let mut order = (0..items.len()).collect::<Vec<_>>();
-	let unit = |index: usize| items[index].2 as f64 / items[index].1 as f64;
-	order.sort_by(|a, b| unit(*b).total_cmp(&unit(*a)).then(a.cmp(b)));
-	let mut left = rooms.to_vec();
-	let mut plan = SplitPlan::new();
-	for index in order {
-		let (key, units, _) = items[index];
-		let weights = left.iter().map(|room| room.max(0.0)).collect::<Vec<_>>();
-		let total = weights.iter().sum::<f64>();
-		let exact = weights.iter().map(|weight| if total > 0.0 { units as f64 * weight / total } else { units as f64 / weights.len() as f64 }).collect::<Vec<_>>();
-		let counts = apportion(units, &exact);
-		for (room, count) in left.iter_mut().zip(&counts) {
-			*room -= *count as f64 * unit(index);
-		}
-		plan.insert(key, counts);
-	}
-	plan
-}
 /// Whole units summing to `count` near `exact`: each takes its whole part, at
 /// least one while there are enough to go round, and the units left go to the
 /// largest remainders.
@@ -21739,134 +21627,6 @@ fn apportion(count: usize, exact: &[f64]) -> Vec<usize> {
 		counts[index] -= 1;
 	}
 	counts
-}
-/// Die `die`'s graph of a tensor split over `dies` dies, each taking the units
-/// `plan` gives it of every split item. Each split region runs apart: its first sums keep this die's share
-/// of their rows, the ops after them keep channels apart, and the last sum adds
-/// this die's share of its inputs. The dies then send each other these partial
-/// sums, and each adds them in the order of the dies, so all get the same bits.
-/// A large sum outside any region keeps a share of its rows, sends it to the
-/// others and puts theirs beside it, unless the machine alone reads them: then
-/// each die keeps its rows up to the output. Every other node runs whole on
-/// every die.
-fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: &std::collections::BTreeSet<usize>) -> Result<Graph> {
-	// Die `other`'s first unit and unit count of the item keyed `key`.
-	let part = |key: usize, other: usize| {
-		plan.get(&key).map(|counts| (counts[..other].iter().sum::<usize>(), counts[other])).filter(|(_, count)| *count != 0).ok_or_else(|| RecipeError::new("a split item gives a die nothing"))
-	};
-	let regions = split_regions(graph, dies)?.into_iter().filter(|region| !whole.contains(&region.end)).collect::<Vec<_>>();
-	if tracing() && die == 0 {
-		for region in &regions {
-			trace(&format!("split region starts {:?} end {} period {} unit {}", region.starts, region.end, region.period, region.unit))?;
-		}
-	}
-	// The rows and inputs each region node splits, and what each die then sends
-	// the others: the rows it holds, or with no run named its whole partial sum.
-	let mut plans: Vec<Option<(Shard, Option<Vec<Run>>)>> = vec![None; graph.nodes.len()];
-	for region in &regions {
-		let (first, count) = part(region.end, die)?;
-		let run = Run { first: first * region.unit, count: count * region.unit, period: region.period };
-		for start in &region.starts {
-			plans[*start] = Some((Shard { rows: run, terms: Run::default() }, None));
-		}
-		plans[region.end] = Some((Shard { rows: Run::default(), terms: run }, Some(vec![Run::default(); dies])));
-	}
-	// The one large node whose rows reach the output alone. Two of them would
-	// give a die different rows of each.
-	let apart = output_apart(graph);
-	let mut heads = (0..graph.nodes.len()).filter(|index| apart[*index] && plans[*index].is_none() && plan.contains_key(index) && lone_split(graph, *index, dies).is_some_and(|(_, period)| period == 0));
-	let head = heads.next().filter(|_| heads.next().is_none());
-	if tracing() && die == 0 && let Some(head) = head {
-		trace(&format!("split output node {head} rows per die {:?}", plan[&head]))?;
-	}
-	let (mut nodes, mut stored, mut requantize, mut remap) = (Vec::<Node>::new(), Vec::new(), Vec::new(), Vec::with_capacity(graph.nodes.len()));
-	let map = |index: i32, remap: &[i32]| if index >= 0 { remap[index as usize] } else { index };
-	let (mut programs, mut slots) = (graph.programs.clone(), 0);
-	let mut sum = ScalarProgram(Vec::new());
-	sum.op(ScalarOpcode::Add, -1.0, -2.0);
-	let sum_offset = programs.len();
-	programs.extend(sum.0);
-	for (index, original) in graph.nodes.iter().enumerate() {
-		let mut node = original.clone();
-		node.source = map(node.source, &remap);
-		node.second = map(node.second, &remap);
-		// A scan is never split, so it lands next and its body right after it.
-		if let Some(body) = node.body_start() {
-			*body = nodes.len() as f64 + 1.0;
-		}
-		let weight = sliceable(graph, index);
-		// Outside a region, a large sum or expert table keeps a share of its rows
-		// and gathers them after itself; a small one runs whole.
-		let alone = match lone_split(graph, index, dies) {
-			_ if plans[index].is_some() || !plan.contains_key(&index) => None,
-			Some((_, period)) => Some((0..dies).map(|other| part(index, other).map(|(first, count)| Run { first, count, period })).collect::<Result<Vec<_>>>()?),
-			None => None,
-		};
-		let plan = plans[index].take().or(alone.map(|shares| (Shard { rows: shares[die], terms: Run::default() }, (head != Some(index)).then_some(shares))));
-		let Some((shard, shares)) = plan else {
-			nodes.push(node);
-			stored.push(graph.stored[index].clone());
-			requantize.push(graph.requantize[index].clone());
-			remap.push(nodes.len() as i32 - 1);
-			continue;
-		};
-		let (weight, block, stride) = weight.ok_or_else(|| RecipeError::new("a split node has no stored weight"))?;
-		// An expert table repeats its rows once per expert; a sum is one repeat.
-		let (repeats, rows, terms) = match node.op {
-			Primitive::ExpertIn => (node.argument[0] as usize, node.argument[2] as usize, node.input.channels),
-			Primitive::ExpertOut => (node.argument[0] as usize, node.output.channels, node.argument[2] as usize),
-			_ => (1, node.output.channels, node.input.channels),
-		};
-		let sliced = if shard.terms.count != 0 { weight_terms(weight, repeats, rows, terms, shard.terms, block, stride)? } else { weight_rows(weight, repeats, rows, shard.rows)? };
-		if bias_tail(weight).is_some() && bias_tail(&sliced).is_none() {
-			node.argument[2] = 1.0;
-		}
-		node.parameters = sliced.count;
-		node.shard = shard;
-		stored.push(Some(sliced));
-		requantize.push(None);
-		// The whole value is what a tape observes, not one die's part of its sum.
-		let partial = shares.as_ref().is_some_and(|shares| shares[die].count == 0);
-		let observation = if partial { node.observation.take() } else { None };
-		let template = Node { observation: None, input: node.output, parameters: 0, argument: arguments(0.0, 0.0), program_offset: 0, program_count: 0, storage: 0, packed: false, int_bits: 0, second: -2, shard: Shard::default(), ..node.clone() };
-		nodes.push(node);
-		if let Some(shares) = shares {
-			let own = nodes.len() as i32 - 1;
-			let carry = |op: Primitive, other: usize, source: i32| {
-				let (from, to) = if op == Primitive::Send { (die, other) } else { (other, die) };
-				let number = slots + from * dies + to;
-				Node { op, source, argument: arguments(other as f64, number as f64), shard: Shard { rows: shares[from], terms: Run::default() }, ..template.clone() }
-			};
-			let others = (0..dies).filter(|other| *other != die);
-			nodes.extend(others.clone().map(|other| carry(Primitive::Send, other, own)));
-			let (mut parts, mut gathered) = (vec![own; dies], own);
-			for other in others {
-				nodes.push(carry(Primitive::Recv, other, if partial { -2 } else { gathered }));
-				gathered = nodes.len() as i32 - 1;
-				parts[other] = gathered;
-			}
-			if partial {
-				let mut total = parts[0];
-				for second in &parts[1..] {
-					nodes.push(Node { op: Primitive::Elementwise, source: total, second: *second, program_offset: sum_offset, program_count: 1, ..template.clone() });
-					total = nodes.len() as i32 - 1;
-				}
-				nodes[total as usize].observation = observation;
-			}
-			slots += dies * dies;
-			stored.resize(nodes.len(), None);
-			requantize.resize(nodes.len(), None);
-		}
-		remap.push(nodes.len() as i32 - 1);
-	}
-	// The machine asks the last node which rows of the output this die holds.
-	if let Some(head) = head {
-		let rows = nodes[remap[head] as usize].shard.rows;
-		if let Some(last) = nodes.last_mut() {
-			last.shard.rows = rows;
-		}
-	}
-	Ok(Graph { source: map(graph.source, &remap), nodes, stored, requantize, programs, state: TrainingState::default(), bound: None, bound_values: Vec::new(), ..graph.clone() })
 }
 /// What one die costs: the bytes it has room for, and for each kernel the
 /// seconds a run takes whatever it reads and the seconds for every byte.
@@ -21976,6 +21736,8 @@ fn node_description(graph: &Graph, index: usize) -> String {
 /// it from `weights` stored bytes: its operand, its output, and of a table or a
 /// set of experts only what the position takes.
 fn kernel_bytes(node: &Node, shard: Shard, weights: f64) -> f64 {
+	// Only a sum computes a share; any other node of a divided item runs whole.
+	let shard = if matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut) { shard } else { Shard::default() };
 	let taken = match node.op {
 		Primitive::ExpertIn | Primitive::ExpertOut if node.argument[0] >= 1.0 => node.argument[1] / node.argument[0],
 		Primitive::Gather => 1.0 / node.argument[0].max(1.0),
@@ -22076,20 +21838,21 @@ fn graph_steps(graph: &Graph, costs: &DieCosts, die: usize) -> Result<Vec<DieSte
 enum DieCut {
 	/// They do not: each die that computes it computes all of it.
 	Whole,
-	/// Each takes rows of its one node, `units` of every `period`.
+	/// Each takes rows of the one sum in it, `units` of every `period`. The nodes
+	/// behind that sum keep channels apart up to the output.
 	Rows { units: usize, period: usize },
 	/// Each takes `unit` channels of every `period` through a split region, and
 	/// ends with its part of the last sum.
 	Region { units: usize, unit: usize, period: usize },
 }
 /// Nodes that stay together on a die: one node, or nodes whose kernels read each
-/// other's description or keep a split region apart.
+/// other's description, keep a split region apart, or keep rows of the output.
 struct DieItem {
 	nodes: Vec<usize>,
 	/// The values it reads of other items, by the nodes that make them.
 	reads: Vec<usize>,
 	cut: DieCut,
-	/// The sums of a region whose rows a die takes a share of.
+	/// The sums whose rows a die takes a share of.
 	starts: Vec<usize>,
 	/// Items of one kind stand at the same place of blocks that are alike.
 	kind: usize,
@@ -22100,7 +21863,9 @@ impl DieItem {
 	fn shard(&self, index: usize, first: usize, count: usize) -> Shard {
 		match self.cut {
 			DieCut::Whole => Shard::default(),
-			DieCut::Rows { period, .. } => Shard { rows: Run { first, count, period }, terms: Run::default() },
+			// The machine asks the last node which rows of the output a die holds.
+			DieCut::Rows { period, .. } if index == self.last() || self.starts.contains(&index) => Shard { rows: Run { first, count, period }, terms: Run::default() },
+			DieCut::Rows { .. } => Shard::default(),
 			DieCut::Region { unit, period, .. } => {
 				let run = Run { first: first * unit, count: count * unit, period };
 				if index == self.last() {
@@ -22128,6 +21893,20 @@ fn die_items(graph: &Graph) -> Result<Vec<DieItem>> {
 	let regions = split_regions(graph, 2)?;
 	for region in &regions {
 		join(&mut group, &region.inside.iter().copied().chain([region.end]).collect::<Vec<_>>());
+	}
+	// The one sum whose rows reach the output alone keeps them on their dies. Two
+	// of them would give a die different rows of each.
+	let apart = output_apart(graph);
+	let mut heads = (0..graph.nodes.len()).filter(|index| apart[*index] && regions.iter().all(|region| region.end != *index) && row_units(graph, *index).is_some_and(|(_, period)| period == 0));
+	let head = heads.next().filter(|_| heads.next().is_none());
+	if let Some(head) = head {
+		let mut rows = vec![head];
+		for (index, node) in graph.nodes.iter().enumerate().skip(head + 1) {
+			if apart[index] && [node.source, node.second].iter().any(|operand| rows.iter().any(|row| *row as i32 == *operand)) {
+				rows.push(index);
+			}
+		}
+		join(&mut group, &rows);
 	}
 	for (index, node) in graph.nodes.iter().enumerate() {
 		// A scan runs the nodes of its body, which stand right behind it.
@@ -22181,8 +21960,8 @@ fn die_items(graph: &Graph) -> Result<Vec<DieItem>> {
 		let (mut cut, mut starts) = (DieCut::Whole, Vec::new());
 		if let Some(region) = regions.iter().find(|region| region.end == last && nodes.len() == region.inside.len() + 1) {
 			(cut, starts) = (DieCut::Region { units: region.period / region.unit, unit: region.unit, period: region.period }, region.starts.clone());
-		} else if nodes.len() == 1 && let Some((units, period)) = row_units(graph, last) {
-			cut = DieCut::Rows { units, period };
+		} else if let Some(sum) = head.filter(|head| nodes.contains(head)).or((nodes.len() == 1).then_some(last)) && let Some((units, period)) = row_units(graph, sum) {
+			(cut, starts) = (DieCut::Rows { units, period }, vec![sum]);
 		}
 		DieItem { nodes, reads, cut, starts, kind: 0 }
 	}).collect::<Vec<_>>();
@@ -22460,11 +22239,18 @@ impl<'a> Derivation<'a> {
 		Ok(true)
 	}
 	/// The place of every item, and the seconds of the window they give. The descent
-	/// starts from each single die, from the layers one die after another, and from
-	/// every item on every die.
+	/// starts from the best single die, from the layers one die after another, and
+	/// from every item on every die.
 	fn search(&self, rooms: &[f64]) -> Result<Option<(Vec<usize>, f64)>> {
 		let dies = rooms.len();
-		let mut starts = (0..dies).map(|die| vec![die; self.items.len()]).collect::<Vec<_>>();
+		let mut alone: Option<(Vec<usize>, f64)> = None;
+		for die in 0..dies {
+			let chosen = vec![die; self.items.len()];
+			if let Some(window) = self.window(&chosen, rooms)? && alone.as_ref().is_none_or(|(_, least)| window < *least) {
+				alone = Some((chosen, window));
+			}
+		}
+		let mut starts = alone.into_iter().map(|(chosen, _)| chosen).collect::<Vec<_>>();
 		if dies > 1 {
 			let bytes = (0..self.items.len()).map(|at| self.places[self.items[at].kind][0].shares[0].bytes).collect::<Vec<_>>();
 			let (total, room) = (bytes.iter().sum::<f64>(), rooms.iter().sum::<f64>());
@@ -22556,6 +22342,9 @@ impl<'a> Derivation<'a> {
 						program.op(ScalarOpcode::Add, -1.0, -2.0);
 						(sum.second, sum.program_offset, sum.program_count) = (received, part.programs.len(), program.0.len() / 3);
 						part.programs.extend(program.0);
+						// The whole value is what a tape observes, not a part of its sum.
+						part.nodes[local[value] as usize].observation = None;
+						sum.observation = self.graph.nodes[value].observation;
 						local[value] = push_die_node(&mut part, sum, None, None);
 					} else {
 						local[value] = received;
@@ -22570,7 +22359,7 @@ impl<'a> Derivation<'a> {
 fn die_carrier(made: &Node, op: Primitive, source: i32, (peer, slot): (usize, usize), rows: Run, offset: usize) -> Node {
 	let mut argument = [0.0; 9];
 	(argument[0], argument[1]) = (peer as f64, slot as f64);
-	Node { observation: None, op, source, second: source, input: made.output, offset, parameters: 0, argument, program_offset: 0, program_count: 0, storage: 0, packed: false, shard: Shard { rows, terms: Run::default() }, ..made.clone() }
+	Node { observation: None, op, source, second: source, input: made.output, offset, parameters: 0, argument, program_offset: 0, program_count: 0, storage: 0, packed: false, int_bits: 0, shard: Shard { rows, terms: Run::default() }, ..made.clone() }
 }
 fn push_die_node(part: &mut Graph, node: Node, stored: Option<StoredWeight>, requantize: Option<StoredWeight>) -> i32 {
 	part.nodes.push(node);
@@ -22582,8 +22371,12 @@ fn push_die_node(part: &mut Graph, node: Node, stored: Option<StoredWeight>, req
 /// die keeps.
 fn share_node(graph: &Graph, index: usize, shard: Shard) -> Result<(Node, Option<StoredWeight>, Option<StoredWeight>)> {
 	let mut node = graph.nodes[index].clone();
-	if shard == Shard::default() {
+	if shard == Shard::default() || node.op == Primitive::Elementwise {
+		node.shard = shard;
 		return Ok((node, graph.stored[index].clone(), graph.requantize[index].clone()));
+	}
+	if shard.terms.count != 0 {
+		node.observation = None;
 	}
 	let (weight, block, stride) = sliceable(graph, index).ok_or_else(|| RecipeError::new("a divided node has no weight to divide"))?;
 	// A set of experts repeats its rows once for each expert; a sum is one repeat.
@@ -22620,7 +22413,23 @@ impl DiePlan {
 /// without work is not in the plan, and a die is known by its place in the plan.
 fn derive_plan(graph: &Graph, costs: &DieCosts, precision: Compute) -> Result<DiePlan> {
 	let derivation = Derivation::new(graph, costs)?;
-	let shell = Graph { nodes: Vec::new(), parameters: Vec::new(), frozen: Vec::new(), stored: Vec::new(), requantize: Vec::new(), source: -2, state: TrainingState::default(), bound: None, bound_values: Vec::new(), ..graph.clone() };
+	let shell = Graph {
+		observations: graph.observations,
+		timed: graph.timed,
+		vocabulary: graph.vocabulary,
+		programs: graph.programs.clone(),
+		output: graph.output,
+		source: -2,
+		lanes: graph.lanes,
+		rank: graph.rank,
+		hyper_gate: graph.hyper_gate.clone(),
+		hyper_mean: graph.hyper_mean,
+		profile: graph.profile,
+		config: graph.config,
+		host_weights: graph.host_weights,
+		bias: graph.bias,
+		..Graph::new(graph.input, graph.epsilon)
+	};
 	let mut rooms = costs.dies.iter().map(|die| die.room).collect::<Vec<_>>();
 	for _ in 0..8 {
 		let Some((chosen, derived)) = derivation.search(&rooms)? else { break };
@@ -22661,6 +22470,171 @@ fn derive_plan(graph: &Graph, costs: &DieCosts, precision: Compute) -> Result<Di
 	let gib = |bytes: f64| bytes / (1_u64 << 30) as f64;
 	let rooms = costs.dies.iter().map(|die| format!("{} {:.3} GiB", die.name, gib(die.room))).collect::<Vec<_>>().join(", ");
 	Err(RecipeError::new(format!("no way over the dies holds the model, which takes {:.3} GiB on one: {rooms}", gib(part_bytes(graph, precision)? as f64))))
+}
+/// The name the measured costs of a die are kept under: the machine, the device
+/// and its processor, and of a processor die the threads it has.
+fn die_label(gpu: &Gpu) -> Result<String> {
+	let label = format!("{} {}", device_label(gpu)?, native_target_label(&gpu.native_target));
+	if gpu.backend == Backend::Cpu { Ok(format!("{label} {} threads", gpu.worker_threads()?)) } else { Ok(label) }
+}
+/// The seconds a kernel takes and the seconds for each byte, from runs of it as
+/// bytes and seconds. Runs of one size leave the two together: the least time any
+/// kernel of the die took is then what a run takes whatever it reads.
+fn fit_rate(runs: &[(f64, f64)], least: f64) -> (f64, f64) {
+	let count = runs.len() as f64;
+	let (bytes, seconds) = (runs.iter().map(|run| run.0).sum::<f64>() / count, runs.iter().map(|run| run.1).sum::<f64>() / count);
+	let spread = runs.iter().map(|run| (run.0 - bytes).powi(2)).sum::<f64>();
+	let byte = if spread > 0.0 { runs.iter().map(|run| (run.0 - bytes) * (run.1 - seconds)).sum::<f64>() / spread } else { -1.0 };
+	let fixed = seconds - byte * bytes;
+	if byte >= 0.0 && fixed >= least {
+		return (fixed, byte);
+	}
+	let squares = runs.iter().map(|run| run.0 * run.0).sum::<f64>();
+	(least, if squares > 0.0 { runs.iter().map(|run| run.0 * (run.1 - least)).sum::<f64>() / squares } else { 0.0 }.max(0.0))
+}
+/// The rates of the kernels `graph` runs on `gpu`: every block that is not like an
+/// earlier one runs alone on the device, one position at a time, and the clocks
+/// its nodes stamp give the time of each.
+fn measure_kernels(graph: &Graph, gpu: &'static Gpu, precision: Compute) -> Result<BTreeMap<String, (f64, f64)>> {
+	const WINDOWS: usize = 8;
+	let mut bounds = (0..graph.nodes.len()).filter(|index| *index == 0 || graph.nodes[*index].block_index != graph.nodes[*index - 1].block_index && !cuts_connection(graph, *index)).collect::<Vec<_>>();
+	bounds.push(graph.nodes.len());
+	let (mut seen, mut runs, mut least) = (BTreeSet::new(), BTreeMap::<String, Vec<(f64, f64)>>::new(), f64::INFINITY);
+	for bound in bounds.windows(2) {
+		let (start, end) = (bound[0], bound[1]);
+		if !seen.insert((start..end).map(|index| node_description(graph, index)).collect::<String>()) {
+			continue;
+		}
+		let part = Graph { timed: true, ..graph_part(graph, start, end)? };
+		let positions = graph_positions(&part);
+		let tape = range_tape(&part, &vec![0.0; part.input.elements()], &vec![0.0; positions], gpu, precision, &[], &mut 0, None)?;
+		// Half of the sequence stands behind the measured position, as it does behind
+		// the mean position of a decode.
+		let position = narrow(positions / 2, "measured position")? as u32;
+		let mut times = vec![f64::INFINITY; end - start];
+		for _ in 0..WINDOWS {
+			tape.forward_window(position, position + 1, ForwardMode::Inference)?;
+			for (time, seconds) in times.iter_mut().zip(tape.node_seconds()?) {
+				*time = time.min(seconds);
+			}
+		}
+		for (index, seconds) in (start..end).zip(times) {
+			let node = &graph.nodes[index];
+			if node.block_kind != RECURRENT_BODY {
+				least = least.min(seconds);
+				runs.entry(kernel_name(graph, index)).or_default().push((kernel_bytes(node, Shard::default(), share_bytes(graph, index, Shard::default())), seconds));
+			}
+		}
+	}
+	let mut rates = runs.iter().map(|(kernel, runs)| (kernel.clone(), fit_rate(runs, least))).collect::<BTreeMap<_, _>>();
+	// The additions of partial sums run this kernel also where the model has none.
+	let byte = rates.values().map(|(_, byte)| *byte).filter(|byte| *byte > 0.0).fold(f64::INFINITY, f64::min);
+	rates.entry(Primitive::Elementwise.name().to_owned()).or_insert((least, if byte.is_finite() { byte } else { 0.0 }));
+	Ok(rates)
+}
+/// What a value takes from the first of two dies to the second, and what one takes
+/// back: the seconds until it arrives, and the seconds for each byte.
+fn measure_links(dies: [&'static Gpu; 2], precision: Compute) -> Result<[(f64, f64); 2]> {
+	const WINDOWS: usize = 8;
+	const CHANNELS: [usize; 2] = [16, 1 << 16];
+	// The seconds of the first die from the start of a value of `there` channels
+	// until it has one of `back` channels. A first trip lets both dies stand at the
+	// same node when the measured one begins.
+	let trip = |there: usize, back: usize| -> Result<f64> {
+		let graphs = [there, back].into_iter().enumerate().map(|(die, channels)| {
+			let mut graph = Graph::new(Shape { channels, length: 1 }, 0.0);
+			(graph.block_precision, graph.timed) = (Some(precision), true);
+			let mut program = ScalarProgram(Vec::new());
+			program.op(ScalarOpcode::Add, -1.0, -1.0);
+			push_program(&mut graph, -2, &[], program)?;
+			let own = graph.nodes[0].clone();
+			let taken = Shape { channels: if die == 0 { back } else { there }, length: 1 };
+			for slot in 0..4 {
+				let node = if slot % 2 == die {
+					die_carrier(&own, Primitive::Send, 0, (1 - die, slot), Run::default(), 0)
+				} else {
+					die_carrier(&Node { output: taken, ..own.clone() }, Primitive::Recv, -2, (1 - die, slot), Run::default(), 0)
+				};
+				push_die_node(&mut graph, node, None, None);
+			}
+			(graph.source, graph.output) = (4, graph.nodes[4].output);
+			Ok(graph)
+		}).collect::<Result<Vec<_>>>()?;
+		let tapes = graphs.iter().zip(dies).map(|(graph, gpu)| range_tape(graph, &vec![0.0; graph.input.elements()], &vec![0.0; graph_positions(graph)], gpu, precision, &[], &mut 0, None)).collect::<Result<Vec<_>>>()?;
+		let links = bind_links(&tapes)?;
+		let mut least = f64::INFINITY;
+		for _ in 0..WINDOWS {
+			run_dies(&links, &tapes, 0, 1, &|_| {})?;
+			least = least.min(tapes[0].node_seconds()?[3..].iter().sum());
+		}
+		Ok(least)
+	};
+	let [small, large] = CHANNELS;
+	let (short, there, back) = (trip(small, small)?, trip(large, small)?, trip(small, large)?);
+	let bytes = |channels: usize| (channels * precision.bytes()) as f64;
+	let [there, back] = [there, back].map(|long| ((long - short) / (bytes(large) - bytes(small))).max(0.0));
+	let fixed = ((short - bytes(small) * (there + back)) / 2.0).max(0.0);
+	Ok([(fixed, there), (fixed, back)])
+}
+/// The costs of `devices` for the kernels of `graph`. What a die or a link was
+/// measured at stays in `~/.cache/recipe/die-costs` as a row of `DieCosts`, so each
+/// is measured once on a machine; the room is what the die has free now. A file
+/// named by `RECIPE_DIE_COSTS` takes the place of both: its first dies are the
+/// devices, in their order.
+fn die_costs(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Result<DieCosts> {
+	if let Some(path) = std::env::var_os("RECIPE_DIE_COSTS").filter(|path| !path.is_empty()) {
+		let costs = fs::read_to_string(&path).map_err(|error| RecipeError::new(format!("cannot read the die costs {}: {error}", path.to_string_lossy())))?.parse::<DieCosts>()?;
+		require(costs.dies.len() >= devices.len(), format!("{} names {} dies, but {} are selected", path.to_string_lossy(), costs.dies.len(), devices.len()))?;
+		return Ok(costs.only(&(0..devices.len()).collect::<Vec<_>>()));
+	}
+	let path = home_directory()?.join(".cache").join("recipe").join("die-costs");
+	let mut known = BTreeMap::new();
+	for row in fs::read_to_string(&path).unwrap_or_default().lines() {
+		if let [byte, fixed, name] = row.rsplitn(3, '\t').collect::<Vec<_>>()[..] && let (Ok(byte), Ok(fixed)) = (byte.parse::<f64>(), fixed.parse::<f64>()) {
+			known.insert(name.to_owned(), (fixed, byte));
+		}
+	}
+	let labels = devices.iter().map(|gpu| die_label(gpu)).collect::<Result<Vec<_>>>()?;
+	let kernels = (0..graph.nodes.len()).filter(|index| graph.nodes[*index].block_kind != RECURRENT_BODY).map(|index| kernel_name(graph, index)).chain([Primitive::Elementwise.name().to_owned()]).collect::<BTreeSet<_>>();
+	let rate = |label: &str, kernel: &str| format!("rate\t{label}\t{kernel}");
+	let link = |from: &str, to: &str| format!("link\t{from}\t{to}");
+	let mut measured = Vec::new();
+	for (gpu, label) in devices.iter().zip(&labels) {
+		if kernels.iter().any(|kernel| !known.contains_key(&rate(label, kernel))) {
+			measured.extend(measure_kernels(graph, gpu, precision)?.into_iter().map(|(kernel, cost)| (rate(label, &kernel), cost)).filter(|(name, _)| !known.contains_key(name)).collect::<Vec<_>>());
+			known.extend(measured.iter().cloned());
+		}
+	}
+	for (at, (gpu, label)) in devices.iter().zip(&labels).enumerate() {
+		for (peer, other) in devices.iter().zip(&labels).skip(at + 1) {
+			let names = [link(label, other), link(other, label)];
+			if names.iter().any(|name| !known.contains_key(name)) {
+				measured.extend(names.into_iter().zip(measure_links([*gpu, *peer], precision)?).filter(|(name, _)| !known.contains_key(name)).collect::<Vec<_>>());
+				known.extend(measured.iter().cloned());
+			}
+		}
+	}
+	if !measured.is_empty() {
+		let rows = measured.iter().map(|(name, (fixed, byte))| format!("{name}\t{fixed:e}\t{byte:e}\n")).collect::<String>();
+		let failed = |error: std::io::Error| RecipeError::new(format!("cannot keep the costs of the dies in {}: {error}", path.display()));
+		path.parent().map_or(Ok(()), fs::create_dir_all).map_err(failed)?;
+		fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut file| file.write_all(rows.as_bytes())).map_err(failed)?;
+	}
+	let cost = |name: String| known.get(&name).copied().ok_or_else(|| RecipeError::new(format!("no cost was measured for {}", name.replace('\t', " "))));
+	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
+	let dies = devices.iter().zip(&labels).map(|(gpu, label)| {
+		// Setting up the dies takes some of the room before the weights go up.
+		let room = gpu.free_bytes()?.saturating_sub(reserve);
+		Ok(DieCost { name: gpu.name.clone(), room: (room - room / 64) as f64, rates: kernels.iter().map(|kernel| Ok((kernel.clone(), cost(rate(label, kernel))?))).collect::<Result<_>>()? })
+	}).collect::<Result<Vec<_>>>()?;
+	let links = (0..labels.len()).map(|from| (0..labels.len()).map(|to| if from == to { Ok((0.0, 0.0)) } else { cost(link(&labels[from], &labels[to])) }).collect()).collect::<Result<_>>()?;
+	Ok(DieCosts { dies, links })
+}
+/// The devices that compute a part of `graph`, in the order of `devices`, and the
+/// graph of each. A die is known by its place here.
+fn derive_dies(graph: &Graph, devices: &[&'static Gpu], precision: Compute) -> Result<(Vec<&'static Gpu>, Vec<Graph>)> {
+	let plan = derive_plan(graph, &die_costs(graph, devices, precision)?, precision)?;
+	Ok((plan.members.iter().map(|die| devices[*die]).collect(), plan.graphs))
 }
 fn derive_bound(model: &Bound, positions: usize, costs: &DieCosts) -> Result<DiePlan> {
 	require(positions != 0, "a derived model has no positions")?;
@@ -22792,7 +22766,7 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 	if tensor && devices.len() > 1 && split.is_empty() {
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
 		let precision = Config::load()?.precision;
-		let (devices, graphs) = tensor_graphs(&graph, devices, precision)?;
+		let (devices, graphs) = derive_dies(&graph, devices, precision)?;
 		// Each die's graph has its weights; the whole one would hold them once more.
 		drop(graph);
 		if let Some(stem) = export_stem() {
@@ -23053,31 +23027,7 @@ impl Placed {
 				tape.write_samples(start, samples.get(start..start + count).ok_or_else(|| RecipeError::new("input window is outside the model input"))?)?;
 			}
 		}
-		let count = tapes.len();
-		let gate = StartGate::new(count);
-		let runs = std::thread::scope(|scope| {
-			let runs = tapes
-				.iter()
-				.enumerate()
-				.map(|(index, tape)| {
-					let gate = &gate;
-					scope.spawn(move || {
-						let _pass = StartPass(gate);
-						let run = tape.forward_window_gated(tape.samples.pointer, begin, end, ForwardMode::Inference, &mut |reached, _| {
-							if index + 1 == count && let Some(progress) = progress { progress.prefilled(reached as usize); }
-						}, Some(gate));
-						if run.is_err() { links.release(tapes, index); }
-						run
-					})
-				})
-				.collect::<Vec<_>>();
-			runs.into_iter().map(|run| run.join().unwrap_or_else(|_| Err(RecipeError::new("a die's window panicked")))).collect::<Vec<_>>()
-		});
-		if runs.iter().any(Result::is_err) { links.rearm(tapes)?; }
-		// The die that failed says why; the others only that they did not start.
-		let refused = |run: &Result<()>| run.as_ref().is_err_and(|error| error.to_string().contains(START_REFUSED));
-		let (stopped, ended): (Vec<_>, Vec<_>) = runs.into_iter().partition(refused);
-		ended.into_iter().chain(stopped).collect::<Result<()>>()?;
+		run_dies(links, tapes, begin, end, &|reached| if let Some(progress) = progress { progress.prefilled(reached as usize); })?;
 		die_output(tapes, |tape, rows| if last_only { tape.last_column_rows(rows) } else { tape.output(rows.start * tape.output.length, rows.len() * tape.output.length) })
 	}
 	/// A tape that computes output rows: the last range, or any die of a split
@@ -23446,6 +23396,9 @@ struct TrainingState {
 #[derive(Clone)]
 struct Graph {
 	observations: u8,
+	/// Whether the program stamps the clock of every node on any device; one for
+	/// the processor always does.
+	timed: bool,
 	nodes: Vec<Node>,
 	parameters: Vec<f64>,
 	frozen: Vec<u8>,
@@ -23500,6 +23453,7 @@ impl Graph {
 	fn new(shape: Shape, epsilon: f64) -> Self {
 		Self {
 			observations: 0,
+			timed: false,
 			epsilon,
 			nodes: Vec::new(),
 			parameters: Vec::new(),
@@ -27156,6 +27110,21 @@ impl NativeTape {
 	fn kernel_seconds(&self) -> Result<f64> {
 		let ticks = self.contexts.download_range::<i64>(self.program.artifact.layout.timing / 8, 2)?;
 		Ok(ticks[1].wrapping_sub(ticks[0]).max(0) as f64 / 1e9)
+	}
+	/// The seconds each node of the last window ran, from the clock of the node
+	/// before it to its own. The nodes of a recurrent body run inside their scan.
+	fn node_seconds(&self) -> Result<Vec<f64>> {
+		let layout = &self.program.artifact.layout;
+		let clocks = layout.clocks.ok_or_else(|| RecipeError::new("the program stamps no node clocks"))?;
+		let mut prior = self.contexts.download_range::<i64>(layout.timing / 8, 2)?[0];
+		Ok(self.contexts.download_range::<i64>(clocks / 8, self.nodes.len())?.into_iter().zip(&self.nodes).map(|(clock, node)| {
+			if node.block_kind == RECURRENT_BODY {
+				return 0.0;
+			}
+			let seconds = clock.wrapping_sub(prior).max(0) as f64 / 1e9;
+			prior = clock;
+			seconds
+		}).collect())
 	}
 	fn epoch_metrics(&self) -> Result<EpochMetrics> {
 		let values = self.metrics.download_float(EpochMetrics::VALUES, self.program.artifact.layout.output_adjoint_precision)?;

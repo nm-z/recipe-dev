@@ -1,0 +1,39 @@
+# Four equal dies for the checks that play several dies on the processor, as rows
+# of DieCosts. The numbers are chosen, not measured: a kernel that reads weights
+# takes 1 ns for a byte and a value on its way 0.1 ns, so a split of every large
+# sum pays, and the plan is the same on every machine.
+die	p0	4294967296
+die	p1	4294967296
+die	p2	4294967296
+die	p3	4294967296
+rate	*	contraction	1e-5	1e-9
+rate	*	expert_in	1e-5	1e-9
+rate	*	expert_out	1e-5	1e-9
+rate	*	gather	1e-5	1e-9
+rate	*	lookup	1e-5	1e-9
+rate	*	delta	1e-5	1e-9
+rate	*	pool	2e-6	1e-10
+rate	*	scan	2e-6	1e-10
+rate	*	elementwise	2e-6	1e-10
+rate	*	normalize	2e-6	1e-10
+rate	*	rope	2e-6	1e-10
+rate	*	expand	2e-6	1e-10
+rate	*	read	2e-6	1e-10
+rate	*	outer	2e-6	1e-10
+rate	*	topk	2e-6	1e-10
+rate	*	dconv	2e-6	1e-10
+rate	*	fold	2e-6	1e-10
+rate	*	last	2e-6	1e-10
+rate	*	attention	2e-6	1e-10
+link	p0	p1	5e-6	1e-10
+link	p0	p2	5e-6	1e-10
+link	p0	p3	5e-6	1e-10
+link	p1	p0	5e-6	1e-10
+link	p1	p2	5e-6	1e-10
+link	p1	p3	5e-6	1e-10
+link	p2	p0	5e-6	1e-10
+link	p2	p1	5e-6	1e-10
+link	p2	p3	5e-6	1e-10
+link	p3	p0	5e-6	1e-10
+link	p3	p1	5e-6	1e-10
+link	p3	p2	5e-6	1e-10

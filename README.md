@@ -17,6 +17,26 @@ recipe rnj-1.rs --device archy:nv6.nv7 export           // rnj-1.die0.nv6.(ll|pt
 its LLVM IR, the object its device loads (`so`, `hsaco`, `ptx` or `cubin`), and the table
 of its nodes in execution order.
 
+Which die computes which node follows from the costs of the dies: the seconds of each
+kernel, the seconds of a value from every die to every other, and the free bytes. Recipe
+measures them once and keeps them in `~/.cache/recipe/die-costs`. `RECIPE_DIE_COSTS=costs.tsv`
+gives them as data, one row a line, its fields apart by tabulators:
+
+```text
+# free bytes
+die	nv0	8316780544
+# seconds, and seconds per byte; * names every die
+rate	nv0	contraction:q8_0	4.45e-6	7.9e-12
+# seconds until a value arrives, and seconds per byte
+link	nv0	nv1	4.6e-6	1.1e-10
+```
+
+```rust
+let costs: DieCosts = std::fs::read_to_string("costs.tsv").unwrap().parse().unwrap();
+let plan = recipe.gguf("model.gguf").derive(&model, 4096, &costs);  // for dies that need not be here
+println!("{} s, {}", plan.derived, plan.nodes(0));
+```
+
 The AMD backend supports discrete GPUs only and requires gfx8 or newer. AMD APUs and integrated GPUs are unsupported.
 
 Install the matching `recipe` and `librecipe.rlib` together. The library embeds

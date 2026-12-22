@@ -2125,7 +2125,6 @@ fn main() -> BuildResult<()> {
 		("delta-chunk", "RECIPE_DELTA_CHUNK"),
 		("draft-positions", "RECIPE_DRAFT_POSITIONS"),
 		("topology-probe-bytes", "RECIPE_TOPOLOGY_PROBE_BYTES"),
-		("tensor-split-region-bytes", "RECIPE_TENSOR_SPLIT_REGION_BYTES"),
 		("placement-launch-reserve-bytes", "RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"),
 		("nvidia-step-registers", "RECIPE_NVIDIA_STEP_REGISTERS"),
 		("lane-tuning", "RECIPE_LANE_TUNING"),
