@@ -8345,9 +8345,9 @@ impl NativeModelIr {
 			// latency of its weight reads; 0 leaves the choice to the compiler.
 			let registers = natural("nvidia step registers", env!("RECIPE_NVIDIA_STEP_REGISTERS")).unwrap_or(0);
 			let step_attributes = match backend {
-				Backend::Amd => "{ nounwind \"amdgpu-flat-work-group-size\"=\"32,512\" }".to_owned(),
-				Backend::Nvidia if registers != 0 => format!("{{ nounwind \"nvvm.maxnreg\"=\"{registers}\" }}"),
-				_ => "{ nounwind }".to_owned(),
+				Backend::Amd => "{ convergent nounwind \"amdgpu-flat-work-group-size\"=\"32,512\" }".to_owned(),
+				Backend::Nvidia if registers != 0 => format!("{{ convergent nounwind \"nvvm.maxnreg\"=\"{registers}\" }}"),
+				_ => "{ convergent nounwind }".to_owned(),
 			};
 			ir.push_str(&format!("declare void @llvm.assume(i1)\nattributes #4 = {step_attributes}\n"));
 			let step_args = forward_args.replace("i32 %end", "i32 %step.end");

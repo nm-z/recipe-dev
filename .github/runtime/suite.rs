@@ -470,6 +470,40 @@ fn check_layer_norm(report: &mut Report, work: &Path) {
 	}
 }
 
+/// A short convolution under the generated whole-row projection: 18 channels of
+/// 13 positions feed 234 terms to one output. The lanes of a GPU workgroup share
+/// those terms and exchange four partial sums, so the first loss changes as soon
+/// as one of them runs apart from the others.
+fn check_short_projection(report: &mut Report, work: &Path) {
+	const ROWS: usize = 8;
+	const FEATURES: usize = 20;
+	let feature = |row: usize, column: usize| ((row * 7 + column * 3) % 11) as f64 / 11.0 - 0.4;
+	let mut table = (0..FEATURES).map(|column| format!("f{column},")).collect::<String>() + "target\n";
+	for row in 0..ROWS {
+		let target = (0..FEATURES).map(|column| feature(row, column) * (column % 3) as f64).sum::<f64>() / FEATURES as f64;
+		table.push_str(&(0..FEATURES).map(|column| format!("{},", feature(row, column))).collect::<String>());
+		table.push_str(&format!("{target}\n"));
+	}
+	let source = work.join("projection.csv");
+	std::fs::write(&source, table).expect("cannot write the projection rows");
+	let data = recipe.data(source.to_str().expect("projection path is not UTF-8")).target("target");
+	let model = recipe.model().conv(18, 8).fp(PRECISION_BITS).loss(mse);
+	let bundle = work.join("projection.ogdl");
+	let runs = (0..4).map(|_| recipe.train().seed(SEED).lr(0.0005).epochs(16).save(&bundle).run(&model, &data)).collect::<Vec<_>>();
+	let bits = runs.iter().map(|run| (run.initial_loss().to_bits(), run.final_loss().to_bits(), prediction_bits(run.predictions()))).collect::<Vec<_>>();
+	let repeats = bits.windows(2).all(|pair| pair[0] == pair[1]);
+	let falls = runs[0].initial_loss().is_finite() && runs[0].final_loss() < runs[0].initial_loss();
+	let trained = runs[0].predictions();
+	assert_eq!(trained.len(), ROWS, "the projection did not produce one prediction per row");
+	let reopened = (0..ROWS).map(|row| recipe.predict(&bundle, &(0..FEATURES).map(|column| feature(row, column)).collect::<Vec<_>>())[0]);
+	let worst = worst_absolute(&sorted(reopened), &sorted(trained.iter().copied()));
+	report.record(
+		"short_projection",
+		repeats && falls && worst < 1e-6,
+		format!("runs={} equal={repeats} initial_loss={:.9} final_loss={:.9} reopened_worst_abs_err={worst:.9}", runs.len(), runs[0].initial_loss(), runs[0].final_loss()),
+	);
+}
+
 /// Compare a public GPT-2 GGUF with teacher-forced CPU logits from llama.cpp b10705.
 /// The reference stores GPTNORM1, four u32 counts (prompt, sequence, vocabulary,
 /// steps), sequence u32 token IDs, then step-major fp32 logits, all little-endian.
@@ -668,6 +702,7 @@ fn main() {
 			second_tile,
 		),
 	);
+	check_short_projection(&mut report, &work);
 
 	// 5. Persistence: a resumed run starts from the state training saved, and
 	//    inference reads the bundle without rewriting it.
