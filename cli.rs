@@ -82,33 +82,15 @@ fn jev_request(endpoint: &str, request: &str) -> std::io::Result<String> {
 	String::from_utf8(output.stdout).map_err(|error| std::io::Error::other(format!("Jev response is not UTF-8: {error}")))
 }
 
-fn mapped(mapping: Option<&'static str>, suffix: &str) -> Vec<(String, &'static str)> {
-	mapping.into_iter().flat_map(|values| values.split(';')).filter_map(|value| value.split_once('=')).map(|(target, path)| (format!("{target}.{suffix}"), path)).collect()
-}
-
-fn export(source: &Path, selected: Option<&str>) {
-	fs::metadata(source).unwrap_or_else(|error| panic!("cannot inspect {}: {error}", source.display()));
-	let device = selected.map(|name| name.rsplit(':').next().unwrap_or(name));
-	if device.is_some_and(|name| name != "cpu" && !name.starts_with("amd") && !name.starts_with("nv")) {
-		invalid("export device must be cpu, an amd device, or an nv device")
-	}
-	let mut artifacts = mapped(option_env!("RECIPE_HSA_CODE_OBJECTS"), "hsaco");
-	artifacts.push(("cpu.a".to_owned(), concat!(env!("OUT_DIR"), "/librecipe_cpu.a")));
-	artifacts.extend(mapped(option_env!("RECIPE_HSA_ASSEMBLIES"), "amd.s"));
-	artifacts.extend(option_env!("RECIPE_NV_PTX").map(|path| ("ptx".to_owned(), path)));
-	artifacts.retain(|(extension, _)| {
-		device.is_none_or(|name| match name {
-			"cpu" => extension == "cpu.a",
-			name if name.starts_with("amd") => extension.ends_with(".hsaco") || extension.ends_with(".amd.s"),
-			_ => extension == "ptx",
-		})
-	});
-	assert!(!artifacts.is_empty(), "Recipe artifacts for {} were not compiled", selected.unwrap_or("this build"));
-	for (extension, compiled) in artifacts {
-		let output = source.with_file_name(format!("recipe.{extension}"));
-		fs::copy(compiled, &output).unwrap_or_else(|error| panic!("cannot export {}: {error}", output.display()));
-		eprintln!("exported: {}", output.display());
-	}
+/// Whether a script run for its programs wrote the first die's node table.
+fn exported(stem: &Path, started: std::time::SystemTime) -> bool {
+	let directory = stem.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+	let name = stem.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+	fs::read_dir(directory).into_iter().flatten().flatten().any(|entry| {
+		let file = entry.file_name().to_string_lossy().into_owned();
+		file.strip_prefix(&name).is_some_and(|rest| rest.starts_with('.') && rest.contains(".die0.") && rest.ends_with(".tsv"))
+			&& entry.metadata().and_then(|metadata| metadata.modified()).is_ok_and(|time| time >= started)
+	})
 }
 
 fn library_path(directory: &Path) -> PathBuf {
@@ -256,9 +238,13 @@ fn run(source: &Path, device: Option<&str>, config: Option<&str>, settings: &[(S
 		unsafe extern "C" { fn signal(number: i32, handler: extern "C" fn(i32)) -> usize; }
 		unsafe { signal(2, wait_for_script); }
 	}
+	let started = std::time::SystemTime::now();
 	let status = child_status(&mut command);
 	fs::remove_file(&output).ok();
 	let status = status.unwrap_or_else(|error| panic!("cannot execute Recipe script: {error}"));
+	if status.success() && settings.iter().any(|(key, stem)| key == "RECIPE_EXPORT" && !exported(Path::new(stem), started)) {
+		invalid("the script placed no model, so it has no program to export");
+	}
 	#[cfg(unix)]
 	let code = status.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0));
 	#[cfg(not(unix))]
@@ -384,12 +370,12 @@ fn main() {
 		return;
 	}
 	let source = source.unwrap_or_else(|| invalid(USAGE));
-	let devices = device.as_ref().map(|names| recipe::device_names(names).unwrap_or_else(|error| invalid(&error.to_string())));
-	let device = device.as_deref();
+	if let Some(names) = &device { recipe::device_names(names).unwrap_or_else(|error| invalid(&error.to_string())); }
 	let source = Path::new(&source);
 	if source.extension().and_then(|value| value.to_str()) != Some("rs") {
 		invalid("recipe requires a Rust source")
 	}
-	if export_seen && devices.as_ref().is_some_and(|names| names.len() != 1) { invalid("export requires one device"); }
-	if export_seen { export(source, device) } else { run(source, device, config.as_deref(), &settings, &script_args) }
+	// An export runs the script up to its placement, which writes every die's program.
+	if export_seen { settings.push(("RECIPE_EXPORT".to_owned(), source.with_extension("").to_string_lossy().into_owned())); }
+	run(source, device.as_deref(), config.as_deref(), &settings, &script_args)
 }

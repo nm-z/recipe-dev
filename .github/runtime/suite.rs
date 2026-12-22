@@ -435,6 +435,162 @@ fn main() {
 	report.record("script_dependency_failure", !output.status.success() && output.stdout.is_empty() && stderr.contains("intentional compile failure"), format!("exit_code={:?} output_bytes={}", output.status.code(), output.stdout.len()));
 }
 
+/// The expert model the dies are checked with: a block of four routed experts and
+/// a block of one gated feed-forward, each behind an attention. One token reads
+/// more than 8 MiB of either, so a split over dies cuts both. The feed-forward is
+/// 163 blocks of 32 wide, so neither two nor three dies take equal shares of it.
+const DIE_WIDTH: usize = 512;
+const DIE_VOCABULARY: usize = 256;
+const DIE_EXPERTS: usize = 4;
+const DIE_ROUTED: usize = 2;
+const DIE_EXPERT_HIDDEN: usize = 3072;
+const DIE_HIDDEN: usize = 163 * 32;
+const DIE_PROMPT: u32 = 24;
+const DIE_STEPS: usize = 16;
+
+/// The model, its last feed-forward in fp32 or, as the tables of llama.cpp have
+/// it, in int8 sums over the same Q8_0 blocks.
+fn die_model(int8: bool) -> Model {
+	let sum = |width: usize| if int8 { layer(width).int(8) } else { layer(width).fp(32) };
+	let experts = recipe.model().gguf_moe(DIE_EXPERTS, DIE_ROUTED, DIE_EXPERT_HIDDEN, Activation::Silu, Scoring::Softmax, true, SharedExpert::None, 1.0, false).fp(32);
+	let gate = sum(DIE_HIDDEN).silu().fp(32);
+	recipe.model().no(bias).embed(DIE_VOCABULARY, DIE_WIDTH).fp(32)
+		.res([norm(rms).fp(32), attn(4).fp(32)]).fp(32)
+		.res([norm(rms).fp(32), experts.into()]).fp(32)
+		.res([norm(rms).fp(32), attn(4).fp(32)]).fp(32)
+		.res([norm(rms).fp(32), (gate * sum(DIE_HIDDEN)).fp(32), sum(DIE_WIDTH)]).fp(32)
+		.norm(rms).fp(32).layer(DIE_VOCABULARY).fp(32)
+}
+
+/// Q8_0 matrices of seeded codes under one block scale, and fp32 normalization scales.
+fn write_die_checkpoint(path: &Path) {
+	let (width, vocabulary, experts) = (DIE_WIDTH as u64, DIE_VOCABULARY as u64, DIE_EXPERTS as u64);
+	let (routed, hidden) = (DIE_EXPERT_HIDDEN as u64, DIE_HIDDEN as u64);
+	let mut tensors = vec![("token_embd.weight".to_owned(), vec![width, vocabulary]), ("output_norm.weight".to_owned(), vec![width]), ("output.weight".to_owned(), vec![width, vocabulary])];
+	for block in 0..2 {
+		tensors.extend(["attn_q", "attn_k", "attn_v", "attn_output"].map(|name| (format!("blk.{block}.{name}.weight"), vec![width, width])));
+		tensors.extend(["attn_norm", "ffn_norm"].map(|name| (format!("blk.{block}.{name}.weight"), vec![width])));
+	}
+	for (name, shape) in [
+		("blk.0.ffn_gate_inp.weight", vec![width, experts]),
+		("blk.0.ffn_gate_exps.weight", vec![width, routed, experts]),
+		("blk.0.ffn_up_exps.weight", vec![width, routed, experts]),
+		("blk.0.ffn_down_exps.weight", vec![routed, width, experts]),
+		("blk.1.ffn_gate.weight", vec![width, hidden]),
+		("blk.1.ffn_up.weight", vec![width, hidden]),
+		("blk.1.ffn_down.weight", vec![hidden, width]),
+	] { tensors.push((name.to_owned(), shape)); }
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+	out.extend_from_slice(&1u64.to_le_bytes());
+	gguf_text(&mut out, "general.architecture");
+	out.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut out, "llama");
+	let (mut data, mut state) = (Vec::new(), 0x2545_F491_4F6C_DD1D_u64);
+	let mut random = || {
+		state ^= state << 13;
+		state ^= state >> 7;
+		state ^= state << 17;
+		state.to_le_bytes()
+	};
+	for (name, shape) in &tensors {
+		let kind = if shape.len() == 1 { 0u32 } else { 8 };
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+		for dimension in shape { out.extend_from_slice(&dimension.to_le_bytes()); }
+		out.extend_from_slice(&kind.to_le_bytes());
+		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		let count = shape.iter().product::<u64>();
+		if kind == 0 {
+			for index in 0..count { data.extend_from_slice(&(1.0 + (index % 7) as f32 / 16.0).to_le_bytes()); }
+		} else {
+			// Codes from -64 to 63 under the fp16 scale 0.0012: values near
+			// 1 / sqrt(512), a unit gain at this width.
+			for _ in 0..count / 32 {
+				data.extend_from_slice(&0x14EAu16.to_le_bytes());
+				for _ in 0..4 { data.extend_from_slice(&random().map(|byte| ((byte & 127) as i8 - 64) as u8)); }
+			}
+		}
+		while data.len() % 32 != 0 { data.push(0); }
+	}
+	while out.len() % 32 != 0 { out.push(0); }
+	out.extend(data);
+	std::fs::write(path, out).expect("cannot write the expert checkpoint");
+}
+
+/// Decodes the expert model greedily on the selected devices: one line of the
+/// ids it chose, then a line of logit bits for every step.
+fn decode_dies(work: &Path) {
+	let file = Gguf::open(&work.join("dies.gguf")).expect("cannot open the expert checkpoint");
+	let placed = file.place(&die_model(std::env::var_os("RECIPE_SUITE_DIES_INT8").is_some()), 64, &[]);
+	let prompt = (0..DIE_PROMPT).map(|index| (index * 37 + 11) % DIE_VOCABULARY as u32).collect::<Vec<_>>();
+	let (mut ids, mut rows, mut logits) = (Vec::new(), String::new(), placed.prefill(&prompt));
+	for _ in 0..DIE_STEPS {
+		let last = &logits[logits.len() - DIE_VOCABULARY..];
+		rows.push_str(&last.iter().map(|value| format!("{:016x}", value.to_bits())).collect::<Vec<_>>().join(" "));
+		rows.push('\n');
+		let id = last.iter().enumerate().max_by(|left, right| left.1.total_cmp(right.1)).map_or(0, |(id, _)| id as u32);
+		ids.push(id.to_string());
+		logits = placed.step(id);
+	}
+	std::fs::write(environment("RECIPE_SUITE_DIES"), format!("{}\n{rows}", ids.join(" "))).expect("cannot write the decode of the dies");
+}
+
+/// How a program stopped: the message of its panic or its last line, and its status.
+fn stopped(output: &std::process::Output) -> String {
+	let text = String::from_utf8_lossy(&output.stderr);
+	let mut lines = text.lines();
+	let said = lines.by_ref().find(|line| line.contains(" panicked at ")).and_then(|_| lines.next()).or_else(|| text.lines().last()).unwrap_or_default();
+	format!("{said} ({})", output.status)
+}
+
+/// The processor plays two and three dies, each with the program of its own graph,
+/// and decodes the ids one die decodes. An export writes the programs of two.
+fn check_dies(report: &mut Report, root: &Path, work: &Path) {
+	write_die_checkpoint(&work.join("dies.gguf"));
+	let run = |devices: &str, int8: bool| {
+		let path = work.join(format!("dies-{devices}-{int8}.txt"));
+		std::fs::remove_file(&path).ok();
+		let mut command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
+		command.env("RECIPE_SUITE_GROUP", "decode-dies").env("RECIPE_SUITE_DIES", &path).env("RECIPE_DEVICE", devices);
+		if int8 { command.env("RECIPE_SUITE_DIES_INT8", "1"); }
+		let output = command.output().expect("cannot run the dies");
+		let text = std::fs::read_to_string(&path).unwrap_or_default();
+		let mut lines = text.lines();
+		let ids = lines.next().unwrap_or_default().to_owned();
+		let logits = lines.flat_map(str::split_whitespace).map(|bits| f64::from_bits(u64::from_str_radix(bits, 16).expect("a logit is not hexadecimal"))).collect::<Vec<_>>();
+		(ids, logits, if output.status.success() { "ended".to_owned() } else { stopped(&output) })
+	};
+	let whole = [run("cpu", false), run("cpu", true)];
+	for (name, devices, int8) in [("two_dies_decode_alike", "cpu.cpu", false), ("three_dies_decode_alike", "cpu.cpu.cpu", false), ("two_dies_decode_int8_alike", "cpu.cpu", true)] {
+		let one = &whole[usize::from(int8)];
+		let range = one.1.iter().copied().fold(f64::NEG_INFINITY, f64::max) - one.1.iter().copied().fold(f64::INFINITY, f64::min);
+		let split = run(devices, int8);
+		let complete = one.1.len() == DIE_STEPS * DIE_VOCABULARY && one.1.len() == split.1.len();
+		let worst = if complete { worst_absolute(&split.1, &one.1) } else { f64::INFINITY };
+		report.record(name, complete && one.0 == split.0 && worst <= range * 1e-3,
+			format!("steps={DIE_STEPS} worst_abs_err={worst:.3e} logit_range={range:.3} one=[{}] {} split=[{}] {}", one.0, one.2, split.0, split.2));
+	}
+
+	let script = work.join("dies.rs");
+	std::fs::copy(root.join("suite.rs"), &script).expect("cannot copy the suite");
+	let output = std::process::Command::new(environment("RECIPE_BINARY")).arg(&script).args(["--device", "cpu.cpu", "export"]).env("RECIPE_SUITE_GROUP", "decode-dies").output().expect("cannot export the dies");
+	let tables = [0, 1].map(|die| std::fs::read_to_string(work.join(format!("dies.die{die}.cpu.tsv"))).unwrap_or_default());
+	let programs = [0, 1].iter().all(|die| std::fs::read_to_string(work.join(format!("dies.die{die}.cpu.ll"))).is_ok_and(|ir| ir.contains("@recipe_model_forward")));
+	let count = |table: &str, operation: &str| table.lines().filter(|line| line.split('\t').nth(1) == Some(operation)).count();
+	// The parts one die computes a share of: rows of a matrix, or its inputs.
+	let shares = tables[0].lines().skip(1).filter_map(|line| {
+		let fields = line.split('\t').collect::<Vec<_>>();
+		(!matches!(fields[1], "Send" | "Recv") && (fields[10] != "all" || fields[11] != "all")).then(|| format!("{}:{}/{}", fields[1], fields[10], fields[11]))
+	}).collect::<Vec<_>>();
+	let cut = ["ExpertOut:", "Contraction:"].iter().all(|operation| shares.iter().any(|share| share.starts_with(operation)));
+	let nodes = |operation: &str| tables.iter().map(|table| count(table, operation)).sum::<usize>();
+	let (sent, received) = (nodes("Send"), nodes("Recv"));
+	report.record("dies_export", output.status.success() && programs && cut && sent == received && sent != 0 && tables[0] != tables[1],
+		format!("exit_code={:?} nodes={:?} shares=[{}] sent={sent} received={received} {}", output.status.code(), tables.each_ref().map(|table| table.lines().count().saturating_sub(1)), shares.join(" "), stopped(&output)));
+}
+
 /// A three-channel identity projection makes the affine normalization's output directly observable.
 fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 	let mut tensors = vec![
@@ -738,6 +894,7 @@ fn main() {
 	let linear_source = root.join("data/linear.csv");
 	let multi_source = root.join("data/multi.csv");
 	let mut report = Report { checks: Vec::new() };
+	if std::env::var("RECIPE_SUITE_GROUP").as_deref() == Ok("decode-dies") { return decode_dies(&work); }
 	// Select the LayerNorm group while keeping the checks on the public API.
 	if let Ok(group) = std::env::var("RECIPE_SUITE_GROUP") && matches!(group.as_str(), "layer-norm" | "gpt2") {
 		if group == "layer-norm" { check_layer_norm(&mut report, &work); }
@@ -1021,6 +1178,7 @@ fn main() {
 	if device.ends_with(":cpu") {
 		check_split(&mut report, &work, &["cpu"; 4]);
 		check_wide(&mut report, &work, "cpu", &[("wide_two_dies", "cpu.cpu"), ("wide_four_dies", "cpu.cpu.cpu.cpu")]);
+		check_dies(&mut report, &root, &work);
 	}
 
 	// The shared device-clock writer must preserve full-window and step outputs.
