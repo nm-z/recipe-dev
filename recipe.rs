@@ -2301,6 +2301,14 @@ fn inference_window(graph: &Graph, rows: usize, inference: bool) -> usize {
 	if bounded { length.min(POSITIONS) } else { length }
 }
 
+/// The node in whose arithmetic a graph holds its input: of the nodes that read it,
+/// the first with the widest format. A part of a placement can start with a node
+/// that reads no input, as a lookup gathers its rows on the host.
+fn input_reader(graph: &Graph) -> usize {
+	if graph.vocabulary != 0 { return 0; }
+	let readers = graph.nodes.iter().enumerate().filter(|(_, node)| node.source == -1 || node.second == -1);
+	readers.rev().max_by_key(|(_, node)| node.precision.bytes()).map_or(0, |(index, _)| index)
+}
 fn window_shape(shape: Shape, sequence: usize, positions: usize) -> Shape {
 	Shape { length: if shape.length == sequence { positions } else { shape.length }, ..shape }
 }
@@ -2485,8 +2493,7 @@ impl NativeLayout {
 				let (source, shape) = if let Ok(operand) = usize::try_from(operand) {
 					(&graph.nodes[operand], graph.nodes[operand].output)
 				} else if operand == -1 {
-					require(node.precision == graph.nodes[0].precision, format!("{} computes in {} but reads the model input in {}", node.identity(index), node.precision.label(), graph.nodes[0].precision.label()))?;
-					(&graph.nodes[0], graph.input)
+					(&graph.nodes[input_reader(graph)], graph.input)
 				} else { continue };
 				if source.precision != node.precision && !(inference && matches!(node.op, Primitive::Elementwise | Primitive::Last)) {
 					let converted = graph_rows_buffer(window_shape(shape, graph.input.length, window_positions), rows, node.precision.bytes())?;
@@ -2543,8 +2550,8 @@ impl NativeLayout {
 		let (gradients, gradient_bytes) = native_gradient_arena(graph)?;
 		let gradient_precisions = graph.nodes.iter().map(|node| NativePrecision::new(node.precision, node.acc).map(|precision| precision.state)).collect::<Result<Vec<_>>>()?;
 		let spans = graph.nodes.iter().map(|node| (node.offset, node.parameters)).collect::<Vec<_>>();
-		let input_precision = graph.nodes.first().map_or(precision, |node| node.precision);
-		let input_adjoint_precision = gradient_precisions.first().copied().unwrap_or(Compute::FP32);
+		let input_precision = graph.nodes.get(input_reader(graph)).map_or(precision, |node| node.precision);
+		let input_adjoint_precision = gradient_precisions.get(input_reader(graph)).copied().unwrap_or(Compute::FP32);
 		let output_precision = graph.nodes.last().map_or(precision, |node| node.precision);
 		let output_adjoint_precision = gradient_precisions.last().copied().unwrap_or(Compute::FP32);
 		let timing = context_plan.allocate(&[(16, BufferLifetime::Retained)], 8, 0, false)?;
@@ -5067,7 +5074,10 @@ impl NativeModelIr {
 					let pointer = pointer_type(backend);
 					let ty = self.node_precision(node).model_type;
 					let prefix = format!("n{index}.last");
-					let source_end = if node.source >= 0 { format!("%n{}.end", node.source) } else { "%end".to_owned() };
+					// An input buffer that holds one window ends at the window's span.
+					let source_end = if node.source >= 0 { format!("%n{}.end", node.source) }
+					else if self.layout.window_positions < self.graph.input.length { format!("%n{index}.input.span") }
+					else { "%end".to_owned() };
 					let source_elements = node.input.elements();
 					emit_runtime_window_loop(&mut ir, index, "last", node.output, &window, |ir, _p, wide| {
 						ir.push_str(&format!(
@@ -7350,7 +7360,7 @@ impl NativeModelIr {
 		let operand = [node.source, node.second][position];
 		let source = if self.layout.casts[index][position].is_some() { node }
 		else if let Ok(operand) = usize::try_from(operand) { &self.plans[operand].node }
-		else { &self.plans[0].node };
+		else { &self.plans[input_reader(&self.graph)].node };
 		let pointer = pointer_type(backend);
 		let from_ty = self.node_precision(source).model_type;
 		let prefix = result.trim_start_matches('%');
@@ -7371,15 +7381,18 @@ impl NativeModelIr {
 		let pointer = pointer_type(backend);
 		for (position, operand) in [node.source, node.second].into_iter().enumerate() {
 			if let Some(slot) = self.layout.casts[index][position] {
-				let source = &self.plans[operand as usize].node;
+				let (source, shape) = match usize::try_from(operand) {
+					Ok(operand) => (&self.plans[operand].node, self.plans[operand].node.output),
+					Err(_) => (&self.plans[input_reader(&self.graph)].node, window_shape(self.graph.input, self.graph.input.length, self.layout.window_positions)),
+				};
 				let name = format!("n{index}.cast{position}");
 				ir.push_str(&ptr_gep(backend, "values", slot, &name));
 				if !reverse {
-					let whole = NodeWindow { begin: "0".to_owned(), span: source.output.length.to_string() };
+					let whole = NodeWindow { begin: "0".to_owned(), span: shape.length.to_string() };
 					let window = if node.input.length == node.output.length { window } else { &whole };
 					let (from_ty, to_ty) = (self.node_precision(source).model_type, self.node_precision(node).model_type);
 					let operand_pointer = if position == 0 { &pointers.source } else { &pointers.second };
-					emit_runtime_window_loop(ir, index, &format!("cast{position}"), source.output, window, |ir, _p, wide| {
+					emit_runtime_window_loop(ir, index, &format!("cast{position}"), shape, window, |ir, _p, wide| {
 						let prefix = format!("{name}.at");
 						ir.push_str(&format!("%{prefix}.from = getelementptr {from_ty}, {pointer} {operand_pointer}, i64 {wide}\n%{prefix}.raw = load {from_ty}, {pointer} %{prefix}.from, align {from_align}\n", from_align = alignment(from_ty)));
 						let converted = self.emit_convert(ir, &prefix, source, node, &format!("%{prefix}.raw"));
@@ -7409,7 +7422,7 @@ impl NativeModelIr {
 				ir.push_str(&ptr_gep(backend, "adjoints", self.layout.adjoints[operand], &format!("{name}.real")));
 				(&self.plans[operand].node, self.plans[operand].node.output, format!("%{name}.real"))
 			} else {
-				(&self.plans[0].node, self.graph.input, "%input_adjoint".to_owned())
+				(&self.plans[input_reader(&self.graph)].node, self.graph.input, "%input_adjoint".to_owned())
 			};
 			let (own_ty, real_ty) = (self.node_precision(node).state_type, self.node_precision(source).state_type);
 			let rv = self.variant(source);
@@ -17674,7 +17687,7 @@ fn decode_gguf(
 		|tape, samples, settled, reached| {
 			let values = &samples[settled as usize..reached as usize];
 			tape.write_tokens(settled as usize, values)?;
-			tape.write_samples(settled as usize, values)?;
+			tape.write_input(settled, reached, samples)?;
 			// The batch runs as one window: llama.cpp folds the rows of one
 			// matmul call together (the rows past 4*(N/4) and the last row
 			// whole), so a prefill split by the contraction tile would round
@@ -21469,7 +21482,7 @@ impl DeviceMemory {
 fn part_memory(part: &Graph, precision: Compute) -> Result<DeviceMemory> {
 	let (_, weights) = native_weight_arena(part, precision, true)?;
 	let layout = NativeLayout::for_graph(part, 1, precision, true, false)?;
-	let input_element = if part.vocabulary != 0 { size_of::<i32>() } else { part.nodes.first().map_or(precision, |node| node.precision).bytes() };
+	let input_element = if part.vocabulary != 0 { size_of::<i32>() } else { layout.input_precision.bytes() };
 	let input = checked_mul(part.input.elements(), input_element, "part input bytes")?;
 	Ok(DeviceMemory { device: String::new(), input, weights, values: layout.values_bytes, contexts: layout.contexts_bytes, scratch: storage_scratch_bytes(part), dead: layout.dead_bytes, dead_buffers: layout.dead_buffers })
 }
@@ -22259,9 +22272,11 @@ impl Placed {
 				input.elements()
 			}
 		};
+		// A later range takes the output positions of the range before it, which a
+		// pool or a last-position block makes fewer than the sequence.
 		for ranges in &self.tapes {
-			require(!ranges.is_empty(), "decode graph has no persistent ranges")?;
-			for tape in ranges { require(tape.positions as usize == sequence, format!("decode range has {} positions, expected {sequence}", tape.positions))?; }
+			let first = ranges.first().ok_or_else(|| RecipeError::new("decode graph has no persistent ranges"))?;
+			require(first.positions as usize == sequence, format!("decode graph has {} positions, expected {sequence}", first.positions))?;
 		}
 		Ok(sequence)
 	}
@@ -22439,9 +22454,7 @@ impl Placed {
 				tape.reset_sequence()?;
 			}
 			tape.write_tokens(begin as usize, token_window)?;
-			for (start, count) in tape.input_runs(begin, end) {
-				tape.write_samples(start, samples.get(start..start + count).ok_or_else(|| RecipeError::new("input window is outside the model input"))?)?;
-			}
+			tape.write_input(begin, end, samples)?;
 		}
 		let count = tapes.len();
 		let gate = StartGate::new(count);
@@ -22477,6 +22490,10 @@ impl Placed {
 		Ok(self.output_tape()?.output)
 	}
 	fn last_logits(&self, predictions: &[f64], begin: u32, end: u32) -> Result<Vec<f64>> {
+		let (_, before) = self.tapes.last().and_then(|ranges| ranges.split_last()).ok_or_else(|| RecipeError::new("placement has no output range"))?;
+		// Ranges run one after another, the dies of a tensor split over the same positions.
+		let before: &[NativeTape] = if self.links.is_some() { &[] } else { before };
+		let (begin, end) = before.iter().try_fold((begin, end), |(begin, end), range| range.output_window(begin, end))?;
 		self.output_tape()?.last_logits(predictions, begin, end)
 	}
 	/// Run a window through either a saved semantic pipeline or one directly
@@ -22550,8 +22567,9 @@ impl Placed {
 	/// numeric inputs produced by earlier graphs. Host lookups share that clock.
 	fn forward_window(&self, tapes: &[NativeTape], samples: &[f64], tokens: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, read: WindowRead) -> Result<()> {
 		let (Some(first), Some(last)) = (tapes.first(), tapes.last()) else { return Err(RecipeError::new("placement has no range")) };
-		let capacity = tapes.iter().map(|tape| tape.program.artifact.layout.window_positions.min(tape.input.length)).min().unwrap_or(1).max(1) as u32;
-		if end - begin > capacity {
+		// Only a range whose buffers hold one window limits the window.
+		let capacity = tapes.iter().filter(|tape| tape.windowed()).map(|tape| tape.program.artifact.layout.window_positions as u32).min().unwrap_or(u32::MAX);
+		if end.saturating_sub(begin) > capacity {
 			let mut cursor = begin;
 			while cursor < end {
 				let stop = cursor.saturating_add(capacity).min(end);
@@ -22565,9 +22583,7 @@ impl Placed {
 		}
 		require(begin <= end, "window begins after its end")?;
 		let token_window = tokens.get(begin as usize..end as usize).ok_or_else(|| RecipeError::new("token window is outside the model input"))?;
-		for tape in tapes {
-			require(end <= tape.positions, "token window exceeds a persistent range")?;
-		}
+		require(end <= first.positions, "token window exceeds the first range")?;
 		for (start, count) in first.input_runs(begin, end) {
 			require(start.checked_add(count).is_some_and(|limit| limit <= samples.len()), "input window is outside the model input")?;
 		}
@@ -22575,9 +22591,7 @@ impl Placed {
 			tapes.iter().try_for_each(NativeTape::reset_sequence)?;
 		}
 		tapes.iter().try_for_each(|tape| tape.write_tokens(begin as usize, token_window))?;
-		for (start, count) in first.input_runs(begin, end) {
-			first.write_samples(start, samples.get(start..start + count).ok_or_else(|| RecipeError::new("input window is outside the model input"))?)?;
-		}
+		first.write_input(begin, end, samples)?;
 		let (mut begin, mut end) = (begin, end);
 		for (index, tape) in tapes.iter().enumerate() {
 			let window = (begin, end);
@@ -22597,13 +22611,13 @@ impl Placed {
 			(begin, end) = tape.output_window(begin, end)?;
 			let hop_started = traced.then(Instant::now);
 			next.window_begin.store(begin, Ordering::Relaxed);
-			let runs = window_runs(tape.output, begin, end);
-			if runs.len() > 1 && next.vocabulary == 0.0 {
-				// Every channel's run of the window moves in one strided copy each way.
-				next.write_window(begin, end, &tape.output_window_values(0..tape.output.channels, begin, end)?)?;
+			// Every channel's run of the window moves in one strided copy each way.
+			let values = tape.output_window_values(0..tape.output.channels, begin, end)?;
+			if next.vocabulary == 0.0 {
+				next.write_window(begin, end, &values)?;
 			} else {
-				for (start, count) in runs {
-					next.write_samples(start, &tape.output(start, count)?)?;
+				for (channel, ids) in values.chunks((end - begin).max(1) as usize).enumerate() {
+					next.write_samples(channel * tape.output.length + begin as usize, ids)?;
 				}
 			}
 			if let (Some(window_seconds), Some(hop_started)) = (window_seconds, hop_started) {
@@ -26297,9 +26311,26 @@ impl NativeTape {
 			self.samples.write_float_bytes(checked_mul(first - self.input_origin(), input_precision.bytes(), "sample offset")?, values, input_precision)
 		}
 	}
+	/// Write the input positions `begin..end` out of `samples`, which hold every
+	/// position. A buffer that holds one window of a stream starts at the window.
+	fn write_input(&self, begin: u32, end: u32, samples: &[f64]) -> Result<()> {
+		let outside = || RecipeError::new("input window is outside the model input");
+		if !self.windowed() || self.vocabulary > 0.0 {
+			return self.input_runs(begin, end).into_iter().try_for_each(|(start, count)| self.write_samples(start, samples.get(start..start + count).ok_or_else(outside)?));
+		}
+		self.window_begin.store(begin, Ordering::Relaxed);
+		let mut rows = Vec::with_capacity(self.input.channels * (end - begin) as usize);
+		for channel in 0..self.input.channels {
+			let start = channel * self.input.length;
+			rows.extend_from_slice(samples.get(start + begin as usize..start + end as usize).ok_or_else(outside)?);
+		}
+		self.write_window(begin, end, &rows)
+	}
+	/// Whether the buffers hold one window of the sequence in place of every position.
+	fn windowed(&self) -> bool { self.program.artifact.layout.window_positions < self.input.length }
 	/// The first position a windowed stream input holds.
 	fn input_origin(&self) -> usize {
-		if self.program.artifact.layout.window_positions < self.input.length { self.window_begin.load(Ordering::Relaxed) as usize } else { 0 }
+		if self.windowed() { self.window_begin.load(Ordering::Relaxed) as usize } else { 0 }
 	}
 	/// Positions `begin..end` of every input channel, channel by channel.
 	fn write_window(&self, begin: u32, end: u32, values: &[f64]) -> Result<()> {
@@ -26322,10 +26353,14 @@ impl NativeTape {
 	fn output_window(&self, begin: u32, end: u32) -> Result<(u32, u32)> {
 		let mut windows = Vec::with_capacity(self.nodes.len());
 		for node in &self.nodes {
-			let (begin, end) = usize::try_from(node.source).map_or((begin, end), |source| windows[source]);
+			let source = usize::try_from(node.source).ok();
+			let (begin, end) = source.map_or((begin, end), |source| windows[source]);
 			let length = narrow(node.output.length, "node length")? as u32;
+			// A source read as another shape has no position of its own in the window.
+			let reinterpreted = source.map_or(self.input.length, |source| self.nodes[source].output.length) != node.input.length;
 			windows.push(match node.op {
 				Primitive::Predictor => (0, length),
+				_ if reinterpreted && !matches!(node.op, Primitive::Pool | Primitive::Last | Primitive::Gather) => (0, length),
 				Primitive::Pool => {
 					let size = integer_argument(node.argument[0], "pool size")? as u32;
 					require(size > 0, "native pool size must be positive")?;
@@ -26396,6 +26431,10 @@ impl NativeTape {
 		let (mut output, mut cursor) = (Vec::new(), begin);
 		while cursor < end {
 			let stop = cursor.saturating_add(self.program.artifact.layout.window_positions as u32).min(end);
+			if self.windowed() && self.vocabulary == 0.0 {
+				let samples = self.tokens.lock().map_err(|_| RecipeError::new("token state is poisoned"))?;
+				self.write_input(cursor, stop, &samples)?;
+			}
 			self.forward_window(cursor, stop, ForwardMode::Inference)?;
 			keep_window(std::slice::from_ref(self), cursor, stop, &mut output)?;
 			cursor = stop;
@@ -26409,7 +26448,7 @@ impl NativeTape {
 		let (precision, bytes) = (layout.output_precision, layout.output_precision.bytes());
 		// A buffer that holds one window keeps its first position at slot zero.
 		let length = window_shape(self.output, self.input.length, layout.window_positions).length;
-		let origin = if layout.window_positions < self.input.length { self.window_begin.load(Ordering::Relaxed) } else { 0 };
+		let origin = if length < self.output.length { self.window_begin.load(Ordering::Relaxed) } else { 0 };
 		let first = checked_add(checked_mul(rows.start, length, "window rows")?, (begin - origin) as usize, "window start")?;
 		let offset = checked_add(arena, checked_mul(first, bytes, "window offset")?, "window offset")?;
 		let encoded = self.values.download_strided_bytes(offset, checked_mul(length, bytes, "window pitch")?, checked_mul((end - begin) as usize, bytes, "window width")?, rows.len())?;
