@@ -5,7 +5,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p evidence models
 export RECIPE_FORCE_CPU=1 RECIPE_TRACE=1 RECIPE_TRACE_REUSE=1 STEPS=17
-quants="Q4_K_M Q5_K_M Q8_0"
+quants="UD-IQ1_S UD-IQ2_M IQ4_NL"
 fetch() { curl -fsSL --retry 5 --retry-all-errors -o "models/$2.gguf" "https://huggingface.co/unsloth/$1/resolve/main/$2.gguf"; }
 for quant in $quants; do
 	fetch Llama-3.2-1B-Instruct-GGUF "Llama-3.2-1B-Instruct-$quant" &
