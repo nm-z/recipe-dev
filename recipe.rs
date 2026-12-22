@@ -1956,6 +1956,9 @@ pub(crate) struct NativeArtifact {
 	pub(crate) training: bool,
 	step: bool,
 	llvm: LlvmNames,
+	/// The rows each node's lane bodies decode, for the time predicted per format.
+	decoded: Vec<Vec<DecodedRows>>,
+	positions: Vec<PositionRule>,
 	compile_seconds: f64,
 }
 
@@ -7254,45 +7257,56 @@ impl NativeModelIr {
 	/// has no position of its own in the source's window: every output position
 	/// depends on the whole source, so it writes its whole length.
 	fn emit_node_window(&self, index: usize, node: &Node, ir: &mut String) -> Result<NodeWindow> {
+		let rule = self.position_rule(node)?;
 		let prefix = format!("n{index}");
 		let (begin, end) = if node.source >= 0 { (format!("%n{}.begin", node.source), format!("%n{}.end", node.source)) }
 		else if self.layout.window_positions < self.graph.input.length {
 			ir.push_str(&format!("%{prefix}.input.span = sub i32 %end, %begin\n"));
 			("0".to_owned(), format!("%{prefix}.input.span"))
 		} else { ("%begin".to_owned(), "%end".to_owned()) };
-		let length = node.output.length;
-		let kernel = if node.op == Primitive::Contraction { integer_argument(node.argument[0], "contraction kernel")? } else { 0 };
-		let source_length = match usize::try_from(node.source) {
-			Ok(source) => self.plans.get(source).map(|source| source.node.output.length),
-			Err(_) => Some(self.layout.window_positions),
-		};
-		let reinterpreted = source_length.is_some_and(|source_length| source_length != node.input.length);
-		match node.op {
-			Primitive::Predictor => ir.push_str(&format!("%{prefix}.begin = add i32 0, 0\n%{prefix}.end = add i32 0, {length}\n")),
-			_ if reinterpreted && !matches!(node.op, Primitive::Pool | Primitive::Last | Primitive::Gather) => {
-				ir.push_str(&format!("%{prefix}.begin = add i32 0, 0\n%{prefix}.end = add i32 0, {length}\n"))
-			}
-			Primitive::Pool => {
-				let size = integer_argument(node.argument[0], "pool size")?;
-				require(size > 0, "native pool size must be positive")?;
+		match rule {
+			PositionRule::Whole(length) => ir.push_str(&format!("%{prefix}.begin = add i32 0, 0\n%{prefix}.end = add i32 0, {length}\n")),
+			PositionRule::Pool { size, length } => {
 				ir.push_str(&format!(
 					"%{prefix}.begin = udiv i32 {begin}, {size}\n%{prefix}.end.filled = add i32 {end}, {last}\n%{prefix}.end.rounded = udiv i32 %{prefix}.end.filled, {size}\n%{prefix}.end.over = icmp ugt i32 %{prefix}.end.rounded, {length}\n%{prefix}.end = select i1 %{prefix}.end.over, i32 {length}, i32 %{prefix}.end.rounded\n",
 					last = size - 1
 				));
 			}
-			Primitive::Last => ir.push_str(&format!("%{prefix}.begin = add i32 0, 0\n%{prefix}.end = add i32 0, 1\n")),
-			Primitive::Contraction if kernel > 1 => {
+			PositionRule::Behind(lag) => {
 				for (name, source) in [("begin", &begin), ("end", &end)] {
 					ir.push_str(&format!(
-						"%{prefix}.{name}.shifted = sub i32 {source}, {lag}\n%{prefix}.{name}.partial = icmp ult i32 {source}, {lag}\n%{prefix}.{name} = select i1 %{prefix}.{name}.partial, i32 0, i32 %{prefix}.{name}.shifted\n",
-						lag = kernel - 1
+						"%{prefix}.{name}.shifted = sub i32 {source}, {lag}\n%{prefix}.{name}.partial = icmp ult i32 {source}, {lag}\n%{prefix}.{name} = select i1 %{prefix}.{name}.partial, i32 0, i32 %{prefix}.{name}.shifted\n"
 					));
 				}
 			}
-			_ => ir.push_str(&format!("%{prefix}.begin = add i32 {begin}, 0\n%{prefix}.end = add i32 {end}, 0\n")),
+			PositionRule::Source => ir.push_str(&format!("%{prefix}.begin = add i32 {begin}, 0\n%{prefix}.end = add i32 {end}, 0\n")),
 		}
 		ir.push_str(&format!("%{prefix}.span = sub i32 %{prefix}.end, %{prefix}.begin\n"));
 		Ok(NodeWindow { begin: format!("%{prefix}.begin"), span: format!("%{prefix}.span") })
+	}
+	/// The rule the emitted window of `node` and its predicted cost both follow.
+	fn position_rule(&self, node: &Node) -> Result<PositionRule> {
+		let length = node.output.length;
+		let source_length = match usize::try_from(node.source) {
+			Ok(source) => self.plans.get(source).map(|source| source.node.output.length),
+			Err(_) => Some(self.layout.window_positions),
+		};
+		let reinterpreted = source_length.is_some_and(|source_length| source_length != node.input.length);
+		Ok(match node.op {
+			Primitive::Predictor => PositionRule::Whole(length),
+			_ if reinterpreted && !matches!(node.op, Primitive::Pool | Primitive::Last | Primitive::Gather) => PositionRule::Whole(length),
+			Primitive::Pool => {
+				let size = integer_argument(node.argument[0], "pool size")?;
+				require(size > 0, "native pool size must be positive")?;
+				PositionRule::Pool { size: size as usize, length }
+			}
+			Primitive::Last => PositionRule::Whole(1),
+			Primitive::Contraction => match integer_argument(node.argument[0], "contraction kernel")? {
+				kernel if kernel > 1 => PositionRule::Behind(kernel as usize - 1),
+				_ => PositionRule::Source,
+			},
+			_ => PositionRule::Source,
+		})
 	}
 
 	/// One value converted between two arithmetics: model type to state, state to
@@ -7865,6 +7879,29 @@ impl NativeModelIr {
 		let (format, ..) = dot_run_format(&self.plans[index])?;
 		let lanes = interleaved_lanes(&self.graph, index, self.inference, self.rows, self.schedule.lanes);
 		Some(if lanes > 1 { format!("{}_lanes{lanes}", format.name) } else { format.name.to_owned() })
+	}
+	/// The rows each node's lane bodies decode, a part for every stored format its
+	/// weight joins; none for a node that no run decoder reads.
+	fn decoded_rows(&self) -> Vec<Vec<DecodedRows>> {
+		let segments = row_segments(&self.plans, self.inference, self.rows);
+		self.plans.iter().enumerate().map(|(index, plan)| {
+			let node = &plan.node;
+			let sum = match node.op {
+				Primitive::Contraction => node.argument[0] <= 1.0,
+				Primitive::ExpertIn | Primitive::ExpertOut => true,
+				_ => false,
+			};
+			if !sum || !self.inference || self.rows != 1 || node.int_bits != 0 {
+				return Vec::new();
+			}
+			if let Some(segments) = &segments[index] {
+				return segments.iter().map(|segment| DecodedRows { format: segment.format.name.to_owned(), unit: dot_run(segment.block), rows: segment.rows }).collect();
+			}
+			match (dot_run_format(plan), self.run_key(index)) {
+				(Some((_, _, block, _)), Some(format)) if node.input.channels % dot_run(block) == 0 => vec![DecodedRows { format, unit: dot_run(block), rows: node.shard.rows.local(node.output.channels) }],
+				_ => Vec::new(),
+			}
+		}).collect()
 	}
 	fn trace_precision_nodes(&self, device: &str) -> Result<()> {
 		for (index, plan) in self.plans.iter().enumerate() {
@@ -9915,7 +9952,8 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 		fs::read(&path).map_err(|error| RecipeError::new(format!("cannot read native artifact {}: {error}", path.display())))?
 	};
 	require(!artifact.is_empty(), format!("native artifact {} is empty", path.display()))?;
-	Ok(NativeArtifact { backend: target.clone(), layout: model.layout.clone(), precision: model.precision, artifact, path, ir: export_stem().map(|_| ir), storage: model.storage(), training: epoch, step, llvm, compile_seconds: compile_started.elapsed().as_secs_f64() })
+	let positions = model.plans.iter().map(|plan| model.position_rule(&plan.node)).collect::<Result<Vec<_>>>()?;
+	Ok(NativeArtifact { backend: target.clone(), layout: model.layout.clone(), precision: model.precision, artifact, path, ir: export_stem().map(|_| ir), storage: model.storage(), training: epoch, step, llvm, decoded: model.decoded_rows(), positions, compile_seconds: compile_started.elapsed().as_secs_f64() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13675,6 +13713,10 @@ impl LaneTuner {
 			}
 		}
 		table
+	}
+	/// The team width node `index` runs with, zero where its body picks one.
+	fn team(&self, index: usize) -> usize {
+		self.classes.get(index).copied().flatten().map_or(0, |class| LANE_TEAMS[self.chosen[class]] as usize)
 	}
 	/// Adds a step's node clocks: node n ran from clock n to clock n + 1.
 	fn observe(&mut self, ticks: &[i64]) {
@@ -19374,6 +19416,13 @@ impl Infer {
 			if !interactive { break; }
 			conversation.push(("assistant".to_owned(), reply));
 		}
+		let sums = placed.sums();
+		if tracing() {
+			for error in format_errors(&sums) {
+				trace(&format!("format error device={} formats={} launch={} shapes={} sums={} predicted={} median={}", error.device, error.formats, if error.window { "window" } else { "step" }, error.shapes, error.sums, error.predicted,
+					error.median.map_or_else(|| "none".to_owned(), |median| format!("{:.1}%", median * 100.0))))?;
+			}
+		}
 		Ok(InferenceReport {
 			gguf,
 			llvm: placed.llvm_report(),
@@ -19392,6 +19441,7 @@ impl Infer {
 			load: DurationReport(load_seconds),
 			compile: DurationReport(placed.compile_seconds()),
 			timings: placed.timings(),
+			sums,
 			residency: placed.residency(),
 			context: sequence,
 			requests: request_history.len(),
@@ -20208,6 +20258,8 @@ pub struct InferenceReport {
 	pub compile: DurationReport,
 	/// Predicted and measured time per node, summed over the run's forward windows.
 	pub timings: Vec<NodeTiming>,
+	/// Every sum over stored weights with its time predicted from the other shapes its device ran.
+	pub sums: Vec<SumTiming>,
 	/// Each tape's weight buffer: whether it was reused, created, or private, and what this invocation read, converted, and uploaded.
 	pub residency: Vec<WeightResidency>,
 	pub context: usize,
@@ -20244,6 +20296,26 @@ impl InferenceReport {
 		gaps.sort_by(|left, right| right.ratio.total_cmp(&left.ratio));
 		gaps
 	}
+}
+/// How far the time predicted for one format's sums lies from the measured
+/// time, over the sums whose shape was held out of the fit.
+#[derive(Clone, Debug)]
+pub struct FormatError {
+	pub device: String,
+	/// The stored formats of the sums, joined by `+`, or `all`.
+	pub formats: String,
+	/// Whether the launches covered a window of positions or one position.
+	pub window: bool,
+	pub shapes: usize,
+	pub sums: usize,
+	/// The sums whose formats another shape also stores, which have a prediction.
+	pub predicted: usize,
+	/// Median of |predicted / measured - 1| over the predicted sums.
+	pub median: Option<f64>,
+}
+impl InferenceReport {
+	/// The held-out error for each device, launch kind and stored format, then for all formats together.
+	pub fn format_errors(&self) -> Vec<FormatError> { format_errors(&self.sums) }
 }
 impl std::ops::Deref for InferenceReport {
 	type Target = InferenceRequest;
@@ -22239,6 +22311,11 @@ impl Placed {
 	/// Predicted and measured time for every node that ran, across all tapes.
 	pub fn timings(&self) -> Vec<NodeTiming> {
 		self.tapes.iter().flatten().flat_map(|tape| tape.timing.lock().map(|timing| timing.totals.iter().filter(|total| total.forwards != 0).cloned().collect::<Vec<_>>()).unwrap_or_default()).collect()
+	}
+	/// Every sum over stored weights that ran, across all tapes, with its time
+	/// predicted from the shapes the same device ran beside it.
+	pub fn sums(&self) -> Vec<SumTiming> {
+		predict_sums(self.tapes.iter().flatten().flat_map(|tape| tape.timing.lock().map(|timing| timing.sums()).unwrap_or_default()).collect())
 	}
 	pub fn residency(&self) -> Vec<WeightResidency> {
 		self.tapes.iter().flatten().map(|tape| tape.residency.clone()).collect()
@@ -25763,6 +25840,7 @@ impl NativeTape {
 		// Forward-only estimator prefixes preserve training semantics without an unused epoch entry.
 		let epoch = loss.is_some() && !targets.is_empty();
 		let program = gpu.native_program(graph, rows, precision, loss, epoch)?;
+		let timing = Mutex::new(TapeTiming::new(graph, &program)?);
 		let mut resolutions = std::collections::BTreeSet::new();
 		for node in &graph.nodes {
 			let format = ContractFormat::of(node.precision, node.int_bits)?;
@@ -25947,7 +26025,7 @@ impl NativeTape {
 			label_count,
 			weights,
 			frozen: Buffer::upload(gpu, &frozen_mask)?,
-			timing: Mutex::new(TapeTiming::new(graph, gpu)?),
+			timing,
 			residency,
 			hold,
 			moments: Buffer::upload_float(gpu, &moments, precision.state)?,
@@ -26217,8 +26295,10 @@ impl NativeTape {
 			let count = self.program.artifact.layout.precisions.len();
 			let ticks = self.contexts.download_range::<i64>(self.program.artifact.layout.timing / 8, 2)?;
 			let node_ticks = self.contexts.download_range::<i64>(clocks / 8, count)?;
-			if mode == ForwardMode::Inference as i32 && self.program.gpu.backend == Backend::Cpu {
-				record_node_timing(&self.timing, (end - begin) as usize, &node_ticks, ticks[0])?;
+			// The clocks of these two count nanoseconds.
+			if mode == ForwardMode::Inference as i32 && matches!(self.program.gpu.backend, Backend::Cpu | Backend::Nvidia) {
+				let team = |index: usize| tuner.as_ref().filter(|_| tuning).map_or(0, |tuner| tuner.team(index));
+				record_node_timing(&self.timing, (begin as usize, end as usize), &node_ticks, ticks[0], team)?;
 			}
 			if tuning && let Some(tuner) = tuner.as_mut() {
 				let stamps = std::iter::once(ticks[0]).chain(node_ticks.iter().copied()).collect::<Vec<_>>();
@@ -26842,8 +26922,9 @@ pub struct NodeTiming {
 	pub measured_seconds: f64,
 	pub forwards: usize,
 }
-/// What the plan says one node does per position: its primitive, channel
-/// counts, activation width, weight bytes, and the model's context length.
+/// What the plan says one node does per position: its primitive, the channels
+/// this device reads and writes, activation width, weight bytes, and the
+/// model's context length.
 #[derive(Clone, Copy)]
 struct NodeWork {
 	op: Primitive,
@@ -26858,14 +26939,15 @@ struct NodeCost {
 	bytes: f64,
 }
 /// The arithmetic and traffic one node performs over `span` positions. A
-/// contraction costs two operations per weight element and position, attention
-/// costs its score and value products over the context, and every other
-/// primitive costs a fixed count per output element by its class.
+/// contraction costs two operations per weight element and position, counting
+/// only the experts a position routes to, attention costs its score and value
+/// products over the context, and every other primitive costs a fixed count per
+/// output element by its class.
 fn node_cost(work: &NodeWork, span: usize) -> NodeCost {
 	let span = span as f64;
 	let (input, output) = (work.input as f64 * span, work.output as f64 * span);
 	let operations = match work.op {
-		Primitive::Contraction => 2.0 * work.input as f64 * work.output as f64 * span,
+		Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut => 2.0 * work.input as f64 * work.output as f64 * span,
 		Primitive::Attention => 4.0 * output * work.positions as f64,
 		Primitive::Normalize => 5.0 * output,
 		Primitive::Rope | Primitive::Delta | Primitive::Scan => 6.0 * output,
@@ -27034,37 +27116,273 @@ struct TapeTiming {
 	/// Nodes whose clock the kernel writes. Recurrent body nodes run inside their scan.
 	measured: Vec<usize>,
 	peak: Option<(f64, f64)>,
+	/// The grid of a window's launch, and of a one-position step's.
+	grids: [LaneGrid; 2],
+	/// Each node's lane work over the run's windows, and over its steps.
+	lanes: [Vec<Option<LaneWork>>; 2],
+	decoded: Vec<Vec<DecodedRows>>,
+	/// Each node's source and the rule its positions follow.
+	positions: Vec<(Option<usize>, PositionRule)>,
+	/// The input buffer holds one window, so its positions count from zero.
+	windowed: bool,
+}
+/// The positions a node writes in one window, from those its source writes.
+#[derive(Clone, Copy)]
+enum PositionRule {
+	/// The source's own.
+	Source,
+	/// Every one of its length, whatever the window.
+	Whole(usize),
+	/// One for each `size` of the source's, up to `length`.
+	Pool { size: usize, length: usize },
+	/// The source's, this many earlier.
+	Behind(usize),
+}
+impl PositionRule {
+	fn window(self, (begin, end): (usize, usize)) -> (usize, usize) {
+		match self {
+			Self::Source => (begin, end),
+			Self::Whole(length) => (0, length),
+			Self::Pool { size, length } => (begin / size, end.div_ceil(size).min(length)),
+			Self::Behind(lag) => (begin.saturating_sub(lag), end.saturating_sub(lag)),
+		}
+	}
+}
+/// Rows of one stored format that a node's lane bodies decode, `unit` weights at a time.
+#[derive(Clone)]
+struct DecodedRows {
+	format: String,
+	unit: usize,
+	rows: usize,
+}
+/// The launch a lane body divides its rows over: `groups` workgroups of `block`
+/// lanes in waves of `lanes`, and the bytes of the tile each workgroup owns.
+#[derive(Clone, Copy)]
+struct LaneGrid {
+	groups: usize,
+	block: usize,
+	lanes: usize,
+	tile: usize,
+	model: usize,
+	state: usize,
+}
+/// What the busiest wave of a lane body ran, summed over a node's launches.
+#[derive(Clone, Default)]
+struct LaneWork {
+	/// Units decoded, one entry for each part of the node's weight.
+	units: Vec<f64>,
+	/// Input values staged, rounds of rows stored, and launches.
+	shared: [f64; 3],
+	seconds: f64,
+	/// Whether the body of four positions ran, or the body of one.
+	four: bool,
+}
+impl LaneWork {
+	/// Adds one launch of `tiles` tiles of `columns` positions, as
+	/// `packed_lanes_body` (one position) and `packed_lanes4_body` (four) divide
+	/// it. `team` is the tuned team width, zero for the body's own. False when
+	/// the tile holds no unit, which leaves the node to the row body.
+	fn add(&mut self, parts: &[DecodedRows], terms: usize, (columns, tiles): (usize, usize), grid: &LaneGrid, team: usize) -> bool {
+		// Beside the staged input the tile holds a part per lane and column, and a step's 64 routes and their scales.
+		let fixed = columns * grid.block * grid.state + if columns == 1 { 64 * grid.state + 288 } else { 32 };
+		let room = grid.tile.saturating_sub(fixed) / grid.model / columns;
+		let waves = (grid.block / grid.lanes).max(1);
+		self.units.resize(parts.len(), 0.0);
+		self.four = columns == 4;
+		for (part, total) in parts.iter().zip(&mut self.units) {
+			let units = terms / part.unit;
+			let chunk = (room / part.unit).min(units);
+			if chunk == 0 {
+				return false;
+			}
+			let chunks = units.div_ceil(chunk);
+			let rows = part.rows.div_ceil(grid.lanes).div_ceil(grid.groups).max(1);
+			let (team, teams) = match team {
+				0 => (waves / rows.min(waves), rows.min(waves)),
+				width => (width.min(waves), rows.min(waves / width.min(waves))),
+			};
+			let rounds = rows.div_ceil(teams);
+			let longest = (chunks - 1) * chunk.div_ceil(team) + (units - (chunks - 1) * chunk).div_ceil(team);
+			*total += (tiles * rounds * longest) as f64;
+			self.shared[0] += (tiles * (columns * terms).div_ceil(grid.block)) as f64;
+			self.shared[1] += (tiles * rounds * chunks) as f64;
+		}
+		self.shared[2] += 1.0;
+		true
+	}
+}
+/// One sum over stored weights: the shape its device computes, its measured
+/// time, and the time its formats' costs give it when every node of its shape
+/// is held out of the fit.
+#[derive(Clone, Debug)]
+pub struct SumTiming {
+	pub device: String,
+	pub node: usize,
+	pub op: &'static str,
+	/// The stored formats of its rows, joined by `+`.
+	pub formats: String,
+	/// The rows and the inputs this device computes.
+	pub rows: usize,
+	pub terms: usize,
+	/// Whether the launches covered a window of positions or one position.
+	pub window: bool,
+	/// `None` where no other shape stores one of the formats.
+	pub predicted_seconds: Option<f64>,
+	pub measured_seconds: f64,
+	/// Units decoded for each format, then the staged inputs, rounds and launches.
+	costs: Vec<(String, f64)>,
+}
+/// Fills every sum's prediction. A sum's time is its decoded units at a cost for
+/// each format, plus its staged inputs, its rounds of rows and its launches at
+/// costs all formats share. The costs of one device and launch kind come from
+/// its sums of every other shape.
+fn predict_sums(mut sums: Vec<SumTiming>) -> Vec<SumTiming> {
+	let mut groups = BTreeMap::<(String, bool), BTreeMap<(usize, usize), Vec<usize>>>::new();
+	for (index, sum) in sums.iter().enumerate().filter(|(_, sum)| sum.measured_seconds > 0.0) {
+		groups.entry((sum.device.clone(), sum.window)).or_default().entry((sum.rows, sum.terms)).or_default().push(index);
+	}
+	for shapes in groups.values() {
+		let names = shapes.values().flatten().flat_map(|index| sums[*index].costs.iter().map(|(name, _)| name.clone())).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+		// Each sum is one equation, divided by its time so that every sum weighs the same.
+		let row = |sum: &SumTiming| {
+			let mut row = vec![0.0_f64; names.len()];
+			for (name, count) in &sum.costs {
+				row[names.binary_search(name).unwrap_or_else(|_| unreachable!())] += count;
+			}
+			row
+		};
+		let normal = |members: &[usize]| {
+			let (mut square, mut right) = (vec![vec![0.0_f64; names.len()]; names.len()], vec![0.0_f64; names.len()]);
+			for sum in members.iter().map(|index| &sums[*index]) {
+				let scaled = row(sum).into_iter().map(|value| value / sum.measured_seconds).collect::<Vec<_>>();
+				for (at, value) in scaled.iter().enumerate() {
+					right[at] += value;
+					for (total, other) in square[at].iter_mut().zip(&scaled) { *total += value * other; }
+				}
+			}
+			(square, right)
+		};
+		let parts = shapes.values().map(|members| normal(members)).collect::<Vec<_>>();
+		let mut predictions = Vec::new();
+		for (held, members) in shapes.values().enumerate() {
+			let (mut square, mut right) = (vec![vec![0.0_f64; names.len()]; names.len()], vec![0.0_f64; names.len()]);
+			for (part, part_right) in parts.iter().enumerate().filter(|(shape, _)| *shape != held).map(|(_, part)| part) {
+				for (total, value) in right.iter_mut().zip(part_right) { *total += value; }
+				for (totals, values) in square.iter_mut().zip(part) {
+					for (total, value) in totals.iter_mut().zip(values) { *total += value; }
+				}
+			}
+			let costs = nonnegative_fit(&square, &right);
+			for index in members {
+				let row = row(&sums[*index]);
+				let known = row.iter().enumerate().all(|(at, value)| *value == 0.0 || square[at][at] > 0.0);
+				predictions.push((*index, known.then(|| row.iter().zip(&costs).map(|(value, cost)| value * cost).sum::<f64>())));
+			}
+		}
+		for (index, prediction) in predictions { sums[index].predicted_seconds = prediction; }
+	}
+	sums
+}
+/// The values of zero or more that solve `square * x = right` best, one value at a time.
+fn nonnegative_fit(square: &[Vec<f64>], right: &[f64]) -> Vec<f64> {
+	let mut values = vec![0.0_f64; right.len()];
+	for _ in 0..20_000 {
+		let mut moved = 0.0_f64;
+		for at in 0..values.len() {
+			let diagonal = square[at][at];
+			if diagonal <= 0.0 { continue; }
+			let residual = right[at] - square[at].iter().zip(&values).map(|(cell, value)| cell * value).sum::<f64>();
+			let next = (values[at] + residual / diagonal).max(0.0);
+			// The step as a share of the times it changes.
+			moved = moved.max((next - values[at]).abs() * diagonal.sqrt());
+			values[at] = next;
+		}
+		if moved < 1e-9 { break; }
+	}
+	values
+}
+fn format_errors(sums: &[SumTiming]) -> Vec<FormatError> {
+	let mut groups = BTreeMap::<(&str, bool, bool, &str), Vec<&SumTiming>>::new();
+	for sum in sums.iter().filter(|sum| sum.measured_seconds > 0.0) {
+		groups.entry((sum.device.as_str(), sum.window, false, sum.formats.as_str())).or_default().push(sum);
+		groups.entry((sum.device.as_str(), sum.window, true, "all")).or_default().push(sum);
+	}
+	groups.into_iter().map(|((device, window, _, formats), members)| {
+		let mut errors = members.iter().filter_map(|sum| sum.predicted_seconds.map(|predicted| (predicted / sum.measured_seconds - 1.0).abs())).collect::<Vec<_>>();
+		errors.sort_by(f64::total_cmp);
+		let middle = errors.len() / 2;
+		FormatError {
+			device: device.to_owned(), formats: formats.to_owned(), window,
+			shapes: members.iter().map(|sum| (sum.rows, sum.terms)).collect::<BTreeSet<_>>().len(), sums: members.len(), predicted: errors.len(),
+			median: match errors.len() { 0 => None, count if count % 2 == 1 => Some(errors[middle]), _ => Some((errors[middle - 1] + errors[middle]) / 2.0) },
+		}
+	}).collect()
 }
 impl TapeTiming {
-	fn new(graph: &Graph, gpu: &Gpu) -> Result<Self> {
+	fn new(graph: &Graph, program: &NativeProgram) -> Result<Self> {
+		let gpu = program.gpu;
 		let positions = graph_positions(graph);
 		// The peak is per worker times the workers execution uses, so the prediction and the run share one thread count.
 		let peak = if gpu.backend == Backend::Cpu { Some(cpu_peak_rates(gpu.worker_threads()?)?) } else { None };
 		let work = graph.nodes.iter().enumerate().map(|(index, node)| {
 			let width = node.precision.bytes() as f64;
 			let weight_bytes = packed_weight(graph, index, true).map_or(node.parameters as f64 * width, |weight| weight.bytes.len() as f64);
-			NodeWork { op: node.op, input: node.input.channels, output: node.output.channels, width, weight_bytes, positions }
+			NodeWork { op: node.op, input: node.shard.terms.local(node.input.channels), output: node.shard.rows.local(node.output.channels), width, weight_bytes, positions }
 		}).collect();
 		let totals = graph.nodes.iter().enumerate().map(|(index, node)| NodeTiming {
 			device: gpu.name.clone(), node: index, block: node.block_index, kind: node.block_kind, op: node.op.name(), operations: 0.0, bytes: 0.0, predicted_seconds: peak.map(|_| 0.0), measured_seconds: 0.0, forwards: 0,
 		}).collect();
 		let measured = graph.nodes.iter().enumerate().filter(|(_, node)| node.block_kind != "recur_body").map(|(index, _)| index).collect();
-		Ok(Self { work, totals, measured, peak })
+		let grid = |geometry: Geometry| LaneGrid {
+			groups: geometry.groups as usize, block: geometry.block as usize, lanes: gpu.lanes().max(1) as usize,
+			tile: program.schedule.shared_values as usize * program.schedule.element.bytes(), model: program.artifact.precision.model.bytes(), state: program.artifact.precision.state.bytes(),
+		};
+		let grids = [grid(program.forward.geometry), grid(program.step_geometry().unwrap_or(program.forward.geometry))];
+		let decoded = program.artifact.decoded.clone();
+		let positions = graph.nodes.iter().map(|node| usize::try_from(node.source).ok()).zip(program.artifact.positions.iter().copied()).collect();
+		let windowed = program.artifact.layout.window_positions < graph.input.length;
+		Ok(Self { work, totals, measured, peak, grids, lanes: [vec![None; graph.nodes.len()], vec![None; graph.nodes.len()]], decoded, positions, windowed })
+	}
+	/// The node's sums that ran, not yet predicted.
+	fn sums(&self) -> Vec<SumTiming> {
+		[true, false].into_iter().zip(&self.lanes).flat_map(|(window, lanes)| {
+			lanes.iter().enumerate().filter_map(move |(index, lane)| {
+				let (lane, parts, work) = (lane.as_ref()?, &self.decoded[index], &self.work[index]);
+				let shared = ["staged inputs", "rounds", "launches"].into_iter().zip(lane.shared).map(|(name, count)| (name.to_owned(), count));
+				// The body of one position costs a window otherwise than the body of four.
+				let decode = |format: &str| if window && !lane.four { format!("{format} by position") } else { format.to_owned() };
+				Some(SumTiming {
+					device: self.totals[index].device.clone(), node: index, op: self.totals[index].op,
+					formats: parts.iter().map(|part| part.format.as_str()).collect::<Vec<_>>().join("+"),
+					rows: work.output, terms: work.input, window, predicted_seconds: None, measured_seconds: lane.seconds,
+					costs: parts.iter().map(|part| decode(&part.format)).zip(lane.units.iter().copied()).chain(shared).collect(),
+				})
+			})
+		}).collect()
 	}
 }
 /// Adds one forward window to every node's totals. A node's clock is stamped after
 /// its node-ending grid barrier, so a node runs from the previous node's clock (the
 /// forward's entry clock for the first) to its own.
-/// Node clocks count nanoseconds of the CPU kernels' `recipe.clock`.
-fn record_node_timing(timing: &Mutex<TapeTiming>, span: usize, node_ticks: &[i64], start: i64) -> Result<()> {
+/// Node clocks count nanoseconds of the kernels' `recipe.clock`.
+/// `team` gives a node's tuned team width, zero where its body picks one.
+fn record_node_timing(timing: &Mutex<TapeTiming>, (begin, end): (usize, usize), node_ticks: &[i64], start: i64, team: impl Fn(usize) -> usize) -> Result<()> {
 	let mut timing = timing.lock().map_err(|_| RecipeError::new("node timing is poisoned"))?;
+	let timing = &mut *timing;
 	let measured = timing.measured.clone();
+	let launch = usize::from(end - begin == 1);
+	let input = if timing.windowed { (0, end - begin) } else { (begin, end) };
+	let mut windows = Vec::<(usize, usize)>::with_capacity(timing.positions.len());
+	for (source, rule) in &timing.positions {
+		windows.push(rule.window(source.map_or(input, |source| windows[source])));
+	}
 	let peak = timing.peak;
 	let per_tick = 1e-9;
 	let mut prior = start;
 	for &index in &measured {
 		let elapsed = (node_ticks[index] - prior).max(0) as f64 * per_tick;
 		prior = node_ticks[index];
+		let span = windows[index].1.saturating_sub(windows[index].0);
 		let cost = node_cost(&timing.work[index], span);
 		let total = &mut timing.totals[index];
 		total.operations += cost.operations;
@@ -27073,6 +27391,12 @@ fn record_node_timing(timing: &Mutex<TapeTiming>, span: usize, node_ticks: &[i64
 		total.forwards += 1;
 		if let (Some(predicted), Some((flops, bandwidth))) = (total.predicted_seconds.as_mut(), peak) {
 			*predicted += (cost.operations / flops).max(cost.bytes / bandwidth);
+		}
+		let parts = &timing.decoded[index];
+		if !parts.is_empty() && span != 0 {
+			let mut lane = timing.lanes[launch][index].take().unwrap_or_default();
+			lane.seconds += elapsed;
+			timing.lanes[launch][index] = lane.add(parts, timing.work[index].input, if span > 1 && timing.work[index].op == Primitive::Contraction { (4, span.div_ceil(4)) } else { (1, span) }, &timing.grids[launch], team(index)).then_some(lane);
 		}
 	}
 	Ok(())
