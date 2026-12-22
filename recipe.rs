@@ -27729,13 +27729,16 @@ enum CheckpointStatus {
 	Saved,
 	Kept,
 }
-fn checkpoint(path: &Path, schema: &DataSchema, stored: &mut bundle::StoredGraph, tape: &DeviceTape) -> Result<CheckpointStatus> {
+/// Saves the captured state unless the bundle at `path` holds weights of a loss no
+/// higher than `reached`. `loss` is the loss of the captured weights, which the bundle
+/// stores with them; it is infinite when no pass has measured it.
+fn checkpoint(path: &Path, schema: &DataSchema, stored: &mut bundle::StoredGraph, reached: f64, loss: f64) -> Result<CheckpointStatus> {
 	if let Ok((_, saved)) = bundle::load_semantic(path) {
-		if saved.first().and_then(|g| g.state.best_loss.first().copied()).is_some_and(|v| v <= tape.best_loss()[0]) {
+		if saved.first().and_then(|g| g.state.best_loss.first().copied()).is_some_and(|saved| saved <= reached) {
 			return Ok(CheckpointStatus::Kept);
 		}
 	}
-	tape.capture(&mut stored.graph)?;
+	*stored.graph.state.best_loss.first_mut().ok_or_else(|| RecipeError::new("the captured state has no loss"))? = loss;
 	bundle::save_semantic(path, schema, std::slice::from_mut(stored))?;
 	Ok(CheckpointStatus::Saved)
 }
@@ -38523,6 +38526,9 @@ impl Train {
 		let mut r2_history = ScalarHistory::default();
 		let tolerance = self.stop.unwrap_or(0.0);
 		let mut epoch_seconds = 0.0;
+		// Whether `stored` holds the weights the next epoch starts from. That epoch
+		// measures their loss, which decides whether they are saved.
+		let mut captured = false;
 		require(tolerance.is_finite() && (0.0..=1.0).contains(&tolerance), "stop must be between zero and one")?;
 		for _ in 0..self.epochs {
 			if INTERRUPTED.load(Ordering::Acquire) {
@@ -38535,13 +38541,16 @@ impl Train {
 			let schedule = tape.schedule();
 			let ((metrics, checkpoint, predictions), seconds, live) = self.live_epoch(model, run, epoch, self.epochs, config, &schedule, || {
 				let dispatched = tape.epoch(self.learning_rate, tolerance, config);
-				let ((metrics, checkpoint_requested), checkpoint) = self.finish_dispatch(dispatched, &mut stored, &prepared.schema, &tape, None)?;
+				let measured = dispatched.as_ref().ok().filter(|_| captured).map(|(metrics, _)| metrics.loss);
+				let ((metrics, checkpoint_requested), checkpoint) = self.finish_dispatch(dispatched, &mut stored, &prepared.schema, &tape, measured)?;
 				let predictions = tape.predictions()?;
 				if checkpoint_requested {
 					stored.bn_stats = tape.extract_bn_stats()?
 				}
-				let (_, persisted) = self.finish_dispatch(Ok(()), &mut stored, &prepared.schema, &tape, checkpoint_requested.then_some(()))?;
-				let checkpoint = checkpoint.or(persisted);
+				captured = checkpoint_requested && self.save.is_some();
+				if captured {
+					tape.capture(&mut stored.graph)?
+				}
 				let (_, persisted) = self.finish_dispatch(Ok(()), &mut stored, &prepared.schema, &tape, None)?;
 				Ok((metrics, checkpoint.or(persisted), predictions))
 			})?;
@@ -38607,7 +38616,10 @@ impl Train {
 		if !evaluated.is_empty() {
 			predictions = evaluated
 		}
-		self.finish_dispatch(Ok(()), &mut stored, &prepared.schema, &tape, Some(()))?;
+		if self.save.is_some() {
+			tape.capture(&mut stored.graph)?
+		}
+		self.finish_dispatch(Ok(()), &mut stored, &prepared.schema, &tape, Some(final_metrics.loss))?;
 		let itl = TrainingPoint { loss: initial_loss, predictions: initial_predictions.clone(), r2: initial_r2, rat: RatPoint::default() };
 		let fnl = TrainingPoint { loss: final_loss, predictions: predictions.clone(), r2, rat: RatPoint::default() };
 		let mut observability = training_observability(data, training_rows, &tape, itl, loss_history, prediction_history, r2_history, RatHistory::default(), fnl, tape.step() as usize, epoch_seconds)?;
@@ -38631,14 +38643,20 @@ impl Train {
 			epoch_seconds,
 		})
 	}
-	fn finish_dispatch<T>(&self, result: Result<T>, stored: &mut bundle::StoredGraph, schema: &DataSchema, tape: &DeviceTape, request: Option<()>) -> Result<(T, Option<CheckpointStatus>)> {
-		let request = if INTERRUPTED.load(Ordering::Acquire) && !INTERRUPT_CHECKPOINTED.swap(true, Ordering::AcqRel) { Some(()) } else { request.filter(|_| !INTERRUPTED.load(Ordering::Acquire)) };
-		let checkpoint = if request.is_some()
-			&& let Some(path) = &self.save
-		{
-			Some(checkpoint(path, schema, stored, tape)?)
-		} else {
-			None
+	/// Saves the captured state when `measured` gives its loss. An interrupted run saves
+	/// its current state once instead. No pass can measure that state any more, so the
+	/// last epoch's loss decides whether it replaces the bundle.
+	fn finish_dispatch<T>(&self, result: Result<T>, stored: &mut bundle::StoredGraph, schema: &DataSchema, tape: &DeviceTape, measured: Option<f64>) -> Result<(T, Option<CheckpointStatus>)> {
+		let interrupted = INTERRUPTED.load(Ordering::Acquire);
+		let current = interrupted && !INTERRUPT_CHECKPOINTED.swap(true, Ordering::AcqRel);
+		let checkpoint = match (&self.save, measured) {
+			(Some(path), _) if current => {
+				tape.capture(&mut stored.graph)?;
+				let last = tape.best_loss()[1];
+				Some(checkpoint(path, schema, stored, if last.is_nan() { f64::INFINITY } else { last }, f64::INFINITY)?)
+			}
+			(Some(path), Some(loss)) if !interrupted => Some(checkpoint(path, schema, stored, loss, loss)?),
+			_ => None,
 		};
 		result.map(|value| (value, checkpoint))
 	}

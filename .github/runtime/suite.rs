@@ -1093,6 +1093,20 @@ fn check_narrow(report: &mut Report, root: &Path, work: &Path) {
 	}
 }
 
+/// The default `stop` saves during training, after a loss that rose. The loss a bundle
+/// stores must be the loss of its weights, and no higher than the loss the run ends with.
+fn check_checkpoint_loss(report: &mut Report, root: &Path, work: &Path) {
+	let data = dataset(&root.join("data/linear.csv"));
+	for (name, model) in [("checkpoint_loss_fp16", recipe.model().layer(1).fp(16)), ("checkpoint_loss_bf16", recipe.model().layer(1).bf(16))] {
+		let (model, bundle) = (model.loss(mse), work.join(format!("{name}.ogdl")));
+		if bundle.exists() { std::fs::remove_file(&bundle).expect("cannot remove an earlier bundle"); }
+		let run = recipe.train().seed(SEED).lr(RATE).epochs(EPOCHS).save(&bundle).run(&model, &data);
+		let stored = bundle_field(&bundle, "best_loss")[0].split_whitespace().next().and_then(|loss| loss.parse::<f64>().ok()).expect("the bundle stores no loss");
+		let resumed = recipe.train().seed(SEED).lr(RATE).epochs(1).resume(&bundle).run(&model, &data).initial_loss();
+		report.record(name, (resumed - stored).abs() <= 1e-5 * stored && stored <= run.final_loss() * (1.0 + 1e-5), format!("stored_loss={stored:.9e} resumed_loss={resumed:.9e} final_loss={:.9e}", run.final_loss()));
+	}
+}
+
 /// Repeats the narrow checks with the fp64 accumulator of `check64`. Each fit must
 /// also end no worse than twice the loss the fp32 accumulator reached.
 fn check_double_accumulator(report: &mut Report) {
@@ -1534,6 +1548,7 @@ fn main() {
 	//    under either accumulator, at every precision family the bundle stores.
 	check_narrow(&mut report, &root, &work);
 	check_double_accumulator(&mut report);
+	check_checkpoint_loss(&mut report, &root, &work);
 
 	// 8. A per-layer embedding stepper: a whole sequence, a prefill, and a
 	//    prefill followed by single steps must produce the same logits bits.
