@@ -17723,7 +17723,7 @@ fn observed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
 		}
 		if attention || delta {
 			note("attn-pre-norm", flag(has(&name("attn_norm.weight"))));
-			note("attn-post-norm", flag(has(&name("post_attention_norm.weight"))));
+			note("attn-post-norm", flag(has(&name("post_attention_norm.weight")) && has(&name("ffn_norm.weight"))));
 		}
 		if has(&name("ffn_gate.weight")) || has(&name("ffn_up.weight")) || has(&name("ffn_gate_inp.weight")) || has(&name("ffn_gate_exps.weight")) {
 			if has(&name("ffn_gate.weight")) { note("ffn-projection", "split".to_owned()); } else if has(&name("ffn_up.weight")) && !has(&name("ffn_gate_inp.weight")) { note("ffn-projection", "fused".to_owned()); }
@@ -19348,8 +19348,9 @@ fn adapt_file_branch(file: &Gguf, parts: &mut Vec<Block>, layer: usize, part: &s
 			}
 		}
 	}
+	// Without an ffn_norm, post_attention_norm scales the feed-forward's input.
 	let post = if part == "attn" { "post_attention_norm.weight" } else { "post_ffw_norm.weight" };
-	if file.tensor(&name(post)).is_some() {
+	if file.tensor(&name(post)).is_some() && (part != "attn" || file.tensor(&name("ffn_norm.weight")).is_some()) {
 		if let Some(block) = parts.last_mut().filter(|block| !block.has_normalization()) { block.maps.push(ActivationStep::new(ActivationMap::Normalize(BlockNormalization::Rms))); }
 	}
 	if plain {
