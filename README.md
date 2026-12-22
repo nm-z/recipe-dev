@@ -424,6 +424,12 @@ PleTensors { key, norm_key, norm_query, value, norm_conv, conv }
 recipe run rnj-1.rs --device archy:nv6.nv7 --ctx 128 "Hello"
 ```
 
+Keep the weights on their devices for 30 minutes after the call. Later calls map them, also with other kernels, and each renews the 30 minutes:
+
+```bash
+recipe run rnj-1.rs --device archy:nv6.nv7 --ttl 30 -p "Hello"
+```
+
 ## GGUF statistics
 
 ```bash
@@ -558,6 +564,7 @@ infer().run().*
 		metadata[] (key, value)
 		tensors[].(name|shape|kind|offset|bytes)
 		ngram?.(table|ngram_size|heads_per_ngram|layer|kernel|head_offsets|head_vocab_sizes)
+	residency[].(device|outcome|reason|identity|holder_pid|address|bytes|read_bytes|converted_bytes|uploaded_bytes|expires|released)
 	(pp|tg)()
 	time.seconds()
 	prediction
