@@ -3916,7 +3916,7 @@ finish.direct:
 ret RECIPE_STATE %rotated.value
 }
 define internal void @rope_body( ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %context, i1 %sectioned, i64 %p, i32 %channels, i32 %length,
-	i32 %head.width, i32 %dims, i32 %rotated, double %base, double %yarn.mscale, double %yarn.factor, double %angle.chain, double %yarn.low, double %yarn.high, i1 %has.factors, i1 %reverse, i32 %position.origin ) #1 { entry: %channels.wide = zext i32 %channels to i64 %length.wide = zext i32 %length to i64 %head.width.wide = zext i32 %head.width to i64 %dims.wide = zext i32 %dims to i64 %rotated.wide = zext i32 %rotated to i64 %per.row = mul i64 %channels.wide, %length.wide
+	i32 %head.width, i32 %dims, i32 %rotated, RECIPE_STATE %base.wide, RECIPE_STATE %mscale.wide, RECIPE_STATE %factor.wide, i1 %chain.on, RECIPE_STATE %low.wide, RECIPE_STATE %high.wide, i1 %has.factors, i1 %reverse, i32 %position.origin ) #1 { entry: %channels.wide = zext i32 %channels to i64 %length.wide = zext i32 %length to i64 %head.width.wide = zext i32 %head.width to i64 %dims.wide = zext i32 %dims to i64 %rotated.wide = zext i32 %rotated to i64 %per.row = mul i64 %channels.wide, %length.wide
 %within = urem i64 %p, %per.row %channel = udiv i64 %within, %length.wide %position = urem i64 %within, %length.wide
 %local = urem i64 %channel, %head.width.wide %half = udiv i64 %dims.wide, 2
 %input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i64 %p
@@ -3924,7 +3924,6 @@ define internal void @rope_body( ptr addrspace(1) %input, ptr addrspace(1) %weig
 %value = call RECIPE_STATE @recipe.decode(double %value.model)
 %rotates = icmp ult i64 %channel, %rotated.wide %inside = icmp ult i64 %local, %dims.wide %active = and i1 %rotates, %inside
 %zero = call RECIPE_STATE @recipe.state.from.u1(i1 false) %one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
-%base.wide = call RECIPE_STATE @recipe.decode(double %base) %mscale.wide = call RECIPE_STATE @recipe.decode(double %yarn.mscale) %factor.wide = call RECIPE_STATE @recipe.decode(double %yarn.factor) %low.wide = call RECIPE_STATE @recipe.decode(double %yarn.low) %high.wide = call RECIPE_STATE @recipe.decode(double %yarn.high)
 %unrotated.model = call double @recipe.encode(RECIPE_STATE %value)
 br i1 %active, label %rotate, label %finish rotate: %upper = icmp uge i64 %local, %half
 %local.upper = sub i64 %local, %half %index = select i1 %upper, i64 %local.upper, i64 %local
@@ -3945,8 +3944,6 @@ br label %factor.ready
 factor.ready:
 %frequency.factor = phi RECIPE_STATE [ %factor.loaded, %factor.load ], [ %one, %factor.one ]
 %position.i32 = call i32 @rope_position(ptr addrspace(1) %context, i1 %sectioned, i64 %p, i64 %per.row, i64 %length.wide, i64 %position, i32 %index.i32, i32 %position.origin)
-%chain.zero = call double @recipe.from.u32(i32 0)
-%chain.on = call i1 @recipe.ogt(double %angle.chain, double %chain.zero)
 %rotated.value = call RECIPE_STATE @rope_pair(RECIPE_STATE %value, RECIPE_STATE %other, RECIPE_STATE %base.wide, RECIPE_STATE %mscale.wide, RECIPE_STATE %factor.wide, RECIPE_STATE %low.wide, RECIPE_STATE %high.wide, RECIPE_STATE %frequency.factor, i64 %index, i32 %dims, i32 %position.i32, i1 %upper, i1 %reverse, i1 %chain.on)
 br label %finish.direct
 finish.direct:
@@ -3959,14 +3956,13 @@ assign: store double %result, ptr addrspace(1) %output.ptr, align 8 ret void }
 ; The adjoint twin: the same angles and coefficients, read from a state-typed delta
 ; and added into a state-typed previous, so nothing on the adjoint side is rounded.
 define internal void @rope_body_adjoint( ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, ptr addrspace(1) %context, i1 %sectioned, i64 %p, i32 %channels, i32 %length,
- i32 %head.width, i32 %dims, i32 %rotated, double %base, double %yarn.mscale, double %yarn.factor, double %angle.chain, double %yarn.low, double %yarn.high, i1 %has.factors, i1 %reverse ) #1 { entry: %channels.wide = zext i32 %channels to i64 %length.wide = zext i32 %length to i64 %head.width.wide = zext i32 %head.width to i64 %dims.wide = zext i32 %dims to i64 %rotated.wide = zext i32 %rotated to i64 %per.row = mul i64 %channels.wide, %length.wide
+ i32 %head.width, i32 %dims, i32 %rotated, RECIPE_STATE %base.wide, RECIPE_STATE %mscale.wide, RECIPE_STATE %factor.wide, i1 %chain.on, RECIPE_STATE %low.wide, RECIPE_STATE %high.wide, i1 %has.factors, i1 %reverse ) #1 { entry: %channels.wide = zext i32 %channels to i64 %length.wide = zext i32 %length to i64 %head.width.wide = zext i32 %head.width to i64 %dims.wide = zext i32 %dims to i64 %rotated.wide = zext i32 %rotated to i64 %per.row = mul i64 %channels.wide, %length.wide
 %within = urem i64 %p, %per.row %channel = udiv i64 %within, %length.wide %position = urem i64 %within, %length.wide
 %local = urem i64 %channel, %head.width.wide %half = udiv i64 %dims.wide, 2
 %input.ptr = getelementptr inbounds RECIPE_STATE, ptr addrspace(1) %input, i64 %p
 %value = load RECIPE_STATE, ptr addrspace(1) %input.ptr, align RECIPE_STATE_ALIGN
 %rotates = icmp ult i64 %channel, %rotated.wide %inside = icmp ult i64 %local, %dims.wide %active = and i1 %rotates, %inside
 %zero = call RECIPE_STATE @recipe.state.from.u1(i1 false) %one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
-%base.wide = call RECIPE_STATE @recipe.decode(double %base) %mscale.wide = call RECIPE_STATE @recipe.decode(double %yarn.mscale) %factor.wide = call RECIPE_STATE @recipe.decode(double %yarn.factor) %low.wide = call RECIPE_STATE @recipe.decode(double %yarn.low) %high.wide = call RECIPE_STATE @recipe.decode(double %yarn.high)
 br i1 %active, label %rotate, label %finish rotate: %upper = icmp uge i64 %local, %half
 %local.upper = sub i64 %local, %half %index = select i1 %upper, i64 %local.upper, i64 %local
 %half.stride = mul i64 %half, %length.wide %partner.up = add i64 %p, %half.stride %partner.down = sub i64 %p, %half.stride
@@ -3985,8 +3981,6 @@ br label %factor.ready
 factor.ready:
 %frequency.factor = phi RECIPE_STATE [ %factor.loaded, %factor.load ], [ %one, %factor.one ]
 %position.i32 = call i32 @rope_position(ptr addrspace(1) %context, i1 %sectioned, i64 %p, i64 %per.row, i64 %length.wide, i64 %position, i32 %index.i32, i32 0)
-%chain.zero = call double @recipe.from.u32(i32 0)
-%chain.on = call i1 @recipe.ogt(double %angle.chain, double %chain.zero)
 %rotated.value = call RECIPE_STATE @rope_pair(RECIPE_STATE %value, RECIPE_STATE %other, RECIPE_STATE %base.wide, RECIPE_STATE %mscale.wide, RECIPE_STATE %factor.wide, RECIPE_STATE %low.wide, RECIPE_STATE %high.wide, RECIPE_STATE %frequency.factor, i64 %index, i32 %dims, i32 %position.i32, i1 %upper, i1 %reverse, i1 %chain.on)
 br label %finish.direct
 finish.direct:
@@ -4197,7 +4191,7 @@ done: %gradient.index = add i64 %offset.wide, %p %gradient.ptr = getelementptr i
 ; column's output is stored when %store is set. Columns never read each other.
 define internal void @delta_column( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %context,
 i64 %k.base, i64 %v.base, i64 %q.base, i64 %o.base, i64 %work.base,
-i32 %kwidth, i32 %vwidth, i32 %length, i32 %time, i32 %column, double %decay, double %write, i1 %store, double %scale ) #1 { entry:
+i32 %kwidth, i32 %vwidth, i32 %length, i32 %time, i32 %column, double %decay, double %write, i1 %store ) #1 { entry:
 %time.wide = zext i32 %time to i64 %kwidth.wide = zext i32 %kwidth to i64 %vwidth.wide = zext i32 %vwidth to i64 %length.wide = zext i32 %length to i64 %column.wide = zext i32 %column to i64
 br label %read.loop
 read.loop: %read.i = phi i32 [ 0, %entry ], [ %read.next, %read.step ]
@@ -4240,8 +4234,7 @@ store double %write.state.next, ptr addrspace(1) %write.state.pointer, align 8
 write.done: br i1 %store, label %write.store, label %exit
 write.store: %output.index = add i64 %o.base, %value.offset
 %output.pointer = getelementptr inbounds double, ptr addrspace(1) %output, i64 %output.index
-%write.scaled = call double @recipe.mul(double %write.sum, double %scale)
-store double %write.scaled, ptr addrspace(1) %output.pointer, align 8 br label %exit
+store double %write.sum, ptr addrspace(1) %output.pointer, align 8 br label %exit
 exit: ret void }
 define internal void @delta_step( ptr addrspace(1) %input, ptr addrspace(1) %gates, ptr addrspace(1) %output, ptr addrspace(1) %context,
 i64 %q.base, i64 %k.base, i64 %v.base, i64 %o.base, i64 %a.base, i64 %b.base, i64 %work.base,
@@ -4256,19 +4249,52 @@ br label %column.loop
 column.loop: %column = phi i32 [ 0, %entry ], [ %column.next, %column.done ] %column.more = icmp ult i32 %column, %vwidth
 br i1 %column.more, label %column.step, label %exit
 column.step: call void @delta_column( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %context,
-i64 %k.base, i64 %v.base, i64 %q.base, i64 %o.base, i64 %work.base, i32 %kwidth, i32 %vwidth, i32 %length, i32 %time, i32 %column, double %decay, double %write, i1 %store, double 1.0 )
+i64 %k.base, i64 %v.base, i64 %q.base, i64 %o.base, i64 %work.base, i32 %kwidth, i32 %vwidth, i32 %length, i32 %time, i32 %column, double %decay, double %write, i1 %store )
 br label %column.done
 column.done: %column.next = add nuw i32 %column, 1 br label %column.loop
 exit: ret void }
-; Copies one value column of a pair's live state to the kept copy at %at.
-define internal void @delta_keep( ptr addrspace(1) %context, ptr addrspace(1) %kept, i64 %work.base, i64 %at, i32 %kwidth, i64 %vwidth, i64 %column ) #1 { entry:
-br label %loop
-loop: %i = phi i32 [ 0, %entry ], [ %i.next, %step ] %more = icmp ult i32 %i, %kwidth br i1 %more, label %step, label %done
-step: %i.wide = zext i32 %i to i64 %row = mul i64 %i.wide, %vwidth %cell.row = add i64 %row, %column %cell = add i64 %work.base, %cell.row
-%from = getelementptr inbounds double, ptr addrspace(1) %context, i64 %cell %value = load double, ptr addrspace(1) %from, align 8
-%slot = add i64 %at, %cell %to = getelementptr inbounds double, ptr addrspace(1) %kept, i64 %slot store double %value, ptr addrspace(1) %to, align 8
-%i.next = add nuw i32 %i, 1 br label %loop
-done: ret void }
+; The decay of one head at one position: its gate plane holds the exponent.
+define internal double @delta_decay( ptr addrspace(1) %gates, i64 %base, i64 %time ) #1 { entry:
+%index = add i64 %base, %time %pointer = getelementptr inbounds double, ptr addrspace(1) %gates, i64 %index
+%exponent = load double, ptr addrspace(1) %pointer, align 8 %decay = call double @recipe.exp(double %exponent) ret double %decay }
+; One walk over the key rows of a value column at one position of the gated delta
+; rule: the state at %from is decayed, takes the delta update and goes to %to,
+; and the column's output is stored. With %ahead the same walk sums the
+; prediction of the next position from the new state, so a window of n positions
+; reads each cell n + 1 times and writes it n times. The operations and the
+; ascending order of every sum are those of @delta_column.
+define internal double @delta_advance( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %from, ptr addrspace(1) %to,
+i64 %k.time, i64 %q.time, i64 %o.time, i32 %kwidth, i64 %vwidth, i64 %length, i64 %column,
+double %decay, double %write.error, double %decay.ahead, double %scale, i1 %blank, i1 %ahead ) #1 { entry:
+%k.ahead = add i64 %k.time, 1 br label %loop
+loop: %i = phi i32 [ 0, %entry ], [ %i.next, %advance ]
+%sum = phi double [ 0.0, %entry ], [ %sum.next, %advance ]
+%prediction = phi double [ 0.0, %entry ], [ %prediction.next, %advance ]
+%more = icmp ult i32 %i, %kwidth br i1 %more, label %step, label %done
+step: %i.wide = zext i32 %i to i64 %state.row = mul i64 %i.wide, %vwidth %cell = add i64 %state.row, %column %plane.row = mul i64 %i.wide, %length
+%from.pointer = getelementptr inbounds double, ptr addrspace(1) %from, i64 %cell
+%state.loaded = load double, ptr addrspace(1) %from.pointer, align 8 %state = select i1 %blank, double 0.0, double %state.loaded
+%decayed = call double @recipe.mul(double %decay, double %state)
+%key.index = add i64 %k.time, %plane.row %key.pointer = getelementptr inbounds double, ptr addrspace(1) %input, i64 %key.index
+%key = load double, ptr addrspace(1) %key.pointer, align 8
+%term = call double @recipe.mul(double %key, double %write.error)
+%updated = call double @recipe.add(double %decayed, double %term)
+%to.pointer = getelementptr inbounds double, ptr addrspace(1) %to, i64 %cell
+store double %updated, ptr addrspace(1) %to.pointer, align 8
+%query.index = add i64 %q.time, %plane.row %query.pointer = getelementptr inbounds double, ptr addrspace(1) %input, i64 %query.index
+%query = load double, ptr addrspace(1) %query.pointer, align 8
+%readout = call double @recipe.mul(double %query, double %updated)
+%sum.next = call double @recipe.add(double %sum, double %readout)
+br i1 %ahead, label %predict, label %advance
+predict: %ahead.index = add i64 %k.ahead, %plane.row %ahead.pointer = getelementptr inbounds double, ptr addrspace(1) %input, i64 %ahead.index
+%ahead.key = load double, ptr addrspace(1) %ahead.pointer, align 8
+%ahead.decayed = call double @recipe.mul(double %decay.ahead, double %updated)
+%ahead.product = call double @recipe.mul(double %ahead.key, double %ahead.decayed)
+%ahead.sum = call double @recipe.add(double %prediction, double %ahead.product) br label %advance
+advance: %prediction.next = phi double [ %prediction, %step ], [ %ahead.sum, %predict ] %i.next = add nuw i32 %i, 1 br label %loop
+done: %output.pointer = getelementptr inbounds double, ptr addrspace(1) %output, i64 %o.time
+%scaled = call double @recipe.mul(double %sum, double %scale)
+store double %scaled, ptr addrspace(1) %output.pointer, align 8 ret double %prediction }
 ; One row, head and value column of the gated delta rule at inference: the
 ; live state carries across windows, starts at zero at position 0, and walks
 ; only the window's positions.
@@ -4276,7 +4302,7 @@ define internal void @delta_live_body( ptr addrspace(1) %input, ptr addrspace(1)
 i64 %p, i32 %kheads, i32 %kwidth, i32 %vheads, i32 %vwidth, i32 %length, i32 %pairs, i32 %begin, i32 %end, i1 %tiled, double %scale, i32 %origin,
 ptr addrspace(1) %kept, i32 %slots ) #3 { entry:
 %kheads.wide = zext i32 %kheads to i64 %kwidth.wide = zext i32 %kwidth to i64 %vheads.wide = zext i32 %vheads to i64 %vwidth.wide = zext i32 %vwidth to i64 %length.wide = zext i32 %length to i64
-%pair = udiv i64 %p, %vwidth.wide %column.wide = urem i64 %p, %vwidth.wide %column = trunc i64 %column.wide to i32
+%pair = udiv i64 %p, %vwidth.wide %column.wide = urem i64 %p, %vwidth.wide
 %row = udiv i64 %pair, %vheads.wide %head = urem i64 %pair, %vheads.wide %state = mul i64 %kwidth.wide, %vwidth.wide
 %kchannels = mul i64 %kheads.wide, %kwidth.wide %kstream = mul i64 %kchannels, %length.wide
 %vchannels = mul i64 %vheads.wide, %vwidth.wide %stream = mul i64 %vchannels, %length.wide
@@ -4291,35 +4317,62 @@ ptr addrspace(1) %kept, i32 %slots ) #3 { entry:
 %output.row = mul i64 %row, %stream %o.base = add i64 %output.row, %head.offset
 %gate.stream = mul i64 %vheads.wide, %length.wide %gate.row = mul i64 %row, %gate.stream %gate.pair = mul i64 %gate.row, 2
 %head.length = mul i64 %head, %length.wide %a.base = add i64 %gate.pair, %head.length %b.base = add i64 %a.base, %gate.stream
-%work.base = mul i64 %pair, %state
-%fresh = icmp eq i32 %begin, 0
-br i1 %fresh, label %zero.loop, label %time.loop
-zero.loop: %zero.i = phi i32 [ 0, %entry ], [ %zero.next, %zero.step ] %zero.more = icmp ult i32 %zero.i, %kwidth
-br i1 %zero.more, label %zero.step, label %time.loop
-zero.step: %zero.i.wide = zext i32 %zero.i to i64 %zero.row = mul i64 %zero.i.wide, %vwidth.wide %zero.cell = add i64 %zero.row, %column.wide %zero.index = add i64 %work.base, %zero.cell
-%zero.pointer = getelementptr inbounds double, ptr addrspace(1) %context, i64 %zero.index
-store double 0.0, ptr addrspace(1) %zero.pointer, align 8 %zero.next = add nuw i32 %zero.i, 1 br label %zero.loop
-time.loop: %time = phi i32 [ %begin, %entry ], [ %begin, %zero.loop ], [ %time.next, %kept.done ] %time.more = icmp ult i32 %time, %end
-br i1 %time.more, label %time.step, label %exit
-time.step:
+%value.row = mul i64 %column.wide, %length.wide %v.column = add i64 %v.base, %value.row %o.column = add i64 %o.base, %value.row
+%work.base = mul i64 %pair, %state %live = getelementptr inbounds double, ptr addrspace(1) %context, i64 %work.base
+%kept.pairs = zext i32 %pairs to i64 %kept.stride = mul i64 %kept.pairs, %state
+%window = sub i32 %end, %begin %window.last = sub i32 %window, 1
+%fresh = icmp eq i32 %begin, 0 %any = icmp ult i32 %begin, %end
+br i1 %any, label %first, label %exit
 ; Positions %begin to %end sit at %origin less in a buffer that holds the window alone.
-%time.local = sub i32 %time, %origin %time.wide = zext i32 %time.local to i64
-%decay.index = add i64 %a.base, %time.wide
-%decay.pointer = getelementptr inbounds double, ptr addrspace(1) %gates, i64 %decay.index
-%decay.exponent = load double, ptr addrspace(1) %decay.pointer, align 8 %decay = call double @recipe.exp(double %decay.exponent) %write.index = add i64 %b.base, %time.wide
-%write.pointer = getelementptr inbounds double, ptr addrspace(1) %gates, i64 %write.index
+first: %first.local = sub i32 %begin, %origin %first.time = zext i32 %first.local to i64
+%first.decay = call double @delta_decay(ptr addrspace(1) %gates, i64 %a.base, i64 %first.time)
+%first.k = add i64 %k.base, %first.time
+br i1 %fresh, label %start, label %predict.loop
+; A zero state predicts zero; a carried one is read once for the first prediction.
+predict.loop: %predict.i = phi i32 [ 0, %first ], [ %predict.next, %predict.step ]
+%predict.sum = phi double [ 0.0, %first ], [ %predict.sum.next, %predict.step ]
+%predict.more = icmp ult i32 %predict.i, %kwidth br i1 %predict.more, label %predict.step, label %start
+predict.step: %predict.i.wide = zext i32 %predict.i to i64 %predict.row = mul i64 %predict.i.wide, %vwidth.wide %predict.cell = add i64 %predict.row, %column.wide
+%predict.pointer = getelementptr inbounds double, ptr addrspace(1) %live, i64 %predict.cell
+%predict.state = load double, ptr addrspace(1) %predict.pointer, align 8
+%predict.decayed = call double @recipe.mul(double %first.decay, double %predict.state)
+%predict.plane = mul i64 %predict.i.wide, %length.wide %predict.key.index = add i64 %first.k, %predict.plane
+%predict.key.pointer = getelementptr inbounds double, ptr addrspace(1) %input, i64 %predict.key.index
+%predict.key = load double, ptr addrspace(1) %predict.key.pointer, align 8
+%predict.product = call double @recipe.mul(double %predict.key, double %predict.decayed)
+%predict.sum.next = call double @recipe.add(double %predict.sum, double %predict.product) %predict.next = add nuw i32 %predict.i, 1 br label %predict.loop
+start: %first.prediction = phi double [ 0.0, %first ], [ %predict.sum, %predict.loop ] br label %time.loop
+time.loop: %time = phi i32 [ %begin, %start ], [ %time.next, %time.ahead ]
+%time.wide = phi i64 [ %first.time, %start ], [ %time.wide.next, %time.ahead ]
+%decay = phi double [ %first.decay, %start ], [ %decay.next, %time.ahead ]
+%prediction = phi double [ %first.prediction, %start ], [ %prediction.next, %time.ahead ]
+%from = phi ptr addrspace(1) [ %live, %start ], [ %to, %time.ahead ]
+%blank = phi i1 [ %fresh, %start ], [ false, %time.ahead ]
+%write.index = add i64 %b.base, %time.wide %write.pointer = getelementptr inbounds double, ptr addrspace(1) %gates, i64 %write.index
 %write = load double, ptr addrspace(1) %write.pointer, align 8
-call void @delta_column( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %context,
-i64 %k.base, i64 %v.base, i64 %q.base, i64 %o.base, i64 %work.base, i32 %kwidth, i32 %vwidth, i32 %length, i32 %time.local, i32 %column, double %decay, double %write, i1 true, double %scale )
-; Each of a window's first %slots positions but its last leaves a copy of the
-; column's state to take back to; the last one's state is the live one.
+%value.index = add i64 %v.column, %time.wide %value.pointer = getelementptr inbounds double, ptr addrspace(1) %input, i64 %value.index
+%value = load double, ptr addrspace(1) %value.pointer, align 8
+%error = call double @recipe.sub(double %value, double %prediction) %write.error = call double @recipe.mul(double %write, double %error)
+; Each of a window's first %slots positions but its last leaves its state in a
+; copy to take back to, where the next position reads it; every other position
+; leaves it in the live state, as the last one does.
 %kept.slot = sub i32 %time, %begin %kept.early = icmp ult i32 %kept.slot, %slots
-%kept.span = sub i32 %end, %begin %kept.last = sub i32 %kept.span, 1 %kept.inner = icmp ult i32 %kept.slot, %kept.last %kept.now = and i1 %kept.early, %kept.inner
-br i1 %kept.now, label %keep, label %kept.done
-keep: %kept.slot.wide = zext i32 %kept.slot to i64 %kept.pairs = zext i32 %pairs to i64 %kept.stride = mul i64 %kept.pairs, %state %kept.at = mul i64 %kept.slot.wide, %kept.stride
-call void @delta_keep( ptr addrspace(1) %context, ptr addrspace(1) %kept, i64 %work.base, i64 %kept.at, i32 %kwidth, i64 %vwidth.wide, i64 %column.wide )
-br label %kept.done
-kept.done: %time.next = add nuw i32 %time, 1 br label %time.loop
+%kept.inner = icmp ult i32 %kept.slot, %window.last %kept.now = and i1 %kept.early, %kept.inner
+%kept.slot.wide = zext i32 %kept.slot to i64 %kept.at = mul i64 %kept.slot.wide, %kept.stride %kept.base = add i64 %kept.at, %work.base
+%kept.pointer = getelementptr double, ptr addrspace(1) %kept, i64 %kept.base
+%to = select i1 %kept.now, ptr addrspace(1) %kept.pointer, ptr addrspace(1) %live
+%k.time = add i64 %k.base, %time.wide %q.time = add i64 %q.base, %time.wide %o.time = add i64 %o.column, %time.wide
+br i1 %kept.inner, label %time.ahead, label %time.last
+time.ahead: %time.next = add nuw i32 %time, 1 %time.wide.next = add i64 %time.wide, 1
+%decay.next = call double @delta_decay(ptr addrspace(1) %gates, i64 %a.base, i64 %time.wide.next)
+%prediction.next = call double @delta_advance( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %from, ptr addrspace(1) %to,
+i64 %k.time, i64 %q.time, i64 %o.time, i32 %kwidth, i64 %vwidth.wide, i64 %length.wide, i64 %column.wide,
+double %decay, double %write.error, double %decay.next, double %scale, i1 %blank, i1 true )
+br label %time.loop
+time.last: %last.prediction = call double @delta_advance( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %from, ptr addrspace(1) %to,
+i64 %k.time, i64 %q.time, i64 %o.time, i32 %kwidth, i64 %vwidth.wide, i64 %length.wide, i64 %column.wide,
+double %decay, double %write.error, double %decay, double %scale, i1 %blank, i1 false )
+br label %exit
 exit: ret void }
 ; One row and head of the gated delta rule. The sequence walks in chunks of
 ; %chunk positions and the carried state is committed at every chunk start, so a

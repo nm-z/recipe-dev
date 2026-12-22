@@ -8,6 +8,10 @@ GPU/CPU ML training and inference in Rust.
 recipe run train.rs --cfg recipe --device amd0.cpu.archy:nv7.nv8 --ctx 4096 -p "text"
 ```
 
+```bash
+recipe run rnj-1.rs --device cpu.cpu --ctx 128 "Hello"  // the processor as two dies, each with its share of the threads
+```
+
 The AMD backend supports discrete GPUs only and requires gfx8 or newer. AMD APUs and integrated GPUs are unsupported.
 
 Install the matching `recipe` and `librecipe.rlib` together. The library embeds
