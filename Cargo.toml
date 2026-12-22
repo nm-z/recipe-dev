@@ -32,7 +32,7 @@ contraction-matrix-max-waves-per-workgroup = 4
 attention-query-tile = 24
 delta-chunk = 8
 # ids a draft head proposes for one window, and so the positions whose carried state a window keeps to take refused ones back
-draft-positions = 4
+draft-positions = 2
 topology-probe-bytes = 4194304
 # weight bytes a position must read of a split region to pay for its exchange
 tensor-split-region-bytes = 8388608
