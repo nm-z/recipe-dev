@@ -9241,7 +9241,11 @@ ptr addrspace(1) %projection.delta, ptr addrspace(1) %previous, ptr addrspace(1)
 i32 %rows, i32 %in.channels, i32 %length, i32 %out.channels, i32 %length, i32 0,
 i32 %projection.gradient.offset, i32 %gradient.tile.m, i32 %gradient.tile.n, i32 %gradient.tile.k,
 i32 %previous.tile.m, i32 %previous.tile.n, i32 %previous.tile.k, i32 %threads ) call void @grid_barrier(i32 %threads) %projection.next = add i32 %projection.gate, 1 br label %projection.loop
-invalid: call void @llvm.trap() br label %exit exit: ret void } attributes #0 = { nounwind "amdgpu-flat-work-group-size"="RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE" } attributes #1 = { alwaysinline nounwind } attributes #3 = { noinline nounwind }
+invalid: call void @llvm.trap() br label %exit exit: ret void } attributes #0 = { convergent nounwind "amdgpu-flat-work-group-size"="RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE" } attributes #1 = { convergent alwaysinline nounwind } attributes #3 = { convergent noinline nounwind }
+; The lanes of a workgroup meet at the barriers in these functions. Without
+; convergent LLVM may copy a call into both arms of a branch on the lane, and
+; the lanes of one wave then run the function one part after the other, over the
+; same local memory. A CPU lane is a thread of its own, so its template drops it.
 ; Fully unroll the product loop so each insertelement uses a constant lane index
 ; and the accumulator vector remains in registers.
 !0 = distinct !{!0, !1}
