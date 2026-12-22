@@ -103,12 +103,15 @@ fn main() {
 RECIPE
 
 for run in 1 2; do
-	if ! (
+	code=0
+	(
 		cd "$work"
 		if [ "$device" = cpu ]; then export RECIPE_FORCE_CPU=1; else unset RECIPE_FORCE_CPU; fi
 		"$recipe" run "$script" --device "$device" --cfg stored
-	) > "$work/run-$run.log" 2>&1; then
+	) > "$work/run-$run.log" 2>&1 || code=$?
+	if [ "$code" != 0 ]; then
 		tail -n 20 "$work/run-$run.log" >&2
+		echo "training ended with $code after the lines above, 137 is a kill for memory; $(awk '/^MemTotal|^MemAvailable/ { printf "%s %d MB  ", $1, $2 / 1024 }' /proc/meminfo)" >&2
 		exit 1
 	fi
 	grep -E '^(canonical:|integer fp32 fallback:|train-check passed:)' "$work/run-$run.log"
