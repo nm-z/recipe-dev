@@ -1001,6 +1001,21 @@ fn main() {
 		check_attention_window(&mut report, &work, mode == "--attention-window-train");
 		return;
 	}
+	// A scale after an embedding, a sum or a scale of its own precision runs in the loop before it;
+	// the change from fp64 to fp32 keeps a loop. A reused slot must not change a number.
+	if std::env::args().any(|argument| argument == "--fused") {
+		let path = work.join("fused.gguf");
+		write_stepper_checkpoint(&path, 2, 0.0, 0.0);
+		let _ = recipe.infer().log([debug]);
+		let model = recipe.model().no(bias).embed(2, 1).fp(64).scale(3.0).fp(64).scale(0.5).fp(32).scale(2.0).fp(32).layer(2).fp(64).scale(0.25).fp(64);
+		let placed = recipe.gguf(path.to_str().expect("fused path is not UTF-8")).place(&model, 2, &[]);
+		let got = [placed.prefill(&[0]), placed.step(1)].concat();
+		let trace = std::fs::read_to_string(&trace_path).expect("the fused placement did not write its log");
+		let nodes = trace.lines().rev().find_map(|line| line.strip_prefix("layout ")?.strip_suffix(" nodes fused")?.split(" of ").next()?.parse::<usize>().ok());
+		println!("logits={got:?} fused_nodes={nodes:?}");
+		assert_eq!((prediction_bits(&got), nodes), (prediction_bits(&[0.75, -0.75, 1.5, -1.5]), Some(3)));
+		return;
+	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
@@ -1060,6 +1075,10 @@ fn main() {
 		report.record(name, attention_check.status.success(), String::from_utf8_lossy(&attention_check.stdout).trim().to_owned());
 		assert!(attention_check.status.success(), "{name} failed: {}", String::from_utf8_lossy(&attention_check.stderr));
 	}
+	let fused_check = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--fused")
+		.env("RECIPE_TRACE_PATH", work.join("fused.log")).env("RECIPE_TRACE_REUSE", "1").output().expect("cannot execute the fused check");
+	report.record("fused_elementwise_nodes", fused_check.status.success(), String::from_utf8_lossy(&fused_check.stdout).trim().to_owned());
+	assert!(fused_check.status.success(), "fused elementwise nodes: {}", String::from_utf8_lossy(&fused_check.stderr));
 
 	// 1. A linear model recovers an exact linear relationship, checked against
 	//    the closed form rather than against a recorded value.
