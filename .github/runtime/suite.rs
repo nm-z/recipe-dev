@@ -537,6 +537,71 @@ fn check_gpt2_layer_norm(report: &mut Report) {
 		format!("steps={steps} logits={} worst_error_of_range={worst:.9} tensors={} defaulted={:?} unread={unread:?}", steps * vocabulary, used.len(), plan.defaulted()));
 }
 
+/// Scores `ids` while `variable` names a reference file.
+fn score_with(variable: &str, path: &Path, ids: &[u32], model: &Model, data: &Data) -> TextScore {
+	// No Recipe worker runs between two scoring passes, so nothing reads the environment here.
+	unsafe { std::env::set_var(variable, path); }
+	let score = recipe.infer().score_ids(ids).run(model, data).score.expect("scoring returned no score");
+	unsafe { std::env::remove_var(variable); }
+	score
+}
+
+/// Writes a reference in the documented layout, as another program would.
+fn write_reference(path: &Path, rows: &[[f64; 2]]) {
+	let mut bytes = b"RCPREF01".to_vec();
+	bytes.extend(1u32.to_le_bytes());
+	bytes.extend(2u32.to_le_bytes());
+	bytes.extend((rows.len() as u64).to_le_bytes());
+	for (index, row) in rows.iter().enumerate() {
+		bytes.extend((index as u64).to_le_bytes());
+		bytes.extend(u32::from(row[1] > row[0]).to_le_bytes());
+		row.iter().for_each(|value| bytes.extend(value.to_le_bytes()));
+	}
+	std::fs::write(path, bytes).expect("cannot write the reference");
+}
+
+/// A scored text spans several windows of positions. Every recorded row must hold the bits a
+/// decode reaches step by step, and the comparison must report distances known in closed form.
+fn check_logit_comparison(report: &mut Report, work: &Path, data: &Data, stepped: &Model, ids: &[u32], steps: &[Vec<f64>]) {
+	let recorded = work.join("scored.bin");
+	let first = score_with("RECIPE_REFERENCE_WRITE", &recorded, ids, stepped, data);
+	let bytes = std::fs::read(&recorded).expect("the scoring pass recorded no reference");
+	let rows = bytes[24..].chunks_exact(28).map(|row| row[12..].chunks_exact(8).map(|value| u64::from_le_bytes(value.try_into().expect("eight bytes"))).collect::<Vec<_>>()).collect::<Vec<_>>();
+	let same = rows.len() == steps.len() && rows.iter().zip(steps).all(|(row, step)| *row == prediction_bits(step));
+	report.record("score_windows_match_steps", same && first.comparison.is_none(), format!("positions={} steps={}", rows.len(), steps.len()));
+
+	let second = score_with("RECIPE_REFERENCE", &recorded, ids, stepped, data);
+	let compared = second.comparison.as_ref().expect("the scoring pass compared nothing");
+	let identical = compared.positions.len() == steps.len() && compared.kl.max == 0.0 && compared.pearson.min == 1.0 && compared.spearman.min == 1.0
+		&& compared.top1 == 1.0 && compared.top5 == 1.0 && compared.relative_max == 0.0 && compared.relative_p99 == 0.0 && compared.growth == 0.0
+		&& compared.logprob == compared.reference_logprob && compared.logprob == second.logprob && compared.ok();
+	report.record("logit_comparison_identical", identical, format!("kl={} pearson={} relative={} logprob={}", compared.kl.max, compared.pearson.min, compared.relative_max, compared.logprob));
+
+	// The logits are half the embedded value x and its negative. A reference scaled by
+	// 1 / (1 - 2q) puts each logit off by the share q of the reference's range.
+	let model = recipe.model().no(bias).embed(2, 1).fp(64).layer(2).fp(64).scale(0.5).fp(64);
+	let ids = (0..1101).map(|index| index % 2).collect::<Vec<u32>>();
+	let last = (ids.len() - 2) as f64;
+	for (name, low, high, bounded, flat) in [("logit_comparison_offset", 0.08, 0.08, true, true), ("logit_comparison_growth", 0.02, 0.08, true, false), ("logit_comparison_bound", 0.12, 0.12, false, true)] {
+		let share = |position: usize| low + (high - low) * position as f64 / last;
+		let half = |position: usize| f64::from(ids[position] + 1) / 2.0;
+		let rows = (0..ids.len() - 1).map(|position| { let value = half(position) / (1.0 - 2.0 * share(position)); [value, -value] }).collect::<Vec<_>>();
+		let path = work.join(format!("{name}.bin"));
+		write_reference(&path, &rows);
+		let score = score_with("RECIPE_REFERENCE", &path, &ids, &model, data);
+		let compared = score.comparison.expect("the scoring pass compared nothing");
+		let worst = compared.positions.iter().enumerate().map(|(position, delta)| {
+			let (reference, run) = (1.0 / (1.0 + (-2.0 * rows[position][0]).exp()), 1.0 / (1.0 + (-2.0 * half(position)).exp()));
+			let kl = reference * (reference / run).ln() + (1.0 - reference) * ((1.0 - reference) / (1.0 - run)).ln();
+			(delta.kl - kl).abs().max((delta.max_relative - share(position)).abs())
+		}).fold(0.0_f64, f64::max);
+		let missed = [!bounded, !flat].into_iter().filter(|missed| *missed).count();
+		let exact = worst < 1e-12 && (compared.growth - (high - low)).abs() < 1e-9 && compared.top1 == 1.0 && 1.0 - compared.pearson.min < 1e-12;
+		report.record(name, exact && compared.failures.len() == missed && compared.ok() == (missed == 0),
+			format!("positions={} worst_abs_err={worst:.3e} growth={:.9} failures={:?}", compared.positions.len(), compared.growth, compared.failures));
+	}
+}
+
 fn main() {
 	let root = PathBuf::from(environment("RECIPE_SUITE_ROOT"));
 	let work = PathBuf::from(environment("RECIPE_SUITE_WORK"));
@@ -802,6 +867,9 @@ fn main() {
 		splits_match &= prediction_bits(&logits) == prediction_bits(&whole);
 	}
 	report.record("ple_prefill_steps_match_whole", splits_match && whole.iter().all(|value| value.is_finite()), format!("positions=160 logits={}", whole.len()));
+	let mut steps = vec![placed.prefill(&ids[..1])];
+	steps.extend(ids[1..159].iter().map(|id| placed.step(*id)));
+	check_logit_comparison(&mut report, &work, &score_data, &stepped_model, &ids, &steps);
 
 
 	// 9. A gated delta model trains at each precision: it is not refused, its loss is finite and falls,
