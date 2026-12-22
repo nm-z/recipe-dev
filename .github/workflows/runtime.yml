@@ -363,6 +363,7 @@ jobs:
   linux-kernels:
     name: linux/kernels
     needs: prepare
+    if: ${{ !startsWith(github.ref_name, 'run/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     container:
@@ -424,6 +425,8 @@ jobs:
   linux-gpu:
     name: linux/nv admission
     needs: prepare
+    # A run branch carries one model run or measurement for the linux/cpu job.
+    if: ${{ !startsWith(github.ref_name, 'run/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -560,6 +563,8 @@ jobs:
   windows-cpu:
     name: win/cpu
     needs: prepare
+    # A run branch carries one model run or measurement for the linux/cpu job.
+    if: ${{ !startsWith(github.ref_name, 'run/') }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -960,6 +965,8 @@ jobs:
   macos-cpu:
     name: mac/cpu
     needs: prepare
+    # A run branch carries one model run or measurement for the linux/cpu job.
+    if: ${{ !startsWith(github.ref_name, 'run/') }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
