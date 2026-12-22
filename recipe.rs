@@ -17585,15 +17585,17 @@ fn bound_graph(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], chan
 	let graph = bound_graph_on(model, blocks, plan, input, channels, device)?;
 	Ok((graph, device))
 }
-/// llama.cpp's bounds of the YaRN ramp. It reads neither from a file.
+/// llama.cpp's bounds of the YaRN ramp for a file that names none.
 const YARN_FAST: f64 = 32.0;
 const YARN_SLOW: f64 = 1.0;
 /// How a file stretches its rotary positions past the trained context.
-enum RopeScaling { None, Linear(f64), Yarn(f64, usize) }
+enum RopeScaling { None, Linear(f64), Yarn { factor: f64, context: usize, fast: f64, slow: f64 } }
 /// The scaling `<architecture>.rope.scaling.*` declares; like llama.cpp, a factor without a type is linear.
 fn rope_scaling(file: &Gguf, architecture: &str) -> Result<RopeScaling> {
 	let value = |suffix: &str| file.value(&format!("{architecture}.{suffix}"));
-	let factor = value("rope.scaling.factor").and_then(GgufValue::float).filter(|factor| *factor != 0.0).unwrap_or(1.0);
+	let real = |suffix: &str| value(suffix).and_then(GgufValue::float);
+	// Older files name a linear factor rope.scale_linear.
+	let factor = real("rope.scaling.factor").or_else(|| real("rope.scale_linear")).filter(|factor| *factor != 0.0).unwrap_or(1.0);
 	Ok(match value("rope.scaling.type").and_then(GgufValue::text).unwrap_or("linear") {
 		// The short and long rotary factors of the file hold the whole scaling.
 		"none" | "longrope" => RopeScaling::None,
@@ -17601,7 +17603,10 @@ fn rope_scaling(file: &Gguf, architecture: &str) -> Result<RopeScaling> {
 		"linear" => RopeScaling::Linear(factor),
 		"yarn" => {
 			let context = value("rope.scaling.original_context_length").or_else(|| value("context_length")).and_then(GgufValue::integer);
-			RopeScaling::Yarn(factor, context.ok_or_else(|| RecipeError::new(format!("{architecture} scales its rotary positions by yarn and names no context length")))? as usize)
+			let context = context.ok_or_else(|| RecipeError::new(format!("{architecture} scales its rotary positions by yarn and names no context length")))? as usize;
+			let (fast, slow) = (real("rope.scaling.yarn_beta_fast").unwrap_or(YARN_FAST), real("rope.scaling.yarn_beta_slow").unwrap_or(YARN_SLOW));
+			require(factor >= 1.0 && context != 0 && fast > slow && slow > 0.0, format!("{architecture} names a yarn factor of {factor} over {context} positions with the bounds {fast} and {slow}; the factor is at least one and the bounds are positive and ordered"))?;
+			RopeScaling::Yarn { factor, context, fast, slow }
 		}
 		other => return Err(RecipeError::new(format!("{architecture}.rope.scaling.type {other:?} is unknown; Recipe has none, linear, yarn and longrope"))),
 	})
@@ -18412,7 +18417,7 @@ impl<'a> Builder<'a> {
 		let scaling = if dimensions.swa[layer] { RopeScaling::None } else { rope_scaling(self.file, self.architecture)? };
 		let factors = factors || matches!(scaling, RopeScaling::Linear(_));
 		block = block.rope(self.rope, rope_dims, rope_base);
-		if let RopeScaling::Yarn(factor, context) = scaling { block = block.yarn(factor, context, YARN_FAST, YARN_SLOW); }
+		if let RopeScaling::Yarn { factor, context, fast, slow } = scaling { block = block.yarn(factor, context, fast, slow); }
 		let attn_factor = rope_attn_factor(self.file, self.architecture);
 		block = block.edit(|model| {
 			let Operation::Attention(attention) = &mut model.blocks.last_mut().unwrap().operation else { unreachable!() };
@@ -19441,7 +19446,7 @@ fn adapt_file_branch(file: &Gguf, parts: &mut Vec<Block>, layer: usize, part: &s
 	for block in parts.iter_mut() {
 		if let Operation::Attention(attention) = &mut block.operation {
 			if block.qk.is_none() && (file.tensor(&name("attn_q_norm.weight")).is_some() || file.tensor(&name("attn_k_norm.weight")).is_some()) { block.qk = Some(BlockNormalization::Rms); }
-			attention.factors |= attention.rope.is_some() && (file.tensor("rope_factors_short.weight").is_some() || (attention.window == 0 && (file.tensor("rope_freqs.weight").is_some() || matches!(rope_scaling(file, architecture), Ok(RopeScaling::Linear(_))))));
+			attention.factors |= attention.rope.is_some() && (file.tensor("rope_factors_short.weight").is_some() || (attention.window == 0 && (file.tensor("rope_freqs.weight").is_some() || (attention.yarn.is_none() && matches!(rope_scaling(file, architecture), Ok(RopeScaling::Linear(_)))))));
 			attention.attn_factor = rope_attn_factor(file, architecture);
 			if let Some(index) = &mut attention.index {
 				if index.score.is_none() && (file.tensor(&name("indexer.q_norm.weight")).is_some() || file.tensor(&name("indexer.k_norm.weight")).is_some()) {
@@ -19773,6 +19778,8 @@ impl Builder<'_> {
 			scales.extend(self.scale(k_norm, &role, head, kv, &order)?);
 			self.slot(scales);
 		}
+		// A definition that spells no scaling takes the file's, so a type Recipe does not know is refused here.
+		let scaling = if attention.rope.is_some() && attention.yarn.is_none() { rope_scaling(self.file, self.architecture)? } else { RopeScaling::None };
 		if attention.factors {
 			let factors_name = named.factors.as_deref().unwrap_or("rope_freqs.weight");
 			if named.factors_long.is_some() || (spelled.is_none() && self.file.tensor(factors_name).is_none() && self.file.tensor("rope_factors_short.weight").is_some()) {
@@ -19787,7 +19794,7 @@ impl Builder<'_> {
 				let group = self.plan.nodes.len();
 				self.slot(vec![Plane::Mapped(short)]);
 				self.plan.rope_long.push((group, long, original));
-			} else if let (None, Ok(RopeScaling::Linear(factor))) = (self.file.tensor(factors_name), rope_scaling(self.file, self.architecture)) {
+			} else if let (None, RopeScaling::Linear(factor)) = (self.file.tensor(factors_name), scaling) {
 				self.slot(vec![Plane::Owned { name: format!("linear rotary scaling of {role}"), values: vec![factor; rope_dims / 2] }]);
 			} else {
 				let factors = self.tensor(factors_name, &role)?;
