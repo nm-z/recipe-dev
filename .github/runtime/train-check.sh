@@ -8,7 +8,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 recipe=${RECIPE_BIN:-$root/target/release/recipe}
 device=${RECIPE_TRAIN_DEVICE:-cpu}
 gguf=${RECIPE_TRAIN_GGUF:?RECIPE_TRAIN_GGUF must name a GGUF file}
-work=${RECIPE_TRAIN_WORK:-$(mktemp -d /home/nate/codex/recipe-train-XXXXXX)}
+work=${RECIPE_TRAIN_WORK:-$(mktemp -d)}
 mkdir -p "$work"
 export RECIPE_TRAIN_GGUF="$gguf" RECIPE_TRAIN_WORK="$work" RECIPE_TRAIN_ROOT="$root"
 

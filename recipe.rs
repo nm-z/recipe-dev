@@ -11648,11 +11648,18 @@ mod tokenizer {
 						};
 						Ok(Value::List((start..end).map(Value::Int).collect()))
 					}
+					"strftime_now" if self.eat_op("(") => {
+						let arguments = self.arguments(live)?;
+						if !live { return Ok(Value::Undefined); }
+						local_time(&arguments.first().map(Value::text).unwrap_or_default()).map(Value::Text)
+					}
 					"raise_exception" if self.eat_op("(") => {
 						let arguments = self.arguments(live)?;
 						if live { return Err(RecipeError::new(arguments.first().map(Value::text).unwrap_or_else(|| "chat template raise_exception needs a message".to_owned()))); }
 						Ok(Value::Undefined)
 					}
+					// A template asks whether a function exists before it calls it.
+					"strftime_now" | "raise_exception" => Ok(Value::Bool(true)),
 					_ => Ok(self.scope.get(&name)),
 				},
 				other => Err(RecipeError::new(format!("chat template expression holds {other:?} where a value belongs"))),
@@ -11673,6 +11680,34 @@ mod tokenizer {
 			}
 			Ok(arguments)
 		}
+	}
+
+	/// The local time now, as C's `strftime` writes `format`.
+	fn local_time(format: &str) -> Result<String> {
+		unsafe extern "C" {
+			#[cfg(unix)]
+			fn localtime_r(seconds: *const i64, time: *mut [u64; 8]) -> *mut [u64; 8];
+			#[cfg(windows)]
+			fn _localtime64_s(time: *mut [u64; 8], seconds: *const i64) -> i32;
+			fn strftime(text: *mut std::ffi::c_char, bytes: usize, format: *const std::ffi::c_char, time: *const [u64; 8]) -> usize;
+		}
+		let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64);
+		// C's `struct tm` takes 56 bytes at most on the systems Recipe runs on.
+		let mut time = [0_u64; 8];
+		// The final space keeps an empty result apart from one that did not fit.
+		let format = std::ffi::CString::new(format!("{format} ")).map_err(|_| RecipeError::new("chat template date format holds a zero byte"))?;
+		let mut text = vec![0_u8; 256 + 64 * format.as_bytes().len()];
+		let length = unsafe {
+			#[cfg(unix)]
+			let known = !localtime_r(&seconds, &mut time).is_null();
+			#[cfg(windows)]
+			let known = _localtime64_s(&mut time, &seconds) == 0;
+			require(known, "the local time is unavailable to the chat template")?;
+			strftime(text.as_mut_ptr().cast(), text.len(), format.as_ptr(), &time)
+		};
+		require(length != 0, format!("chat template date format {format:?} cannot be written"))?;
+		text.truncate(length - 1);
+		String::from_utf8(text).map_err(|_| RecipeError::new("chat template date is not UTF-8"))
 	}
 
 	fn method(value: &Value, name: &str, arguments: &[Value]) -> Result<Value> {
@@ -17522,6 +17557,27 @@ fn bound_graph(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], chan
 	let graph = bound_graph_on(model, blocks, plan, input, channels, device)?;
 	Ok((graph, device))
 }
+/// llama.cpp's bounds of the YaRN ramp. It reads neither from a file.
+const YARN_FAST: f64 = 32.0;
+const YARN_SLOW: f64 = 1.0;
+/// How a file stretches its rotary positions past the trained context.
+enum RopeScaling { None, Linear(f64), Yarn(f64, usize) }
+/// The scaling `<architecture>.rope.scaling.*` declares; like llama.cpp, a factor without a type is linear.
+fn rope_scaling(file: &Gguf, architecture: &str) -> Result<RopeScaling> {
+	let value = |suffix: &str| file.value(&format!("{architecture}.{suffix}"));
+	let factor = value("rope.scaling.factor").and_then(GgufValue::float).filter(|factor| *factor != 0.0).unwrap_or(1.0);
+	Ok(match value("rope.scaling.type").and_then(GgufValue::text).unwrap_or("linear") {
+		// The short and long rotary factors of the file hold the whole scaling.
+		"none" | "longrope" => RopeScaling::None,
+		"linear" if factor == 1.0 => RopeScaling::None,
+		"linear" => RopeScaling::Linear(factor),
+		"yarn" => {
+			let context = value("rope.scaling.original_context_length").or_else(|| value("context_length")).and_then(GgufValue::integer);
+			RopeScaling::Yarn(factor, context.ok_or_else(|| RecipeError::new(format!("{architecture} scales its rotary positions by yarn and names no context length")))? as usize)
+		}
+		other => return Err(RecipeError::new(format!("{architecture}.rope.scaling.type {other:?} is unknown; Recipe has none, linear, yarn and longrope"))),
+	})
+}
 /// The attention scale the file names for rotary embedding, as float bits. A file that names none keeps the unscaled rotation.
 fn rope_attn_factor(file: &Gguf, architecture: &str) -> u64 {
 	file.value(&format!("{architecture}.rope.scaling.attn_factor")).and_then(GgufValue::float).unwrap_or(1.0).to_bits()
@@ -17730,7 +17786,7 @@ fn observed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
 		}
 		if attention || delta {
 			note("attn-pre-norm", flag(has(&name("attn_norm.weight"))));
-			note("attn-post-norm", flag(has(&name("post_attention_norm.weight"))));
+			note("attn-post-norm", flag(has(&name("post_attention_norm.weight")) && !feeds_forward(file, layer)));
 		}
 		if has(&name("ffn_gate.weight")) || has(&name("ffn_up.weight")) || has(&name("ffn_gate_inp.weight")) || has(&name("ffn_gate_exps.weight")) {
 			if has(&name("ffn_gate.weight")) { note("ffn-projection", "split".to_owned()); } else if has(&name("ffn_up.weight")) && !has(&name("ffn_gate_inp.weight")) { note("ffn-projection", "fused".to_owned()); }
@@ -18319,7 +18375,11 @@ impl<'a> Builder<'a> {
 				_ => self.file.tensor("rope_freqs.weight").is_some(),
 			}
 		};
+		// A sliding layer rotates by its own base, unscaled.
+		let scaling = if dimensions.swa[layer] { RopeScaling::None } else { rope_scaling(self.file, self.architecture)? };
+		let factors = factors || matches!(scaling, RopeScaling::Linear(_));
 		block = block.rope(self.rope, rope_dims, rope_base);
+		if let RopeScaling::Yarn(factor, context) = scaling { block = block.yarn(factor, context, YARN_FAST, YARN_SLOW); }
 		let attn_factor = rope_attn_factor(self.file, self.architecture);
 		block = block.edit(|model| {
 			let Operation::Attention(attention) = &mut model.blocks.last_mut().unwrap().operation else { unreachable!() };
@@ -19354,6 +19414,13 @@ fn conventional_plan(file: &Gguf, model: &Model) -> Result<Binding> {
 	builder.plan.mark_unread(file);
 	Ok(builder.plan)
 }
+/// Whether `post_attention_norm` of block `layer` normalizes the input of the
+/// feed-forward and not the output of the attention: the file then has neither
+/// an `ffn_norm` nor a `post_ffw_norm`.
+fn feeds_forward(file: &Gguf, layer: usize) -> bool {
+	let has = |suffix: &str| file.tensor(&format!("blk.{layer}.{suffix}.weight")).is_some();
+	has("post_attention_norm") && !has("ffn_norm") && !has("post_ffw_norm")
+}
 /// Resolve optional source planes inside the model builder. The user declares
 /// each branch's operation and dimensions; the file determines its trained
 /// normalization scales and rotary factors.
@@ -19363,7 +19430,7 @@ fn adapt_file_branch(file: &Gguf, parts: &mut Vec<Block>, layer: usize, part: &s
 	for block in parts.iter_mut() {
 		if let Operation::Attention(attention) = &mut block.operation {
 			if block.qk.is_none() && (file.tensor(&name("attn_q_norm.weight")).is_some() || file.tensor(&name("attn_k_norm.weight")).is_some()) { block.qk = Some(BlockNormalization::Rms); }
-			attention.factors |= attention.rope.is_some() && (file.tensor("rope_factors_short.weight").is_some() || (attention.window == 0 && file.tensor("rope_freqs.weight").is_some()));
+			attention.factors |= attention.rope.is_some() && (file.tensor("rope_factors_short.weight").is_some() || (attention.window == 0 && (file.tensor("rope_freqs.weight").is_some() || matches!(rope_scaling(file, architecture), Ok(RopeScaling::Linear(_))))));
 			attention.attn_factor = rope_attn_factor(file, architecture);
 			if let Some(index) = &mut attention.index {
 				if index.score.is_none() && (file.tensor(&name("indexer.q_norm.weight")).is_some() || file.tensor(&name("indexer.k_norm.weight")).is_some()) {
@@ -19373,7 +19440,7 @@ fn adapt_file_branch(file: &Gguf, parts: &mut Vec<Block>, layer: usize, part: &s
 		}
 	}
 	let post = if part == "attn" { "post_attention_norm.weight" } else { "post_ffw_norm.weight" };
-	if file.tensor(&name(post)).is_some() {
+	if file.tensor(&name(post)).is_some() && !(part == "attn" && feeds_forward(file, layer)) {
 		if let Some(block) = parts.last_mut().filter(|block| !block.has_normalization()) { block.maps.push(ActivationStep::new(ActivationMap::Normalize(BlockNormalization::Rms))); }
 	}
 	if plain {
@@ -19700,13 +19767,17 @@ impl Builder<'_> {
 			if named.factors_long.is_some() || (spelled.is_none() && self.file.tensor(factors_name).is_none() && self.file.tensor("rope_factors_short.weight").is_some()) {
 				let original = self.integer_or("rope.scaling.original_context_length", self.integer_or("context_length", 0)?)?;
 				require(original != 0, format!("{role} selects short or long rotary factors by context, but the file names no context length"))?;
-				let (short_name, long_name) = (named.factors.clone().unwrap_or_else(|| "rope_factors_short.weight".to_owned()), named.factors_long.clone().unwrap_or_else(|| "rope_factors_long.weight".to_owned()));
+				// Without spelled names the two standard ones apply, not the name of a single factor tensor.
+				let spelled = |name: &Option<String>, standard: &str| name.clone().filter(|_| named.factors_long.is_some()).unwrap_or_else(|| standard.to_owned());
+				let (short_name, long_name) = (spelled(&named.factors, "rope_factors_short.weight"), spelled(&named.factors_long, "rope_factors_long.weight"));
 				let (short, long) = (self.tensor(&short_name, &role)?, self.tensor(&long_name, &role)?);
 				let fits = |tensor: &GgufTensor| attention.rope.is_some() && tensor.elements() == rope_dims / 2;
 				require(fits(&short) && fits(&long), format!("{} holds {} values; {role} rotates {} channel pairs", short.name, short.elements(), rope_dims / 2))?;
 				let group = self.plan.nodes.len();
 				self.slot(vec![Plane::Mapped(short)]);
 				self.plan.rope_long.push((group, long, original));
+			} else if let (None, Ok(RopeScaling::Linear(factor))) = (self.file.tensor(factors_name), rope_scaling(self.file, self.architecture)) {
+				self.slot(vec![Plane::Owned { name: format!("linear rotary scaling of {role}"), values: vec![factor; rope_dims / 2] }]);
 			} else {
 				let factors = self.tensor(factors_name, &role)?;
 				require(factors.elements() == rope_dims / 2, format!("tensor {factors_name} holds {} values; {role} requires {} rotary factors", factors.elements(), rope_dims / 2))?;
