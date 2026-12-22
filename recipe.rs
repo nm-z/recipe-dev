@@ -1779,9 +1779,12 @@ pub(crate) struct NativeLayout {
 	/// Two i64 device timestamps for the current forward: entry and completion.
 	pub timing: usize,
 	/// Under a traced run, the byte offset in the context arena of one i64
-	/// device clock per node, written by thread 0 as each node begins; a
-	/// traced forward reads them back and logs the time between nodes.
+	/// device clock per node, written by thread 0 as each node ends; a
+	/// traced forward reads them back and logs the time between grid barriers.
 	pub clocks: Option<usize>,
+	/// Whether each node of the forward ends at a grid barrier. A node that does
+	/// not ends at a workgroup barrier, and the next node may start beside it.
+	pub grid_ends: Vec<bool>,
 	/// Five device timestamps per exchange under a trace: entry, completed
 	/// writes, posted flag, completed peer wait, and post-grid acquire.
 	pub exchange_clocks: Vec<Option<usize>>,
@@ -2395,15 +2398,60 @@ impl BufferPlan {
 	}
 }
 
-impl NativeLayout {
+/// The byte ranges of the value buffer one node reads and writes.
+#[derive(Clone, Debug, Default)]
+struct ValueAccess {
+	reads: Vec<(usize, usize)>,
+	writes: Vec<(usize, usize)>,
+}
+impl ValueAccess {
+	/// Whether `next` may run beside everything in `self`: it writes no byte that
+	/// is read or written there and reads no byte that is written there.
+	fn apart(&self, next: &Self) -> bool {
+		let apart = |left: &[(usize, usize)], right: &[(usize, usize)]| left.iter().all(|(begin, end)| right.iter().all(|(other, until)| end <= other || until <= begin));
+		apart(&next.writes, &self.reads) && apart(&next.writes, &self.writes) && apart(&next.reads, &self.writes)
+	}
+}
+/// The nodes whose clocks the runtime reads as one measurement: every processor
+/// node on its own, the packed sums of one lane tuner class on NVIDIA together.
+/// Nodes with `None` have no clock that is read.
+fn clock_owners(graph: &Graph, backend: Option<Backend>) -> Vec<Option<usize>> {
+	match backend {
+		Some(Backend::Cpu) => (0..graph.nodes.len()).map(Some).collect(),
+		Some(Backend::Nvidia) if lane_tuning() => lane_classes(graph).0,
+		_ => vec![None; graph.nodes.len()],
+	}
+}
+/// Whether each node of a forward ends at a grid barrier. `access` names what a
+/// node reads and writes where its kernels touch nothing else that is written:
+/// a split sum passes a grid barrier of its own after the last read of the split
+/// scratch. The barrier between two such nodes goes when the second is apart from
+/// every node since the last barrier and no clock that is read lies between them.
+fn grid_ends(graph: &Graph, access: &[Option<ValueAccess>], owners: &[Option<usize>]) -> Vec<bool> {
+	let mut ends = vec![true; graph.nodes.len()];
+	let mut running = ValueAccess::default();
+	// The body nodes of a recurrence run inside its scan.
+	let order = (0..graph.nodes.len()).filter(|&index| graph.nodes[index].block_kind != "recur_body").collect::<Vec<_>>();
+	for pair in order.windows(2) {
+		let (index, next) = (pair[0], pair[1]);
+		if let (Some(own), Some(after)) = (&access[index], &access[next]) {
+			running.reads.extend_from_slice(&own.reads);
+			running.writes.extend_from_slice(&own.writes);
+			ends[index] = owners[index] != owners[next] || !running.apart(after);
+		}
+		if ends[index] { running = ValueAccess::default(); }
+	}
+	ends
+}
 
+impl NativeLayout {
 	/// Training gives every node its own value, context and adjoint slot for the
 	/// whole run, because the reverse pass reads each output after every later
 	/// node has run. An inference tape holds no adjoints, drops the context
 	/// regions only the reverse pass fills. Values, conversions, and workspace
 	/// use the same lifetime-based allocator. Retained regions stay private;
 	/// transient regions share storage after their last reader's barrier.
-	pub(crate) fn for_graph(graph: &Graph, rows: usize, precision: Compute, inference: bool, timed: bool) -> Result<Self> {
+	pub(crate) fn for_graph(graph: &Graph, rows: usize, precision: Compute, inference: bool, backend: Option<Backend>) -> Result<Self> {
 		let window_positions = inference_window(graph, rows, inference);
 		let element = precision.bytes();
 		let unit = 8;
@@ -2414,6 +2462,8 @@ impl NativeLayout {
 		let mut adjoints = Vec::with_capacity(graph.nodes.len());
 		let mut casts = Vec::with_capacity(graph.nodes.len());
 		let mut kept = Vec::new();
+		let mut ranges = Vec::with_capacity(graph.nodes.len());
+		let mut access = Vec::with_capacity(graph.nodes.len());
 		let mut cast_adjoints = Vec::with_capacity(graph.nodes.len());
 		let (mut value_plan, mut context_plan, mut adjoint_plan) = (BufferPlan::default(), BufferPlan::default(), BufferPlan::default());
 		let (retained, last) = if inference { (retained_outputs(graph), last_uses(graph)) } else { (Vec::new(), Vec::new()) };
@@ -2441,6 +2491,8 @@ impl NativeLayout {
 				trace(&format!("layout node {index} slot {slot} bytes {bytes} last {} retained {} source {} second {}", last.get(index).copied().unwrap_or(0), retained.get(index).copied().unwrap_or(false), node.source, node.second))?;
 			}
 			values.push(slot);
+			ranges.push((slot, checked_add(slot, bytes, "value range")?));
+			let mut writes = vec![ranges[index]];
 			// An operand computed in another arithmetic is converted into this
 			// node's type first; the converted copy and, in training, the adjoint
 			// contribution on its way back each take a slot of their own.
@@ -2458,6 +2510,7 @@ impl NativeLayout {
 					let lifetime = if inference && !retained_operand(graph, index, position, &signatures) { BufferLifetime::Until(step) } else { BufferLifetime::Retained };
 					let slot = value_plan.allocate(&[(converted, lifetime)], unit, cast_step, inference)?;
 					node_casts[position] = Some(slot);
+					writes.push((slot, checked_add(slot, converted, "converted range")?));
 				}
 				if !inference && NativePrecision::new(source.precision, source.acc)?.state != state {
 					let converted = graph_rows_buffer(shape, rows, state.bytes())?;
@@ -2466,6 +2519,8 @@ impl NativeLayout {
 				}
 			}
 			casts.push(node_casts);
+			let reads = [node.source, node.second].into_iter().filter_map(|operand| usize::try_from(operand).ok()).map(|operand| ranges[operand]).collect();
+			access.push((inference && matches!(node.op, Primitive::Contraction | Primitive::Elementwise | Primitive::ExpertIn | Primitive::ExpertOut)).then_some(ValueAccess { reads, writes }));
 			cast_adjoints.push(node_cast_adjoints);
 			let mut context_node = node.clone();
 			if node.op != Primitive::Attention {
@@ -2515,7 +2570,7 @@ impl NativeLayout {
 		let timing = context_plan.allocate(&[(16, BufferLifetime::Retained)], 8, 0, false)?;
 		// The lane tuner reads the node clocks too.
 		let tuned = inference && lane_tuning();
-		let clocks = if tracing() || tuned || (inference && timed) {
+		let clocks = if tracing() || tuned || (inference && backend == Some(Backend::Cpu)) {
 			Some(context_plan.allocate(&[(checked_mul(graph.nodes.len().max(1) + 1, 8, "node clocks")?, BufferLifetime::Retained)], 8, 0, false)?)
 		} else { None };
 		let exchange_clocks = graph.nodes.iter().map(|node| {
@@ -2533,8 +2588,15 @@ impl NativeLayout {
 		let split_scratch = if inference && split_bytes != 0 { Some(context_plan.allocate(&[(split_bytes, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
 		// A new sequence keeps the address and the count: the dies' flags go on from them.
 		let exchange = if graph.nodes.iter().any(|node| node.op == Primitive::Exchange) { Some(context_plan.allocate(&[(16, BufferLifetime::ReadOnly)], 8, 0, false)?) } else { None };
+		let grid_ends = grid_ends(graph, &access, &clock_owners(graph, backend));
+		if tracing() && backend.is_some() {
+			for (index, _) in grid_ends.iter().enumerate().filter(|(_, ends)| !**ends) {
+				trace(&format!("layout node {index} ends without a grid barrier: {:?}", access[index]))?;
+			}
+			trace(&format!("layout grid barriers at the ends of {} of {} nodes", grid_ends.iter().filter(|ends| **ends).count(), grid_ends.len()))?;
+		}
 		let (dead_bytes, dead_buffers) = if inference { BufferPlan::unreused_dead_storage(&[&value_plan, &context_plan])? } else { (0, 0) };
-		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, exchange_clocks, last_column, split_scratch, knobs, exchange, kept })
+		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, grid_ends, exchange_clocks, last_column, split_scratch, knobs, exchange, kept })
 	}
 }
 
@@ -2805,7 +2867,7 @@ pub(crate) struct NativeModelIr {
 }
 
 impl NativeModelIr {
-	pub(crate) fn from_graph(graph: &Graph, rows: usize, precision: Compute, schedule: NativeSchedule, inference: bool, timed: bool) -> Result<Self> {
+	pub(crate) fn from_graph(graph: &Graph, rows: usize, precision: Compute, schedule: NativeSchedule, inference: bool, backend: Backend) -> Result<Self> {
 		// Integer inference stages activation codes; training uses the declared
 		// float arithmetic and keeps packed storage for checkpoint output only.
 		let tile_bytes = schedule.shared_values as usize * schedule.element.bytes();
@@ -2825,7 +2887,7 @@ impl NativeModelIr {
 			require(needed <= tile_bytes, format!("{} computes in int{} over {} inputs, whose activation codes take {needed} bytes of the {tile_bytes}-byte tile; increase contraction-cpu-shared-values", node.identity(index), node.int_bits, node.input.channels))?;
 		}
 		require(rows != 0, "native model rows must be positive")?;
-		let layout = NativeLayout::for_graph(graph, rows, precision, inference, timed)?;
+		let layout = NativeLayout::for_graph(graph, rows, precision, inference, Some(backend))?;
 		let (weight_offsets, _) = native_weight_arena(graph, precision, inference)?;
 		let precision = NativePrecision::new(precision, graph.profile.acc)?;
 		let mut variants: Vec<NativeVariant> = Vec::new();
@@ -3415,6 +3477,16 @@ fn barrier(backend: Backend) -> &'static str {
 	match backend {
 		Backend::Cpu => "call void @recipe.cpu.barrier()\n",
 		Backend::Amd | Backend::Nvidia => "call void @grid_barrier(i32 %threads)\n",
+	}
+}
+
+/// One workgroup leaves its shared tile before its next kernel fills it. A
+/// processor workgroup is one thread.
+fn workgroup_barrier(backend: Backend) -> &'static str {
+	match backend {
+		Backend::Cpu => "",
+		Backend::Amd => "call void @recipe.workgroup.barrier()\n",
+		Backend::Nvidia => "call void @llvm.nvvm.barrier0()\n",
 	}
 }
 
@@ -4586,6 +4658,7 @@ impl NativeModelIr {
 			let window = if reverse { NodeWindow { begin: "0".to_owned(), span: node.output.length.to_string() } } else { self.emit_node_window(index, node, if blocked { &mut windows } else { &mut ir })? };
 			self.emit_casts(backend, index, reverse, &window, &mut pointers, &mut ir)?;
 			let (begin, span) = (&window.begin, &window.span);
+			let end = if self.layout.grid_ends[index] { barrier(backend) } else { workgroup_barrier(backend) };
 			match (reverse, node.op) {
 				(false, Primitive::Contraction) if self.inference && node.int_bits == 8 && node.argument[0] != 0.0 => {
 					let kernel = integer_argument(node.argument[0], "convolution kernel")?;
@@ -4599,7 +4672,7 @@ impl NativeModelIr {
 							step = node.int_step, decode = plan.decode(index), bias = node.argument[2] == 0.0, relu = node.argument[1] == 1.0,
 						));
 					})?;
-					ir.push_str(barrier(backend));
+					ir.push_str(end);
 				}
 				// A float sum over a stored format, one row at a time: the packed body.
 				// A weight that joins formats a row at a time takes it once per format.
@@ -4671,7 +4744,7 @@ impl NativeModelIr {
 						));
 						ir.push_str(&format!("br label %{p}.rows.done\n{p}.rows.done:\n"));
 					}
-					ir.push_str(barrier(backend));
+					ir.push_str(end);
 				}
 				(false, Primitive::Contraction) => {
 					if self.inference && tracing() {
@@ -4699,7 +4772,7 @@ impl NativeModelIr {
 						tile_k = tiles[2]
 					);
 					ir.push_str(&call);
-					ir.push_str(barrier(backend));
+					ir.push_str(end);
 				}
 				(false, Primitive::Gather) => {
 					let (layout, _) = embedding_row(node)?;
@@ -4866,7 +4939,7 @@ impl NativeModelIr {
 						experts = node.argument[0],
 						top = node.argument[1]
 					));
-					ir.push_str(barrier(backend));
+					ir.push_str(end);
 				}
 				(false, Primitive::ExpertIn) => {
 					emit_runtime_window_loop(&mut ir, index, "expert.in", node.output, &window, |ir, _p, wide| {
@@ -4885,7 +4958,7 @@ impl NativeModelIr {
 							top = node.argument[1]
 						));
 					})?;
-					ir.push_str(barrier(backend));
+					ir.push_str(end);
 				}
 				(false, Primitive::Read) => {
 					emit_runtime_window_loop(&mut ir, index, "read", node.output, &window, |ir, _p, wide| {
@@ -5109,7 +5182,7 @@ impl NativeModelIr {
 							top = node.argument[1]
 						));
 					})?;
-					ir.push_str(barrier(backend));
+					ir.push_str(end);
 				}
 				(false, Primitive::Pool) => {
 					let size = integer_argument(node.argument[0], "pool size")?;
@@ -5270,7 +5343,7 @@ impl NativeModelIr {
 							align = alignment(ty)
 						));
 					})?;
-					ir.push_str(barrier(backend));
+					ir.push_str(end);
 				}
 				(false, Primitive::Predictor) => {
 					let locals = integer_argument(node.argument[0], "predictor locals")?;
@@ -6096,9 +6169,8 @@ impl NativeModelIr {
 					}
 				}
 			}
-			// Each forward primitive has completed its node-ending grid barrier.
-			// Stamp that boundary, so neighboring clock slots enclose one node's
-			// work rather than the next node's entry or the prior node's tail.
+			// Stamp the end of the node. After a grid barrier the clock closes the
+			// work of every node since the barrier before it.
 			if let Some(clocks) = self.layout.clocks.filter(|_| !reverse) {
 				ir.push_str(&clock_stamp(backend, &format!("clk.n{index}"), clocks + index * 8));
 			}
@@ -9687,7 +9759,7 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 	let compile_started = Instant::now();
 	require(!epoch || loss.is_some(), "an epoch requires a loss function")?;
 	target.validate()?;
-	let model = NativeModelIr::from_graph(graph, rows, precision, schedule, loss.is_none(), target.backend() == Backend::Cpu)?;
+	let model = NativeModelIr::from_graph(graph, rows, precision, schedule, loss.is_none(), target.backend())?;
 	if tracing() {
 		model.trace_precision_nodes(device)?;
 	}
@@ -13438,26 +13510,31 @@ struct LaneTuner {
 	temperature: f64,
 	repeat: Vec<RepeatPenalty>,
 }
+/// The tuner class of each packed sum, and how many classes there are.
+fn lane_classes(graph: &Graph) -> (Vec<Option<usize>>, usize) {
+	let mut keys = Vec::<(u32, usize, usize, String)>::new();
+	let mut classes = Vec::with_capacity(graph.nodes.len());
+	for (index, node) in graph.nodes.iter().enumerate() {
+		let packed = matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut) && packed_weight(graph, index, true).is_some();
+		classes.push(packed.then(|| {
+			let format = graph.stored.get(index).and_then(Option::as_ref).and_then(|stored| stored.format_segments().first().and_then(|(segment, _)| segment.spec()).map(|spec| spec.codec.quantization().name.to_owned())).unwrap_or_default();
+			let key = (node.op as u32, node.shard.terms.local(node.input.channels), node.shard.rows.local(node.output.channels), format);
+			keys.iter().position(|known| *known == key).unwrap_or_else(|| {
+				keys.push(key);
+				keys.len() - 1
+			})
+		}));
+	}
+	(classes, keys.len())
+}
 impl LaneTuner {
 	fn new(graph: &Graph) -> Result<Self> {
-		let mut keys = Vec::<(u32, usize, usize, String)>::new();
-		let mut classes = Vec::with_capacity(graph.nodes.len());
-		for (index, node) in graph.nodes.iter().enumerate() {
-			let packed = matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut) && packed_weight(graph, index, true).is_some();
-			classes.push(packed.then(|| {
-				let format = graph.stored.get(index).and_then(Option::as_ref).and_then(|stored| stored.format_segments().first().and_then(|(segment, _)| segment.spec()).map(|spec| spec.codec.quantization().name.to_owned())).unwrap_or_default();
-				let key = (node.op as u32, node.shard.terms.local(node.input.channels), node.shard.rows.local(node.output.channels), format);
-				keys.iter().position(|known| *known == key).unwrap_or_else(|| {
-					keys.push(key);
-					keys.len() - 1
-				})
-			}));
-		}
+		let (classes, count) = lane_classes(graph);
 		let window = natural("lane tuning window", env!("RECIPE_LANE_TUNING_WINDOW"))?.max(1);
 		let temperature = env!("RECIPE_LANE_TUNING_TEMPERATURE").parse::<f64>().map_err(|_| RecipeError::new("lane tuning temperature is not a number"))?;
 		let config = Config::load()?;
-		let repeat = vec![RepeatPenalty::new(config.rat_repeat_penalty, config.rat_repeat_window)?; keys.len()];
-		Ok(Self { history: vec![vec![std::collections::VecDeque::new(); LANE_TEAMS.len()]; keys.len()], chosen: vec![0; keys.len()], classes, random: 0x9e37_79b9_7f4a_7c15, window, temperature, repeat })
+		let repeat = vec![RepeatPenalty::new(config.rat_repeat_penalty, config.rat_repeat_window)?; count];
+		Ok(Self { history: vec![vec![std::collections::VecDeque::new(); LANE_TEAMS.len()]; count], chosen: vec![0; count], classes, random: 0x9e37_79b9_7f4a_7c15, window, temperature, repeat })
 	}
 	/// The width each class runs next, and the table of one i32 per node slot.
 	fn choose(&mut self) -> Vec<u8> {
@@ -21018,7 +21095,7 @@ impl DeviceMemory {
 }
 fn part_memory(part: &Graph, precision: Compute) -> Result<DeviceMemory> {
 	let (_, weights) = native_weight_arena(part, precision, true)?;
-	let layout = NativeLayout::for_graph(part, 1, precision, true, false)?;
+	let layout = NativeLayout::for_graph(part, 1, precision, true, None)?;
 	let input_element = if part.nodes.first().is_some_and(|node| node.op == Primitive::Gather) { size_of::<i32>() } else { part.nodes.first().map_or(precision, |node| node.precision).bytes() };
 	let input = checked_mul(part.input.elements(), input_element, "part input bytes")?;
 	Ok(DeviceMemory { device: String::new(), input, weights, values: layout.values_bytes, contexts: layout.contexts_bytes, scratch: storage_scratch_bytes(part), dead: layout.dead_bytes, dead_buffers: layout.dead_buffers })
@@ -25662,9 +25739,14 @@ impl NativeTape {
 			if tracing() {
 				let unit = match self.program.backend { NativeBackend::Cpu(_) => "cycles", _ => "ticks" };
 				let mut line = format!("clocks window {begin}..{end} {unit}");
+				// Nodes without a grid barrier between them share one interval.
+				let mut prior = ticks[0];
 				for index in 0..count {
-					let prior = if index == 0 { ticks[0] } else { node_ticks[index - 1] };
-					line.push_str(&format!(" n{index}:{}", node_ticks[index].wrapping_sub(prior)));
+					line.push_str(&format!("{}n{index}", if index == 0 || self.program.artifact.layout.grid_ends[index - 1] { " " } else { "+" }));
+					if self.program.artifact.layout.grid_ends[index] {
+						line.push_str(&format!(":{}", node_ticks[index].wrapping_sub(prior)));
+						prior = node_ticks[index];
+					}
 				}
 				line.push_str(&format!(" device={}", self.device_label()?));
 				trace(&line)?;
