@@ -2839,7 +2839,7 @@ impl NativeModelIr {
 		let tile_bytes = schedule.shared_values as usize * schedule.element.bytes();
 		for (index, node) in graph.nodes.iter().enumerate() {
 			if !inference && NativePrecision::new(node.precision, node.acc)?.state != node.precision {
-				require(node.block_kind != "recur_body" && recurrent_body_regions(graph, node, rows, false, 0)?.is_none(), format!("{} has no accumulator-width backward kernel for a custom recurrent body in {} yet", node.identity(index), node.precision.label()))?;
+				require(node.block_kind != RECURRENT_BODY && recurrent_body_regions(graph, node, rows, false, 0)?.is_none(), format!("{} has no accumulator-width backward kernel for a custom recurrent body in {} yet", node.identity(index), node.precision.label()))?;
 			}
 			let int_conv = node.op == Primitive::Contraction && node.argument[0] != 0.0 && node.int_bits == 8;
 			if inference && (int_conv || matches!(node.int_bits, 16 | 32)) {
@@ -4595,7 +4595,7 @@ impl NativeModelIr {
 			// They are still plans so their parameters, storage, and adjoints remain
 			// part of the graph, but executing them here would run the body once
 			// outside the recurrence and race the position-local tape.
-			if plan.node.block_kind == "recur_body" {
+			if plan.node.block_kind == RECURRENT_BODY {
 				continue;
 			}
 			if blocked && block != Some(plan.node.block_index) {
@@ -21928,28 +21928,49 @@ impl std::str::FromStr for DieCosts {
 }
 impl DieCosts {
 	/// The seconds die `die` runs `kernel` while it reads and writes `bytes`. A rate
-	/// that names an operation alone holds for the weight formats without their own.
+	/// that leaves out the last parts of a kernel's name holds for each of them that
+	/// has no rate of its own. The nodes of a recurrent body run inside their scan.
 	fn kernel(&self, die: usize, kernel: &str, bytes: f64) -> Result<f64> {
-		let die = &self.dies[die];
-		let operation = || die.rates.get(kernel.split_once(':')?.0);
-		let (fixed, byte) = die.rates.get(kernel).or_else(operation).ok_or_else(|| RecipeError::new(format!("the costs of {} name no rate for {kernel}", die.name)))?;
-		Ok(fixed + bytes * byte)
+		if kernel == RECURRENT_BODY {
+			return Ok(0.0);
+		}
+		let (die, mut name) = (&self.dies[die], kernel);
+		loop {
+			if let Some((fixed, byte)) = die.rates.get(name) {
+				return Ok(fixed + bytes * byte);
+			}
+			name = name.rsplit_once(':').ok_or_else(|| RecipeError::new(format!("the costs of {} name no rate for {kernel}", die.name)))?.0;
+		}
 	}
 	/// The costs of the dies `kept` alone, in that order.
 	fn only(&self, kept: &[usize]) -> Self {
 		Self { dies: kept.iter().map(|die| self.dies[*die].clone()).collect(), links: kept.iter().map(|from| kept.iter().map(|to| self.links[*from][*to]).collect()).collect() }
 	}
 }
-/// The kernel a node runs, as the costs name it: its operation, and the format of
-/// the weights it reads.
+/// The block kind of the nodes a scan runs as its body.
+const RECURRENT_BODY: &str = "recur_body";
+/// The kernel a node runs, as the costs name it: its operation, the format of the
+/// weights it reads, and its arithmetic.
 fn kernel_name(graph: &Graph, index: usize) -> String {
 	let node = &graph.nodes[index];
-	let format = match graph.stored.get(index).and_then(Option::as_ref).map(|weight| weight.format_segments()[0].0) {
-		Some(format) if format.0 != 0 => format.spec().map_or_else(|| quantization(format.0).to_ascii_lowercase(), |spec| spec.codec.quantization().name.to_owned()),
-		_ if node.weights() != 0 => node.precision.label().to_string(),
-		_ => return node.op.name().to_owned(),
-	};
-	format!("{}:{format}", node.op.name())
+	if node.block_kind == RECURRENT_BODY {
+		return RECURRENT_BODY.to_owned();
+	}
+	let (operation, precision) = (node.op.name(), node.precision.label());
+	match graph.stored.get(index).and_then(Option::as_ref).map(|weight| weight.format_segments()[0].0) {
+		Some(format) if format.0 != 0 => format!("{operation}:{}:{precision}", format.spec().map_or_else(|| quantization(format.0).to_ascii_lowercase(), |spec| spec.codec.quantization().name.to_owned())),
+		_ if node.weights() != 0 => format!("{operation}:{precision}:{precision}"),
+		_ => format!("{operation}:{precision}"),
+	}
+}
+/// What makes a node like another one: its kernel, its shapes and its arguments,
+/// but not where it stands.
+fn node_description(graph: &Graph, index: usize) -> String {
+	let mut node = graph.nodes[index].clone();
+	if let Some(body) = node.body_start() {
+		*body = 0.0;
+	}
+	format!("{} {}x{} {}x{} {} {:?};", kernel_name(graph, index), node.input.channels, node.input.length, node.output.channels, node.output.length, node.parameters, node.argument)
 }
 /// The bytes one position of a node reads and writes while it computes `shard` of
 /// it from `weights` stored bytes: its operand, its output, and of a table or a
@@ -22170,11 +22191,7 @@ fn die_items(graph: &Graph) -> Result<Vec<DieItem>> {
 	for (at, item) in items.iter().enumerate() {
 		let (described, members) = blocks.entry(graph.nodes[item.last()].block_index).or_default();
 		for index in &item.nodes {
-			let mut node = graph.nodes[*index].clone();
-			if let Some(body) = node.body_start() {
-				*body = 0.0;
-			}
-			described.push_str(&format!("{} {}x{} {}x{} {} {:?};", kernel_name(graph, *index), node.input.channels, node.input.length, node.output.channels, node.output.length, node.parameters, node.argument));
+			described.push_str(&node_description(graph, *index));
 		}
 		members.push(at);
 	}
@@ -22327,7 +22344,7 @@ impl<'a> Derivation<'a> {
 	fn works(&self, chosen: &[usize]) -> Vec<Vec<DieWork>> {
 		let dies = self.costs.dies.len();
 		// Which dies hold each value, and the bytes each die has sent.
-		let (mut holds, mut sent) = (vec![0_u64; self.graph.nodes.len()], vec![0.0; dies]);
+		let (mut holds, mut sent) = (vec![0_u64; self.graph.nodes.len()], vec![0.0_f64; dies]);
 		let (mut before, mut after) = (Vec::<(usize, usize, DieWork)>::new(), Vec::<(usize, usize, DieWork)>::new());
 		let mut slot = 0;
 		for (at, item) in self.items.iter().enumerate() {
@@ -22408,7 +22425,8 @@ impl<'a> Derivation<'a> {
 						let bytes = value_bytes(&self.graph.nodes[value], rows);
 						steps.push(DieStep::Recv { from, slot, bytes });
 						if add {
-							steps.push(DieStep::Run(self.costs.kernel(die, Primitive::Elementwise.name(), 2.0 * bytes)?));
+							let addition = format!("{}:{}", Primitive::Elementwise.name(), self.graph.nodes[value].precision.label());
+							steps.push(DieStep::Run(self.costs.kernel(die, &addition, 2.0 * bytes)?));
 						}
 					}
 				}
@@ -22525,15 +22543,15 @@ impl<'a> Derivation<'a> {
 					}
 				}
 				DieWork::Send { value, to, slot, rows } => {
-					let node = self.carrier(value, Primitive::Send, local[value], (to, slot), rows, part.parameters.len());
+					let node = die_carrier(&self.graph.nodes[value], Primitive::Send, local[value], (to, slot), rows, part.parameters.len());
 					push_die_node(&mut part, node, None, None);
 				}
 				DieWork::Recv { value, from, slot, rows, add } => {
 					let source = if add || rows.count == 0 { -2 } else { local[value] };
-					let node = self.carrier(value, Primitive::Recv, source, (from, slot), rows, part.parameters.len());
+					let node = die_carrier(&self.graph.nodes[value], Primitive::Recv, source, (from, slot), rows, part.parameters.len());
 					let received = push_die_node(&mut part, node, None, None);
 					if add {
-						let mut sum = self.carrier(value, Primitive::Elementwise, local[value], (0, 0), Run::default(), part.parameters.len());
+						let mut sum = die_carrier(&self.graph.nodes[value], Primitive::Elementwise, local[value], (0, 0), Run::default(), part.parameters.len());
 						let mut program = ScalarProgram(Vec::new());
 						program.op(ScalarOpcode::Add, -1.0, -2.0);
 						(sum.second, sum.program_offset, sum.program_count) = (received, part.programs.len(), program.0.len() / 3);
@@ -22547,13 +22565,12 @@ impl<'a> Derivation<'a> {
 		}
 		Ok(part)
 	}
-	/// A node that carries the value of node `value`, in the arithmetic it is made in.
-	fn carrier(&self, value: usize, op: Primitive, source: i32, (peer, slot): (usize, usize), rows: Run, offset: usize) -> Node {
-		let made = self.graph.nodes[value].clone();
-		let mut argument = [0.0; 9];
-		(argument[0], argument[1]) = (peer as f64, slot as f64);
-		Node { observation: None, op, source, second: source, input: made.output, offset, parameters: 0, argument, program_offset: 0, program_count: 0, storage: 0, packed: false, shard: Shard { rows, terms: Run::default() }, ..made }
-	}
+}
+/// A node that carries the value the node `made` makes, in its arithmetic.
+fn die_carrier(made: &Node, op: Primitive, source: i32, (peer, slot): (usize, usize), rows: Run, offset: usize) -> Node {
+	let mut argument = [0.0; 9];
+	(argument[0], argument[1]) = (peer as f64, slot as f64);
+	Node { observation: None, op, source, second: source, input: made.output, offset, parameters: 0, argument, program_offset: 0, program_count: 0, storage: 0, packed: false, shard: Shard { rows, terms: Run::default() }, ..made.clone() }
 }
 fn push_die_node(part: &mut Graph, node: Node, stored: Option<StoredWeight>, requantize: Option<StoredWeight>) -> i32 {
 	part.nodes.push(node);
@@ -25119,13 +25136,13 @@ fn lower_recur(graph: &mut Graph, parts: &[Block], _total: usize, data: &Prepare
 		body.config = Some(config);
 		for (index, block) in body_parts.iter().enumerate() {
 			body.block_index = index;
-			body.block_kind = "recur_body";
+			body.block_kind = RECURRENT_BODY;
 			lower_block(&mut body, block, parts.len(), data, targets, rows, gpu, config)?;
 		}
 		require(body.output.length == 1, "a recurrent body must preserve one position")?;
 		if body.output.channels != width { lower_project(&mut body, width)?; }
 		for node in &mut body.nodes {
-			node.block_kind = "recur_body";
+			node.block_kind = RECURRENT_BODY;
 			require(node.storage == 0, "recurrent body quantization is not emitted yet")?;
 		}
 		let body_count = body.nodes.len();
@@ -27539,7 +27556,7 @@ impl TapeTiming {
 		let totals = graph.nodes.iter().enumerate().map(|(index, node)| NodeTiming {
 			device: gpu.name.clone(), node: index, block: node.block_index, kind: node.block_kind, op: node.op.name(), operations: 0.0, bytes: 0.0, predicted_seconds: peak.map(|_| 0.0), measured_seconds: 0.0, forwards: 0,
 		}).collect();
-		let measured = graph.nodes.iter().enumerate().filter(|(_, node)| node.block_kind != "recur_body").map(|(index, _)| index).collect();
+		let measured = graph.nodes.iter().enumerate().filter(|(_, node)| node.block_kind != RECURRENT_BODY).map(|(index, _)| index).collect();
 		Ok(Self { work, totals, measured, peak })
 	}
 }
