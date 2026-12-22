@@ -4568,12 +4568,12 @@ mod quantized {
 		Lane,
 	}
 	/// The IR of a value at its spread: a scalar, a vector with an element for each
-	/// group, or for each group a vector of its lanes.
+	/// group, or the vector of the lanes of the group being decoded.
 	#[derive(Clone)]
 	pub(super) enum Lanes {
 		All(String),
 		Groups(String),
-		Each(Vec<String>),
+		Each(String),
 	}
 	/// An integer in every lane: known for each when the generator can compute it,
 	/// else IR and the bits it can fill, 32 or 64. A scalar is an i64 in the IR.
@@ -4583,15 +4583,18 @@ mod quantized {
 		Ir(Lanes, u32),
 	}
 
-	/// Decodes a run of adjacent values at once, 16 lanes to an IR vector. Every
+	/// Decodes one group of 16 adjacent values of a run as an IR vector. Every
 	/// lane's block and its place in that block are known when the IR is generated,
 	/// so the integers a format derives from them are constants, the bytes of
-	/// adjacent lanes come from one load, and what lanes share, such as a block's
-	/// scale or its groups' scales, is computed once for all of them.
+	/// adjacent lanes come from one load, and what the lanes or the groups of a run
+	/// share, such as a block's scale or its groups' scales, is the same IR in every
+	/// group, which the compiler computes once.
 	pub(super) struct LaneQuantOps<'a> {
 		pub(super) inner: &'a mut NativeQuantOps,
-		/// Each lane's block, as the bytes from `%run.base` to it, and the value's place in it.
+		/// Each lane of the run: its block, as the bytes from `%run.base` to it, and the value's place in it.
 		pub(super) lanes: Vec<(u64, u64)>,
+		/// The group being decoded.
+		pub(super) group: usize,
 	}
 	impl LaneQuantOps<'_> {
 		pub(super) const GROUP: usize = 16;
@@ -4624,19 +4627,19 @@ mod quantized {
 				LaneInt::Ir(lanes, _) => Self::spread_of(lanes),
 			}
 		}
-		/// A value at `spread`, each of its vectors written by `part`.
-		fn build(&mut self, spread: Spread, mut part: impl FnMut(&mut Self, usize) -> String) -> Lanes {
+		/// A value at `spread`, written by `part`.
+		fn build(&mut self, spread: Spread, part: impl FnOnce(&mut Self) -> String) -> Lanes {
 			match spread {
-				Spread::All => Lanes::All(part(self, 0)),
-				Spread::Group => Lanes::Groups(part(self, 0)),
-				Spread::Lane => Lanes::Each((0..self.groups()).map(|group| part(self, group)).collect()),
+				Spread::All => Lanes::All(part(self)),
+				Spread::Group => Lanes::Groups(part(self)),
+				Spread::Lane => Lanes::Each(part(self)),
 			}
 		}
 		fn constant(element: &str, values: impl Iterator<Item = String>) -> String {
 			format!("<{}>", values.map(|value| format!("{element} {value}")).collect::<Vec<_>>().join(", "))
 		}
-		/// The operand `value` gives an operation at `spread` for vector `part`.
-		fn operand(&mut self, value: &Lanes, element: &str, spread: Spread, part: usize) -> String {
+		/// The operand `value` gives an operation at `spread`.
+		fn operand(&mut self, value: &Lanes, element: &str, spread: Spread) -> String {
 			let (from, to, width) = (self.ty(Self::spread_of(value), element), self.ty(spread, element), self.width(spread));
 			match value {
 				Lanes::All(name) if spread == Spread::All => name.clone(),
@@ -4645,11 +4648,11 @@ mod quantized {
 					self.inner.instruction(format!("shufflevector {to} {first}, {to} poison, <{width} x i32> zeroinitializer"))
 				}
 				Lanes::Groups(name) if spread == Spread::Group => name.clone(),
-				Lanes::Groups(name) => self.inner.instruction(format!("shufflevector {from} {name}, {from} poison, <{width} x i32> {}", Self::constant("i32", std::iter::repeat_n(part.to_string(), width)))),
-				Lanes::Each(names) => names[part].clone(),
+				Lanes::Groups(name) => self.inner.instruction(format!("shufflevector {from} {name}, {from} poison, <{width} x i32> {}", Self::constant("i32", std::iter::repeat_n(self.group.to_string(), width)))),
+				Lanes::Each(name) => name.clone(),
 			}
 		}
-		fn integer_operand(&mut self, value: &LaneInt, bits: u32, spread: Spread, part: usize) -> String {
+		fn integer_operand(&mut self, value: &LaneInt, bits: u32, spread: Spread) -> String {
 			let element = format!("i{bits}");
 			match value {
 				LaneInt::Known(values) => {
@@ -4657,7 +4660,7 @@ mod quantized {
 					match spread {
 						Spread::All => text(&values[0]),
 						Spread::Group => Self::constant(&element, values.iter().step_by(Self::GROUP).map(text)),
-						Spread::Lane => Self::constant(&element, values[part * Self::GROUP..(part + 1) * Self::GROUP].iter().map(text)),
+						Spread::Lane => Self::constant(&element, values.iter().skip(self.group * Self::GROUP).take(Self::GROUP).map(text)),
 					}
 				}
 				LaneInt::Ir(lanes, have) => {
@@ -4670,11 +4673,10 @@ mod quantized {
 						match lanes {
 							Lanes::All(name) => Lanes::All(resize(self, name)),
 							Lanes::Groups(name) => Lanes::Groups(resize(self, name)),
-							// Only the vector this operand takes.
-							Lanes::Each(names) => return resize(self, &names[part]),
+							Lanes::Each(name) => Lanes::Each(resize(self, name)),
 						}
 					};
-					self.operand(&resized, &element, spread, part)
+					self.operand(&resized, &element, spread)
 				}
 			}
 		}
@@ -4690,16 +4692,16 @@ mod quantized {
 			let spread = Self::spread_int(left).max(Self::spread_int(right));
 			let (_, bits) = Self::bits(&[left, right], spread);
 			let (ty, taken, wide) = (self.ty(spread, &format!("i{bits}")), self.ty(spread, "i1"), self.ty(spread, if spread == Spread::All { "i64" } else { "i32" }));
-			LaneInt::Ir(self.build(spread, |ops, part| {
-				let (left, right) = (ops.integer_operand(left, bits, spread, part), ops.integer_operand(right, bits, spread, part));
+			LaneInt::Ir(self.build(spread, |ops| {
+				let (left, right) = (ops.integer_operand(left, bits, spread), ops.integer_operand(right, bits, spread));
 				let condition = ops.inner.instruction(format!("icmp {predicate} {ty} {left}, {right}"));
 				ops.inner.instruction(format!("zext {taken} {condition} to {wide}"))
 			}), 32)
 		}
-		/// The lanes of vector `part` in which `value` is not zero.
-		fn condition(&mut self, value: &LaneInt, spread: Spread, part: usize) -> String {
+		/// The lanes in which `value` is not zero.
+		fn condition(&mut self, value: &LaneInt, spread: Spread) -> String {
 			let (_, bits) = Self::bits(&[value], spread);
-			let (ty, taken, text) = (self.ty(spread, &format!("i{bits}")), self.ty(spread, "i1"), self.integer_operand(value, bits, spread, part));
+			let (ty, taken, text) = (self.ty(spread, &format!("i{bits}")), self.ty(spread, "i1"), self.integer_operand(value, bits, spread));
 			let zero = if spread == Spread::All { "0" } else { "zeroinitializer" };
 			format!("{taken} {}", self.inner.instruction(format!("icmp ne {ty} {text}, {zero}")))
 		}
@@ -4728,13 +4730,13 @@ mod quantized {
 		/// a table's entries: `read` takes the element's first lane and its index.
 		fn elements(&mut self, element: &str, index: &LaneInt, spread: Spread, mut read: impl FnMut(&mut NativeQuantOps, usize, String) -> String) -> Lanes {
 			let (ty, indices, width) = (self.ty(spread, element), self.ty(spread, "i64"), self.width(spread));
-			self.build(spread, |ops, part| {
-				let text = ops.integer_operand(index, 64, spread, part);
+			self.build(spread, |ops| {
+				let text = ops.integer_operand(index, 64, spread);
 				if spread == Spread::All { return read(&mut *ops.inner, 0, text); }
 				let mut vector = "poison".to_owned();
 				for at in 0..width {
 					let place = ops.inner.instruction(format!("extractelement {indices} {text}, i32 {at}"));
-					let value = read(&mut *ops.inner, if spread == Spread::Group { at * Self::GROUP } else { part * Self::GROUP + at }, place);
+					let value = read(&mut *ops.inner, if spread == Spread::Group { at * Self::GROUP } else { ops.group * Self::GROUP + at }, place);
 					vector = ops.inner.instruction(format!("insertelement {ty} {vector}, {element} {value}, i32 {at}"));
 				}
 				vector
@@ -4744,8 +4746,8 @@ mod quantized {
 		fn spelled(&mut self, value: &LaneInt, bits: u32, element: &str) -> Lanes {
 			let (spread, state) = (Self::spread_int(value), self.state());
 			let (integer, spelled, wide) = (self.ty(spread, &format!("i{bits}")), self.ty(spread, element), self.ty(spread, state));
-			self.build(spread, |ops, part| {
-				let text = ops.integer_operand(value, bits, spread, part);
+			self.build(spread, |ops| {
+				let text = ops.integer_operand(value, bits, spread);
 				let value = ops.inner.instruction(format!("bitcast {integer} {text} to {spelled}"));
 				if element == state { value } else { ops.inner.instruction(format!("fpext {spelled} {value} to {wide}")) }
 			})
@@ -4763,10 +4765,9 @@ mod quantized {
 			let shift = quant_int(self, QuantIntOp::ShiftLeft, place, 3);
 			quant_bits(self, word, shift, 8)
 		}
-		/// The decoded values, a vector for each 16.
-		pub(super) fn finish(&mut self, value: &Lanes) -> Vec<String> {
-			let state = self.state();
-			(0..self.groups()).map(|part| self.operand(value, state, Spread::Lane, part)).collect()
+		/// The decoded values of the group as one vector.
+		pub(super) fn finish(&mut self, value: &Lanes) -> String {
+			self.operand(value, self.state(), Spread::Lane)
 		}
 	}
 	impl QuantOps for LaneQuantOps<'_> {
@@ -4787,8 +4788,8 @@ mod quantized {
 			let spread = Self::spread_int(&left).max(Self::spread_int(&right));
 			let (filled, bits) = Self::bits(&[&left, &right], spread);
 			let ty = self.ty(spread, &format!("i{bits}"));
-			LaneInt::Ir(self.build(spread, |ops, part| {
-				let (left, right) = (ops.integer_operand(&left, bits, spread, part), ops.integer_operand(&right, bits, spread, part));
+			LaneInt::Ir(self.build(spread, |ops| {
+				let (left, right) = (ops.integer_operand(&left, bits, spread), ops.integer_operand(&right, bits, spread));
 				ops.inner.instruction(format!("{} {ty} {left}, {right}", operation.mnemonic()))
 			}), filled)
 		}
@@ -4815,9 +4816,9 @@ mod quantized {
 			let spread = Self::spread_int(&condition).max(Self::spread_int(&yes)).max(Self::spread_int(&no));
 			let (filled, bits) = Self::bits(&[&yes, &no], spread);
 			let ty = self.ty(spread, &format!("i{bits}"));
-			LaneInt::Ir(self.build(spread, |ops, part| {
-				let taken = ops.condition(&condition, spread, part);
-				let (yes, no) = (ops.integer_operand(&yes, bits, spread, part), ops.integer_operand(&no, bits, spread, part));
+			LaneInt::Ir(self.build(spread, |ops| {
+				let taken = ops.condition(&condition, spread);
+				let (yes, no) = (ops.integer_operand(&yes, bits, spread), ops.integer_operand(&no, bits, spread));
 				ops.inner.instruction(format!("select {taken}, {ty} {yes}, {ty} {no}"))
 			}), filled)
 		}
@@ -4828,8 +4829,8 @@ mod quantized {
 			let (spread, bits) = (Self::spread_int(&value), u32::from(bits));
 			let (filled, wide) = Self::bits(&[&value], spread);
 			let (from, to) = (self.ty(spread, &format!("i{bits}")), self.ty(spread, &format!("i{wide}")));
-			LaneInt::Ir(self.build(spread, |ops, part| {
-				let text = ops.integer_operand(&value, bits, spread, part);
+			LaneInt::Ir(self.build(spread, |ops| {
+				let text = ops.integer_operand(&value, bits, spread);
 				if wide == bits { text } else { ops.inner.instruction(format!("sext {from} {text} to {to}")) }
 			}), filled)
 		}
@@ -4845,10 +4846,10 @@ mod quantized {
 				LaneInt::Known(offsets) => {
 					let places = offsets.iter().zip(&blocks).map(|(offset, block)| block + offset).collect::<Vec<_>>();
 					let spread = Self::spread(&places);
-					(spread, self.build(spread, |ops, part| match spread {
+					(spread, self.build(spread, |ops| match spread {
 						Spread::All => read(&mut *ops.inner, places[0].to_string()),
 						Spread::Group => ops.gather(bits, &places.iter().copied().step_by(Self::GROUP).collect::<Vec<_>>()),
-						Spread::Lane => ops.gather(bits, &places[part * Self::GROUP..(part + 1) * Self::GROUP]),
+						Spread::Lane => ops.gather(bits, &places[ops.group * Self::GROUP..(ops.group + 1) * Self::GROUP]),
 					}))
 				}
 				LaneInt::Ir(..) => {
@@ -4862,8 +4863,8 @@ mod quantized {
 			let wide = if spread == Spread::All { 64 } else { filled };
 			if wide == bits { return LaneInt::Ir(loaded, filled); }
 			let (from, to) = (self.ty(spread, &element), self.ty(spread, &format!("i{wide}")));
-			LaneInt::Ir(self.build(spread, |ops, part| {
-				let text = ops.operand(&loaded, &element, spread, part);
+			LaneInt::Ir(self.build(spread, |ops| {
+				let text = ops.operand(&loaded, &element, spread);
 				ops.inner.instruction(format!("zext {from} {text} to {to}"))
 			}), filled)
 		}
@@ -4901,8 +4902,8 @@ mod quantized {
 		fn number(&mut self, value: Self::Int, signed: bool) -> Self::Value {
 			let spread = Self::spread_int(&value);
 			let (from, to, cast) = (self.ty(spread, "i32"), self.ty(spread, self.state()), if signed { "sitofp" } else { "uitofp" });
-			self.build(spread, |ops, part| {
-				let text = ops.integer_operand(&value, 32, spread, part);
+			self.build(spread, |ops| {
+				let text = ops.integer_operand(&value, 32, spread);
 				ops.inner.instruction(format!("{cast} {from} {text} to {to}"))
 			})
 		}
@@ -4917,25 +4918,25 @@ mod quantized {
 			};
 			let (spread, state) = (Self::spread_of(&left).max(Self::spread_of(&right)), self.state());
 			let ty = self.ty(spread, state);
-			self.build(spread, |ops, part| {
-				let (left, right) = (ops.operand(&left, state, spread, part), ops.operand(&right, state, spread, part));
+			self.build(spread, |ops| {
+				let (left, right) = (ops.operand(&left, state, spread), ops.operand(&right, state, spread));
 				ops.inner.instruction(format!("{name} contract {ty} {left}, {right}"))
 			})
 		}
 		fn select_value(&mut self, condition: Self::Int, yes: Self::Value, no: Self::Value) -> Self::Value {
 			let (spread, state) = (Self::spread_int(&condition).max(Self::spread_of(&yes)).max(Self::spread_of(&no)), self.state());
 			let ty = self.ty(spread, state);
-			self.build(spread, |ops, part| {
-				let taken = ops.condition(&condition, spread, part);
-				let (yes, no) = (ops.operand(&yes, state, spread, part), ops.operand(&no, state, spread, part));
+			self.build(spread, |ops| {
+				let taken = ops.condition(&condition, spread);
+				let (yes, no) = (ops.operand(&yes, state, spread), ops.operand(&no, state, spread));
 				ops.inner.instruction(format!("select {taken}, {ty} {yes}, {ty} {no}"))
 			})
 		}
 		fn signed(&mut self, magnitude: Self::Value, sign: Self::Int) -> Self::Value {
 			let (spread, state) = (Self::spread_of(&magnitude), self.state());
 			let ty = self.ty(spread, state);
-			let negative = self.build(spread, |ops, part| {
-				let text = ops.operand(&magnitude, state, spread, part);
+			let negative = self.build(spread, |ops| {
+				let text = ops.operand(&magnitude, state, spread);
 				ops.inner.instruction(format!("fneg {ty} {text}"))
 			});
 			self.select_value(sign, negative, magnitude)
@@ -8341,15 +8342,14 @@ impl NativeModelIr {
 		let run = dot_run(block);
 		let mut operations = NativeQuantOps { globals: String::new(), ir: String::new(), backend: Backend::Cpu, precision, suffix: suffix.to_owned(), next: 0 };
 		operations.ir.push_str(&format!("%run.row.start = mul i64 %row, %length\n%run.index = add i64 %run.row.start, %k\n%run.block = udiv i64 %run.index, {block}\n%run.offset = mul i64 %run.block, {stride}\n%run.base = getelementptr inbounds i8, ptr %matrix, i64 %run.offset\n"));
-		let vectors = {
-			let mut lanes = LaneQuantOps { inner: &mut operations, lanes: (0..run).map(|value| ((value / block * stride) as u64, (value % block) as u64)).collect() };
-			let value = native.decode(&mut lanes);
-			lanes.finish(&value)
-		};
-		let lanes = LaneQuantOps::GROUP;
-		for (part, values) in vectors.iter().enumerate() {
-			let address = operations.instruction(format!("getelementptr {state}, ptr %out, i32 {}", part * lanes));
-			operations.ir.push_str(&format!("store <{lanes} x {state}> {values}, ptr {address}, align {}\n", alignment(state)));
+		let lanes = (0..run).map(|value| ((value / block * stride) as u64, (value % block) as u64)).collect::<Vec<_>>();
+		let width = LaneQuantOps::GROUP;
+		for group in 0..run / width {
+			let mut group_lanes = LaneQuantOps { inner: &mut operations, lanes: lanes.clone(), group };
+			let decoded = native.decode(&mut group_lanes);
+			let values = group_lanes.finish(&decoded);
+			let address = operations.instruction(format!("getelementptr {state}, ptr %out, i32 {}", group * width));
+			operations.ir.push_str(&format!("store <{width} x {state}> {values}, ptr {address}, align {}\n", alignment(state)));
 		}
 		if precision.model != precision.state {
 			operations.ir.push_str(&format!("br label %round\nround:\n%round.j = phi i32 [ 0, %entry ], [ %round.next, %round ]\n%round.ptr = getelementptr {state}, ptr %out, i32 %round.j\n%round.value = load {state}, ptr %round.ptr, align {align}\n%round.model = call {ty} @recipe.model.from.state{suffix}({state} %round.value)\n%round.state = call {state} @recipe.decode{suffix}({ty} %round.model)\nstore {state} %round.state, ptr %round.ptr, align {align}\n%round.next = add i32 %round.j, 1\n%round.more = icmp ult i32 %round.next, {run}\nbr i1 %round.more, label %round, label %done\ndone:\n", align = alignment(state)));
