@@ -5,7 +5,7 @@
 #[allow(dead_code)]
 #[path = "build.rs"]
 mod native_build;
-use native_build::{encoding, fp8};
+use native_build::{IQ4, encoding, fp8};
 mod reference;
 pub use reference::{LogitBounds, LogitComparison, PositionBucket, PositionDelta, Spread};
 mod program_ir {
@@ -15373,7 +15373,6 @@ fn k_scale(metadata: &[u8], block: usize) -> (u8, u8) {
 		((metadata[block + 4] & 15) | (metadata[block - 4] >> 6) << 4, (metadata[block + 4] >> 4) | (metadata[block] >> 6) << 4)
 	}
 }
-const IQ4: [i8; 16] = [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113];
 const IQ3_XXS: [u16; 256] = [
 	0, 2, 4, 9, 11, 15, 16, 18, 25, 34, 59, 61, 65, 67, 72, 74, 81, 85, 88, 90, 97, 108, 120, 128, 130, 132, 137, 144, 146, 153, 155, 159, 169, 175, 189, 193, 199, 200, 202, 213, 248, 267, 287,
 	292, 303, 315, 317, 321, 327, 346, 362, 413, 436, 456, 460, 462, 483, 497, 513, 515, 520, 522, 529, 531, 536, 538, 540, 551, 552, 576, 578, 585, 592, 594, 641, 643, 648, 650, 657, 664, 698,
