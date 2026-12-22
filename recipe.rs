@@ -16188,12 +16188,16 @@ enum StoredSegment {
 	/// `count` pieces of `length` mapped bytes, `pitch` apart from `at`: one
 	/// die's rows or inputs of every row of a split weight.
 	Strided { mapping: Arc<gguf::Mapping>, at: usize, length: usize, pitch: usize, count: usize },
+	/// `length` bytes from `at` of a buffer the weight holder keeps in machine
+	/// RAM, which the view keeps mapped.
+	#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+	Held(Arc<Buffer>, usize, usize),
 }
 impl StoredSegment {
 	fn length(&self) -> usize {
 		match self {
 			Self::Owned(bytes) => bytes.len(),
-			Self::Mapped(_, _, length) | Self::Absent(length) => *length,
+			Self::Mapped(_, _, length) | Self::Held(_, _, length) | Self::Absent(length) => *length,
 			Self::Strided { length, count, .. } => length * count,
 		}
 	}
@@ -16202,6 +16206,7 @@ impl StoredSegment {
 		let (bytes, at, length, pitch, count): (&[u8], usize, usize, usize, usize) = match self {
 			Self::Owned(bytes) => (bytes, 0, bytes.len(), 0, 1),
 			Self::Mapped(mapping, at, length) => (mapping.bytes(), *at, *length, 0, 1),
+			Self::Held(buffer, at, length) => (buffer.machine_bytes(), *at, *length, 0, 1),
 			Self::Absent(_) => (&[], 0, 0, 0, 0),
 			Self::Strided { mapping, at, length, pitch, count } => (mapping.bytes(), *at, *length, *pitch, *count),
 		};
@@ -16275,6 +16280,7 @@ impl StoredBytes {
 			parts.push(match run {
 				StoredSegment::Owned(bytes) => StoredSegment::Owned(bytes[offset..offset + count].to_vec()),
 				StoredSegment::Mapped(mapping, base, _) => StoredSegment::Mapped(mapping.clone(), base + offset, count),
+				StoredSegment::Held(buffer, base, _) => StoredSegment::Held(buffer.clone(), base + offset, count),
 				StoredSegment::Absent(_) => StoredSegment::Absent(count),
 				StoredSegment::Strided { mapping, at, length, pitch, .. } => {
 					// Each piece the range touches becomes its own mapped run.
@@ -22273,8 +22279,7 @@ impl Placed {
 		self.tapes.iter().flatten().flat_map(|tape| tape.timing.lock().map(|timing| timing.totals.iter().filter(|total| total.forwards != 0).cloned().collect::<Vec<_>>()).unwrap_or_default()).collect()
 	}
 	pub fn residency(&self) -> Vec<WeightResidency> {
-		// A lease counts from its last use, so weights in use expire no earlier than a whole TTL from now.
-		self.tapes.iter().flatten().map(|tape| WeightResidency { expires: tape.weights.retention().map_or(0, |ttl| tape.residency.expires.max(unix_now().saturating_add(ttl))), ..tape.residency.clone() }).collect()
+		self.tapes.iter().flatten().flat_map(|tape| std::iter::once(tape.residency.in_use(&tape.weights)).chain(tape.lookups.iter().filter_map(|lookup| lookup.held.as_ref()).map(|(residency, buffer)| residency.in_use(buffer)))).collect()
 	}
 	fn take_tensors(&self) -> Result<Vec<TensorObservation>> {
 		let mut tensors = Vec::new();
@@ -23457,6 +23462,7 @@ fn requantize_bound(graph: &mut Graph, index: usize, format: StorageFormat, conf
 	// of the same file bytes into the same format.
 	let key = (format.0, weight.count, weight.bytes.0.iter().map(|run| match run {
 		StoredSegment::Mapped(mapping, at, length) => (Arc::as_ptr(mapping) as usize, *at, *length, 0, 1),
+		StoredSegment::Held(buffer, at, length) => (Arc::as_ptr(buffer) as usize, *at, *length, 0, 1),
 		StoredSegment::Owned(bytes) => (bytes.as_ptr() as usize, 0, bytes.len(), 0, 1),
 		StoredSegment::Absent(length) => (0, 0, *length, 0, 1),
 		StoredSegment::Strided { mapping, at, length, pitch, count } => (Arc::as_ptr(mapping) as usize, *at, *length, *pitch, *count),
@@ -25541,6 +25547,50 @@ fn stored_graph(graph: &Graph, model: &Model, data: &Data, scale: Option<TargetS
 	let artifact = bundle::artifact_key(model, &schema, precision, graph, target);
 	bundle::StoredGraph { graph: graph.clone(), model: model.clone(), precision, inputs, outputs, norm_mean, norm_scale, target_min, target_span, bn_stats: Vec::new(), artifact }
 }
+impl Buffer {
+	/// The bytes of a buffer in machine RAM.
+	fn machine_bytes(&self) -> &[u8] {
+		unsafe { std::slice::from_raw_parts(self.pointer as *const u8, self.bytes) }
+	}
+}
+/// Weights without an expiry end with the power alone: the signals that end a
+/// session pass their holder by, and a machine short of RAM ends another process
+/// first where the system lets the holder ask for that.
+#[cfg(target_os = "linux")]
+fn outlast_session() {
+	extern "C" fn pass(_: i32) {}
+	static ASKED: std::sync::Once = std::sync::Once::new();
+	ASKED.call_once(|| {
+		for number in [1, 2, 15] {
+			unsafe { signal(number, pass) };
+		}
+		const SCORE: &str = "/proc/self/oom_score_adj";
+		if let Err(error) = fs::write(SCORE, "-1000") {
+			eprintln!("{SCORE} stays {}: {error}", fs::read_to_string(SCORE).unwrap_or_default().trim());
+		}
+	});
+}
+/// The lookup table `stored` in the memory of the machine's weight holder: its rows
+/// never wait for the disk or the network mount of its file, and the next run
+/// finds them there. The lease ends with the last view of the table.
+#[cfg(target_os = "linux")]
+fn hold_table(stored: StoredWeight, source: Option<&RetainedSource>) -> Result<(StoredWeight, Option<(WeightResidency, Arc<Buffer>)>)> {
+	let Some(source) = source else { return Ok((stored, None)) };
+	let bytes = stored.bytes.len();
+	let key = hex(&sha256(format!("table content {} bytes {bytes}\n{}", hex(&source.digest), stored_identity(&stored, source)).as_bytes()));
+	let Acquired { mut weights, mut residency } = hold_bytes(shared_cpu_device()?, &key, bytes, source)?;
+	if residency.outcome == "created" {
+		weights.write_runs(0, &stored.bytes)?;
+		(residency.read_bytes, residency.uploaded_bytes) = (bytes, bytes);
+		weights.commit()?;
+	}
+	let buffer = Arc::new(weights);
+	Ok((StoredWeight { bytes: StoredBytes(Arc::new(vec![StoredSegment::Held(buffer.clone(), 0, bytes)])), ..stored }, Some((residency, buffer))))
+}
+#[cfg(not(target_os = "linux"))]
+fn hold_table(stored: StoredWeight, _source: Option<&RetainedSource>) -> Result<(StoredWeight, Option<(WeightResidency, Arc<Buffer>)>)> {
+	Ok((stored, None))
+}
 /// A host-gathered table of one lookup node: the rows every token addresses are
 /// decoded on the host and staged in the node's context as [row][position][channel]
 /// for the positions a forward writes.
@@ -25552,6 +25602,8 @@ struct HostLookup {
 	table: StoredWeight,
 	width: usize,
 	length: usize,
+	/// What the table cost and the buffer it lies in, when the weight holder keeps it.
+	held: Option<(WeightResidency, Arc<Buffer>)>,
 }
 struct NativeTape {
 	observations: u8,
@@ -25917,13 +25969,14 @@ impl NativeTape {
 			}
 			if node.op == Primitive::Lookup {
 				let table = graph.stored.get(index).and_then(Option::as_ref).ok_or_else(|| RecipeError::new("per-layer embedding table is absent"))?.clone();
+				let (table, held) = hold_table(table, source.filter(|_| inference))?;
 				// A position reads a few scattered rows of a table far larger than the
 				// machine's memory: each read takes only its own page from the disk.
 				table.bytes.scattered();
 				let words = graph.programs.get(node.program_offset..node.program_offset + node.program_count * 3).ok_or_else(|| RecipeError::new("per-layer embedding hash is absent"))?;
 				require(node.output.length == positions, format!("per-layer embedding reads {} positions of {positions} ids", node.output.length))?;
 				require(token_count == rows * positions, format!("per-layer embedding reads {} ids for {rows} rows of {positions} positions, received {token_count}", rows * positions))?;
-				lookups.push(HostLookup { context: layout.contexts[index], precision: node.precision, hash: RowHash::from_words(words)?, table, width: node.argument[1] as usize, length: node.output.length });
+				lookups.push(HostLookup { context: layout.contexts[index], precision: node.precision, hash: RowHash::from_words(words)?, table, width: node.argument[1] as usize, length: node.output.length, held });
 			}
 		}
 		let context_resets = layout.context_resets.clone();
@@ -28426,7 +28479,7 @@ fn stored_identity(weight: &StoredWeight, source: &RetainedSource) -> String {
 			StoredSegment::Mapped(mapping, at, length) => shard(mapping).map(|shard| format!("file {shard} {at} {length}\n")),
 			StoredSegment::Strided { mapping, at, length, pitch, count } => shard(mapping).map(|shard| format!("file {shard} {at} {length} {pitch} {count}\n")),
 			StoredSegment::Absent(length) => Some(format!("absent {length}\n")),
-			StoredSegment::Owned(_) => None,
+			StoredSegment::Owned(_) | StoredSegment::Held(..) => None,
 		};
 		text.push_str(&place.unwrap_or_else(|| {
 			let mut hash = Sha256::new();
@@ -28453,11 +28506,16 @@ pub(crate) struct RetainedSource {
 	ttl: u64,
 	split: (String, String),
 }
+/// The lease, in seconds, of weights that stay until the machine loses its power.
+const LASTING: u64 = u64::MAX;
 fn retained_source(file: &Gguf) -> Result<Option<RetainedSource>> {
-	let Some(minutes) = std::env::var("RECIPE_TTL").ok().map(|value| value.parse::<u64>().map_err(|_| RecipeError::new("--ttl must be a non-negative whole number of minutes"))).transpose()? else {
-		return Ok(None);
+	let Ok(lease) = std::env::var("RECIPE_TTL") else { return Ok(None) };
+	let ttl = if lease == "forever" {
+		LASTING
+	} else {
+		let minutes = lease.parse::<u64>().map_err(|_| RecipeError::new("--ttl must be a whole number of minutes or forever"))?;
+		minutes.checked_mul(60).ok_or_else(|| RecipeError::new("--ttl is too large"))?
 	};
-	let ttl = minutes.checked_mul(60).ok_or_else(|| RecipeError::new("--ttl is too large"))?;
 	#[cfg(target_os = "linux")]
 	let (digest, name) = source_digest(&file.paths, &retained_root()?)?;
 	#[cfg(not(target_os = "linux"))]
@@ -28485,10 +28543,18 @@ pub struct WeightResidency {
 	pub converted_bytes: usize,
 	/// Bytes copied into the weight buffer in this invocation.
 	pub uploaded_bytes: usize,
-	/// Unix seconds before which the retained weight buffer does not expire, or zero when it is private.
+	/// Unix seconds before which the retained weight buffer does not expire, zero when it is
+	/// private, and the largest number when it stays until the machine loses its power.
 	pub expires: u64,
 	/// Expired or superseded weight buffers removed by this invocation.
 	pub released: usize,
+}
+impl WeightResidency {
+	/// The state of weights in use in `buffer`. A lease counts from its last use, so they
+	/// expire no earlier than a whole TTL from now.
+	fn in_use(&self, buffer: &Buffer) -> Self {
+		Self { expires: buffer.retention().map_or(0, |ttl| self.expires.max(unix_now().saturating_add(ttl))), ..self.clone() }
+	}
 }
 /// One buffer of weights and the residency decision that produced it.
 struct Acquired {
@@ -28645,9 +28711,10 @@ fn join_counts<'a>(counts: impl IntoIterator<Item = &'a usize>) -> String {
 /// rule are the same code for both.
 ///
 /// A connection is a lease. The holder keeps a buffer while a connection that asked
-/// for it is open, and for that connection's TTL after it ends. A call that asks for
-/// a buffer another call is loading waits for it, and loads it itself when the other
-/// call ends before it is done. A request is one line that starts with this word:
+/// for it is open, and for that connection's TTL in seconds after it ends, or for good
+/// when that is the largest number. A call that asks for a buffer another call is
+/// loading waits for it, and loads it itself when the other call ends before it is
+/// done. A request is one line that starts with this word:
 /// 	acquire KEY BYTES TTL SOURCE CONTENT SPLIT-KEY SPLIT
 /// 		answers created|reused HANDLE IDENTITY SECONDS-LEFT RELEASED
 /// 	loaded, release
@@ -29048,6 +29115,9 @@ impl Holder {
 			if !held.loaded {
 				held.loader = Some(client.id);
 			}
+			if held.loaded && lease.ttl == LASTING {
+				outlast_session();
+			}
 			lease.answered = true;
 			let left = held.expires.map_or(u64::MAX, |expires| expires.saturating_duration_since(Instant::now()).as_secs());
 			// A client that is gone by now is heard of in the next round.
@@ -29148,6 +29218,9 @@ impl Holder {
 				match self.weights.get_mut(key) {
 					Some(held) if held.loader == Some(client.id) => (held.loader, held.loaded) = (None, true),
 					_ => return Err(RecipeError::new("this connection loads no weights")),
+				}
+				if client.lease.as_ref().is_some_and(|lease| lease.ttl == LASTING) {
+					outlast_session();
 				}
 				Ok(None)
 			}

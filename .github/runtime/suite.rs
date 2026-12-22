@@ -408,6 +408,16 @@ fn check_wide(report: &mut Report, work: &Path, one: &str, splits: &[(&'static s
 	std::fs::remove_file(work.join("wide.gguf")).expect("cannot remove the wide checkpoint");
 }
 
+fn embedding_math() -> PleMath {
+	PleMath {
+		key_norm: BlockNormalization::Rms,
+		query_norm: BlockNormalization::Rms,
+		output_norm: BlockNormalization::Rms,
+		gate: PleGate::signed_root_sigmoid(1e-6, true),
+		convolution: Activation::Silu,
+	}
+}
+
 fn script_dependencies(work: &Path, report: &mut Report) {
 	let binary = environment("RECIPE_BINARY");
 	let source = work.join("dependencies.rs");
@@ -984,16 +994,18 @@ fn write_held_checkpoint(path: &Path, factor: f32) {
 fn place_held_weights() {
 	let arguments = std::env::args().collect::<Vec<_>>();
 	println!("process {}", std::process::id());
+	let file = recipe.gguf(&arguments[2]);
 	let model = recipe.model().no(bias).embed(HELD_ROWS, HELD_WIDTH).fp(32);
-	let model = match arguments[3].as_str() {
-		"scaled" => model.layer(HELD_ROWS).fp(32).scale(2.0).fp(32),
-		"narrow" => model.layer(HELD_ROWS).fp(16),
-		"divided" => split_model(),
-		_ => model.layer(HELD_ROWS).fp(32),
+	let (model, rows) = match arguments[3].as_str() {
+		"scaled" => (model.layer(HELD_ROWS).fp(32).scale(2.0).fp(32), HELD_ROWS),
+		"narrow" => (model.layer(HELD_ROWS).fp(16), HELD_ROWS),
+		"divided" => (split_model(), HELD_ROWS),
+		"lookup" => (recipe.model().no(bias).embed(2, 1).fp(64).ple(&file.ngram()).ple_math(embedding_math()).fp(64).layer(2).fp(64), 2),
+		_ => (model.layer(HELD_ROWS).fp(32), HELD_ROWS),
 	};
-	let placed = recipe.gguf(&arguments[2]).place(&model, 1, &[]);
+	let placed = file.place(&model, 1, &[]);
 	let compute = || {
-		let output = (0..HELD_ROWS).flat_map(|row| placed.infer(&[row as f64])).collect::<Vec<_>>();
+		let output = (0..rows).flat_map(|row| placed.infer(&[row as f64])).collect::<Vec<_>>();
 		println!("output {:016x}", prediction_bits(&output).iter().fold(0xcbf2_9ce4_8422_2325_u64, |digest, bits| (digest ^ bits).wrapping_mul(0x100_0000_01b3)));
 	};
 	for weights in placed.residency() {
@@ -1116,6 +1128,8 @@ fn held_first_output(call: &mut std::process::Child) -> String {
 }
 #[cfg(target_os = "linux")]
 fn held_signal(process: i32, signal: i32) {
+	// Zero and negative numbers name groups of processes, the suite's own among them.
+	assert!(process > 0, "a call named no process to signal");
 	unsafe extern "C" { fn kill(process: i32, signal: i32) -> i32; }
 	assert_eq!(unsafe { kill(process, signal) }, 0, "cannot signal process {process}");
 }
@@ -1128,6 +1142,34 @@ fn held_until(seconds: f64, mut condition: impl FnMut() -> bool) -> bool {
 		std::thread::sleep(std::time::Duration::from_millis(1));
 	}
 	false
+}
+
+/// Weights and a lookup table that stay for good, with `--ttl forever`: neither a killed
+/// call nor the signals that end a session take them away.
+#[cfg(target_os = "linux")]
+fn check_lasting_weights(report: &mut Report, work: &Path) {
+	const KILL: i32 = 9;
+	let home = HeldHome::new(work.join("held-forever"));
+	let path = work.join("held-lookup.gguf");
+	write_stepper_checkpoint(&path, 1, 0.0, 0.0);
+	let start = |hold: bool| {
+		let mut command = home.command(&std::env::current_exe().expect("cannot locate the suite"), None);
+		command.env("RECIPE_TTL", "forever").arg("--weights").arg(&path).arg("lookup").args(hold.then_some("hold"));
+		command.spawn().expect("cannot start a call with a lasting lease")
+	};
+	let alone = home.call(None, &path, "lookup");
+	assert!(alone.succeeded && alone.outputs.len() == 1, "a call without a TTL failed: {alone:?}");
+	let output = alone.outputs[0].clone();
+	let created = held_result(start(false));
+	let mut killed = start(true);
+	held_first_output(&mut killed);
+	held_signal(killed.id() as i32, KILL);
+	killed.wait().expect("cannot collect the killed call");
+	for hangup_interrupt_terminate in [1, 2, 15] { held_signal(created.holder, hangup_interrupt_terminate); }
+	let after = held_result(start(false));
+	report.record("weights_and_tables_stay_for_good", created.created(&output) && created.identity.split('+').count() == 2 && after.reused(&created.identity, &output) && after.holder == created.holder,
+		format!("first: {}; after a killed call and three signals: {}", created.summary(), after.summary()));
+	held_signal(created.holder, KILL);
 }
 
 /// Weights that stay between calls with `--ttl`. Every call is a process of its own, and
@@ -1288,6 +1330,7 @@ fn main() {
 	#[cfg(target_os = "linux")]
 	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "weights") {
 		check_weight_holder(&mut report, &work, &root.join("suite.rs"));
+		check_lasting_weights(&mut report, &work);
 		let failed = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect::<Vec<_>>();
 		write_document(&evidence, &format!("{{\"schema\":\"recipe-weights/1\",\"executed\":{},\"failed\":{}}}", report.checks.len(), failed.len()));
 		assert!(failed.is_empty(), "weight holder checks failed: {failed:?}");
@@ -1538,14 +1581,7 @@ fn main() {
 	let table = file.ngram();
 	let gate = layer(1).fp(64).silu().fp(64);
 	let up = layer(1).fp(64);
-	let embedding_math = PleMath {
-		key_norm: BlockNormalization::Rms,
-		query_norm: BlockNormalization::Rms,
-		output_norm: BlockNormalization::Rms,
-		gate: PleGate::signed_root_sigmoid(1e-6, true),
-		convolution: Activation::Silu,
-	};
-	let stream = recipe.model().no(bias).embed(2, 1).fp(64).ple(&table).ple_math(embedding_math).fp(64);
+	let stream = recipe.model().no(bias).embed(2, 1).fp(64).ple(&table).ple_math(embedding_math()).fp(64);
 	let stepped_model = stream.res([attn(1).fp(64)]).fp(64).res([(gate * up).fp(64), layer(1).fp(64)]).fp(64).layer(2).fp(64);
 	let placed = file.place(&stepped_model, 160, &[]);
 	let memory = placed.memory();
@@ -1591,6 +1627,8 @@ fn main() {
 	}
 	#[cfg(target_os = "linux")]
 	check_weight_holder(&mut report, &work, &root.join("suite.rs"));
+	#[cfg(target_os = "linux")]
+	check_lasting_weights(&mut report, &work);
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);

@@ -1,6 +1,6 @@
 use std::{fs, io::Write, path::Path, path::PathBuf, process::{Command, Stdio}};
 
-const USAGE: &str = "usage: recipe [run] <source.rs> [--device <[node:]device[.device...]>] [--cfg <precision table>] [--ctx <positions>] [--ttl <minutes>] [-p <text>] [export]\n\trecipe stats|keys <file.gguf>\n\trecipe schema probe <dataset>\n\trecipe schema check <proposal.json> <answers.json> <schema.json> --jev <http://127.0.0.1:port/path> [--model <name>]\n\trecipe schema finalize <proposal.json> <answers.json> <schema.json>";
+const USAGE: &str = "usage: recipe [run] <source.rs> [--device <[node:]device[.device...]>] [--cfg <precision table>] [--ctx <positions>] [--ttl <minutes|forever>] [-p <text>] [export]\n\trecipe stats|keys <file.gguf>\n\trecipe schema probe <dataset>\n\trecipe schema check <proposal.json> <answers.json> <schema.json> --jev <http://127.0.0.1:port/path> [--model <name>]\n\trecipe schema finalize <proposal.json> <answers.json> <schema.json>";
 
 fn invalid(message: &str) -> ! {
 	eprintln!("{message}");
@@ -270,7 +270,7 @@ fn main() {
 		if matches!(argument.as_str(), "--help" | "-h") { println!("{USAGE}"); return; }
 		if argument == "--ttl" {
 			let value = arguments.next().unwrap_or_else(|| invalid(USAGE));
-			if value.parse::<u64>().is_err() { invalid("--ttl must be a non-negative whole number of minutes"); }
+			if value != "forever" && value.parse::<u64>().is_err() { invalid("--ttl must be a whole number of minutes or forever"); }
 			if settings.iter().any(|(name, _)| name == "RECIPE_TTL") { invalid("--ttl may be specified only once"); }
 			settings.push(("RECIPE_TTL".to_owned(), value));
 			continue;
