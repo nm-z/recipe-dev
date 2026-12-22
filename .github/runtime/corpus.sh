@@ -28,6 +28,9 @@ qwen3-0.6b-q4	unsloth/Qwen3-0.6B-GGUF	Qwen3-0.6B-Q4_K_M.gguf	ac2d97712095a558e31
 qwen3-0.6b-q8	unsloth/Qwen3-0.6B-GGUF	Qwen3-0.6B-Q8_0.gguf	e150ed544dfe6016930c026a93913a5e3184181ebfe6ab2223ae01dd0491784c
 gemma-3-1b-q4	ggml-org/gemma-3-1b-it-GGUF	gemma-3-1b-it-Q4_K_M.gguf	8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135
 gemma-3-1b-q8	ggml-org/gemma-3-1b-it-GGUF	gemma-3-1b-it-Q8_0.gguf	b205840c5dcef55078e37d344677869a714ffd42a4ae448c48dcfb52e4bb10d5
+qwen3.5-0.8b-q4	unsloth/Qwen3.5-0.8B-GGUF	Qwen3.5-0.8B-Q4_K_M.gguf	bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517
+qwen3.5-0.8b-q8	unsloth/Qwen3.5-0.8B-GGUF	Qwen3.5-0.8B-Q8_0.gguf	0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c
+gemma-4-e2b-q4	unsloth/gemma-4-E2B-it-GGUF	gemma-4-E2B-it-Q4_K_M.gguf	740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8
 phi-3.5-mini-q4	bartowski/Phi-3.5-mini-instruct-GGUF	Phi-3.5-mini-instruct-Q4_K_M.gguf	e4165e3a71af97f1b4820da61079826d8752a2088e313af0c7d346796c38eff5
 phi-3.5-mini-q8	bartowski/Phi-3.5-mini-instruct-GGUF	Phi-3.5-mini-instruct-Q8_0.gguf	76fbf02f6fe92af57dbd818409bc8a0240026f1f3609bb405c3be94c973fb823
 mistral-7b-q4	bartowski/Mistral-7B-Instruct-v0.3-GGUF	Mistral-7B-Instruct-v0.3-Q4_K_M.gguf	1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6
