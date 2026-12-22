@@ -3265,6 +3265,9 @@ fn interleave_rows(bytes: &[u8], rows: usize, row_bytes: usize, lanes: usize, st
 	}
 	interleaved
 }
+/// The tile values the CPU kernel `packed_window_body` lays out: 32 staged columns,
+/// four rows of decoded weights and the sums of 1024 rows at 32 positions.
+const PACKED_WINDOW_VALUES: usize = 36 * 528 + 32 * 1024;
 /// The adjacent stored weights one lane decodes and dots at a time in a packed
 /// matrix-vector product: a whole block, so the lane reads each block once with
 /// wide loads, or 32 values of smaller blocks.
@@ -3443,6 +3446,37 @@ mod quantized {
 		And,
 		Or,
 		Xor,
+	}
+	impl QuantIntOp {
+		fn mnemonic(self) -> &'static str {
+			match self {
+				QuantIntOp::Add => "add",
+				QuantIntOp::Subtract => "sub",
+				QuantIntOp::Multiply => "mul",
+				QuantIntOp::Divide => "udiv",
+				QuantIntOp::Remainder => "urem",
+				QuantIntOp::ShiftLeft => "shl",
+				QuantIntOp::ShiftRight => "lshr",
+				QuantIntOp::And => "and",
+				QuantIntOp::Or => "or",
+				QuantIntOp::Xor => "xor",
+			}
+		}
+		/// The result of the operation on known integers, where it has one.
+		fn fold(self, left: u64, right: u64) -> Option<u64> {
+			match self {
+				QuantIntOp::Add => Some(left.wrapping_add(right)),
+				QuantIntOp::Subtract => Some(left.wrapping_sub(right)),
+				QuantIntOp::Multiply => Some(left.wrapping_mul(right)),
+				QuantIntOp::Divide => left.checked_div(right),
+				QuantIntOp::Remainder => left.checked_rem(right),
+				QuantIntOp::ShiftLeft => (right < 64).then(|| left << right),
+				QuantIntOp::ShiftRight => (right < 64).then(|| left >> right),
+				QuantIntOp::And => Some(left & right),
+				QuantIntOp::Or => Some(left | right),
+				QuantIntOp::Xor => Some(left ^ right),
+			}
+		}
 	}
 
 	#[derive(Clone, Copy)]
@@ -4145,19 +4179,7 @@ mod quantized {
 			value.to_string()
 		}
 		fn int(&mut self, operation: QuantIntOp, left: Self::Int, right: Self::Int) -> Self::Int {
-			let operation = match operation {
-				QuantIntOp::Add => "add",
-				QuantIntOp::Subtract => "sub",
-				QuantIntOp::Multiply => "mul",
-				QuantIntOp::Divide => "udiv",
-				QuantIntOp::Remainder => "urem",
-				QuantIntOp::ShiftLeft => "shl",
-				QuantIntOp::ShiftRight => "lshr",
-				QuantIntOp::And => "and",
-				QuantIntOp::Or => "or",
-				QuantIntOp::Xor => "xor",
-			};
-			self.instruction(format!("{operation} i64 {left}, {right}"))
+			self.instruction(format!("{} i64 {left}, {right}", operation.mnemonic()))
 		}
 		fn equal(&mut self, left: Self::Int, right: Self::Int) -> Self::Int {
 			let condition = self.instruction(format!("icmp eq i64 {left}, {right}"));
@@ -4363,20 +4385,7 @@ mod quantized {
 		}
 		fn int(&mut self, operation: QuantIntOp, left: Self::Int, right: Self::Int) -> Self::Int {
 			if let (RunInt::Known(left), RunInt::Known(right)) = (&left, &right) {
-				let (left, right) = (*left, *right);
-				let folded = match operation {
-					QuantIntOp::Add => Some(left.wrapping_add(right)),
-					QuantIntOp::Subtract => Some(left.wrapping_sub(right)),
-					QuantIntOp::Multiply => Some(left.wrapping_mul(right)),
-					QuantIntOp::Divide => left.checked_div(right),
-					QuantIntOp::Remainder => left.checked_rem(right),
-					QuantIntOp::ShiftLeft => (right < 64).then(|| left << right),
-					QuantIntOp::ShiftRight => (right < 64).then(|| left >> right),
-					QuantIntOp::And => Some(left & right),
-					QuantIntOp::Or => Some(left | right),
-					QuantIntOp::Xor => Some(left ^ right),
-				};
-				if let Some(value) = folded {
+				if let Some(value) = operation.fold(*left, *right) {
 					return RunInt::Known(value);
 				}
 			}
@@ -4520,8 +4529,351 @@ mod quantized {
 			}
 		}
 	}
+
+	/// An integer in every lane of a vector decoder: a number the generator can
+	/// compute for each lane, one 64-bit IR value all lanes share with the bits it can
+	/// fill (32 or 64), or an IR vector of elements that wide.
+	#[derive(Clone)]
+	pub(super) enum LaneInt {
+		Known(Vec<u64>),
+		Shared(String, u32),
+		Each(String, u32),
+	}
+	/// A state value all lanes share, or an IR vector of one for each.
+	#[derive(Clone)]
+	pub(super) enum LaneValue {
+		Shared(String),
+		Each(String),
+	}
+
+	/// Decodes adjacent values of a run at once, one in each lane of an IR vector.
+	/// Every lane's block and its place in that block are known when the IR is
+	/// generated, so the integers a format derives from them are constants, the
+	/// bytes of all lanes come from one load and one shuffle, and what a block
+	/// says once for all lanes, such as its scale, is computed once.
+	pub(super) struct LaneQuantOps<'a> {
+		pub(super) inner: &'a mut NativeQuantOps,
+		/// Each lane's block, as the bytes from `%run.base` to it, and the value's place in it.
+		pub(super) lanes: Vec<(u64, u64)>,
+	}
+	impl LaneQuantOps<'_> {
+		fn vector(&self, element: &str) -> String {
+			format!("<{} x {element}>", self.lanes.len())
+		}
+		fn constant(element: &str, values: impl Iterator<Item = String>) -> String {
+			format!("<{}>", values.map(|value| format!("{element} {value}")).collect::<Vec<_>>().join(", "))
+		}
+		fn splat(&mut self, element: &str, value: &str) -> String {
+			let ty = self.vector(element);
+			let first = self.inner.instruction(format!("insertelement {ty} poison, {element} {value}, i32 0"));
+			self.inner.instruction(format!("shufflevector {ty} {first}, {ty} poison, <{} x i32> zeroinitializer", self.lanes.len()))
+		}
+		/// The one number every lane holds, as 64-bit IR.
+		fn shared(value: &LaneInt) -> Option<String> {
+			match value {
+				LaneInt::Known(values) => values.iter().all(|value| *value == values[0]).then(|| (values[0] as i64).to_string()),
+				LaneInt::Shared(name, _) => Some(name.clone()),
+				LaneInt::Each(..) => None,
+			}
+		}
+		/// The element width an operation on these integers takes.
+		fn bits(values: &[&LaneInt]) -> u32 {
+			values.iter().map(|value| match value {
+				LaneInt::Each(_, bits) | LaneInt::Shared(_, bits) => *bits,
+				LaneInt::Known(values) => if values.iter().all(|value| u32::try_from(*value).is_ok()) { 32 } else { 64 },
+			}).max().unwrap_or(32)
+		}
+		fn text(&mut self, value: &LaneInt, bits: u32) -> String {
+			let element = format!("i{bits}");
+			match value {
+				LaneInt::Known(values) => Self::constant(&element, values.iter().map(|value| ((*value << (64 - bits)) as i64 >> (64 - bits)).to_string())),
+				LaneInt::Shared(name, _) => {
+					let name = if bits == 64 { name.clone() } else { self.inner.instruction(format!("trunc i64 {name} to {element}")) };
+					self.splat(&element, &name)
+				}
+				LaneInt::Each(name, have) if *have == bits => name.clone(),
+				LaneInt::Each(name, have) => {
+					let (from, to) = (self.vector(&format!("i{have}")), self.vector(&element));
+					self.inner.instruction(format!("{} {from} {name} to {to}", if *have < bits { "zext" } else { "trunc" }))
+				}
+			}
+		}
+		fn state(&mut self, value: &LaneValue) -> String {
+			match value {
+				LaneValue::Shared(name) => {
+					let state = self.inner.precision.state_type;
+					self.splat(state, name)
+				}
+				LaneValue::Each(name) => name.clone(),
+			}
+		}
+		/// The lanes a condition holds in, with its type.
+		fn condition(&mut self, value: &LaneInt) -> String {
+			if let Some(shared) = Self::shared(value) {
+				return format!("i1 {}", self.inner.instruction(format!("icmp ne i64 {shared}, 0")));
+			}
+			let bits = Self::bits(&[value]);
+			let (ty, text, taken) = (self.vector(&format!("i{bits}")), self.text(value, bits), self.vector("i1"));
+			format!("{taken} {}", self.inner.instruction(format!("icmp ne {ty} {text}, zeroinitializer")))
+		}
+		fn compare(&mut self, predicate: &str, left: &LaneInt, right: &LaneInt) -> LaneInt {
+			let bits = Self::bits(&[left, right]);
+			let (ty, left, right) = (self.vector(&format!("i{bits}")), self.text(left, bits), self.text(right, bits));
+			let (condition, narrow, wide) = (self.inner.instruction(format!("icmp {predicate} {ty} {left}, {right}")), self.vector("i1"), self.vector("i32"));
+			LaneInt::Each(self.inner.instruction(format!("zext {narrow} {condition} to {wide}")), 32)
+		}
+		/// The place from `%run.base` every lane reads, when all read the same one.
+		fn place(&mut self, offset: &LaneInt) -> Option<String> {
+			let block = self.lanes[0].0;
+			match offset {
+				LaneInt::Known(offsets) => {
+					let first = block + offsets[0];
+					offsets.iter().zip(&self.lanes).all(|(offset, (block, _))| block + offset == first).then(|| first.to_string())
+				}
+				LaneInt::Shared(name, _) if self.lanes.iter().all(|(other, _)| *other == block) => Some(self.inner.int(QuantIntOp::Add, name.clone(), block.to_string())),
+				_ => None,
+			}
+		}
+		/// The little-endian `bits`-bit integer of each lane, from bytes one load spans.
+		fn bytes(&mut self, bits: u32, offsets: &[u64]) -> String {
+			let pointer = pointer_type(self.inner.backend);
+			let places = offsets.iter().zip(&self.lanes).map(|(offset, (block, _))| block + offset).collect::<Vec<_>>();
+			let (first, last) = places.iter().fold((u64::MAX, 0_u64), |(first, last), place| (first.min(*place), last.max(*place)));
+			let width = u64::from(bits / 8);
+			let span = last - first + width;
+			let address = self.inner.instruction(format!("getelementptr inbounds i8, {pointer} %run.base, i64 {first}"));
+			let loaded = self.inner.instruction(format!("load <{span} x i8>, {pointer} {address}, align 1, !invariant.load !{{}}"));
+			let taken = places.iter().flat_map(|place| (0..width).map(move |byte| place - first + byte)).collect::<Vec<_>>();
+			let picked = self.inner.instruction(format!("shufflevector <{span} x i8> {loaded}, <{span} x i8> poison, <{} x i32> {}", taken.len(), Self::constant("i32", taken.iter().map(u64::to_string))));
+			if bits == 8 { return picked; }
+			let ty = self.vector(&format!("i{bits}"));
+			self.inner.instruction(format!("bitcast <{} x i8> {picked} to {ty}", taken.len()))
+		}
+		/// The half or float each lane's bits spell, in the state type.
+		fn spelled(&mut self, bits: &str, integer: &str, element: &str) -> LaneValue {
+			let (from, to, wide) = (self.vector(integer), self.vector(element), self.vector(self.inner.precision.state_type));
+			let value = self.inner.instruction(format!("bitcast {from} {bits} to {to}"));
+			LaneValue::Each(if to == wide { value } else { self.inner.instruction(format!("fpext {to} {value} to {wide}")) })
+		}
+		/// One lane after another, for what no vector instruction reaches, such as a table's entries.
+		fn each(&mut self, element: &str, index: &LaneInt, mut read: impl FnMut(&mut NativeQuantOps, u64, String) -> String) -> String {
+			let (ty, indices, text) = (self.vector(element), self.vector("i64"), self.text(index, 64));
+			let mut vector = "poison".to_owned();
+			for (lane, (block, _)) in self.lanes.iter().enumerate() {
+				let at = self.inner.instruction(format!("extractelement {indices} {text}, i32 {lane}"));
+				let value = read(&mut *self.inner, *block, at);
+				vector = self.inner.instruction(format!("insertelement {ty} {vector}, {element} {value}, i32 {lane}"));
+			}
+			vector
+		}
+		/// The entries of a table of at most sixteen bytes: a shift of the word that holds each.
+		fn packed_bytes(&mut self, entries: &[u8], index: &LaneInt) -> String {
+			let (ty, lanes) = (self.vector("i64"), self.lanes.len());
+			let word = |part: &[u8]| {
+				let word = part.iter().enumerate().fold(0_u64, |word, (at, entry)| word | u64::from(*entry) << (8 * at));
+				Self::constant("i64", std::iter::repeat_n((word as i64).to_string(), lanes))
+			};
+			let all = |value: u64| LaneInt::Known(vec![value; lanes]);
+			let low = word(&entries[..entries.len().min(8)]);
+			let word = if entries.len() <= 8 { low } else {
+				let high = word(&entries[8..]);
+				let upper = self.int(QuantIntOp::ShiftRight, index.clone(), all(3));
+				let upper = self.condition(&upper);
+				self.inner.instruction(format!("select {upper}, {ty} {high}, {ty} {low}"))
+			};
+			let place = self.int(QuantIntOp::And, index.clone(), all(7));
+			let shift = self.int(QuantIntOp::ShiftLeft, place, all(3));
+			let (shift, bytes) = (self.text(&shift, 64), self.vector("i8"));
+			let shifted = self.inner.instruction(format!("lshr {ty} {word}, {shift}"));
+			self.inner.instruction(format!("trunc {ty} {shifted} to {bytes}"))
+		}
+		/// The decoded values as one vector.
+		pub(super) fn finish(&mut self, value: &LaneValue) -> String {
+			self.state(value)
+		}
+	}
+	impl QuantOps for LaneQuantOps<'_> {
+		type Int = LaneInt;
+		type Value = LaneValue;
+		fn index(&self) -> Self::Int {
+			LaneInt::Known(self.lanes.iter().map(|(_, local)| *local).collect())
+		}
+		fn integer(&self, value: u64) -> Self::Int {
+			LaneInt::Known(vec![value; self.lanes.len()])
+		}
+		fn int(&mut self, operation: QuantIntOp, left: Self::Int, right: Self::Int) -> Self::Int {
+			if let (LaneInt::Known(left), LaneInt::Known(right)) = (&left, &right)
+				&& let Some(folded) = left.iter().zip(right).map(|(left, right)| operation.fold(*left, *right)).collect::<Option<Vec<_>>>()
+			{
+				return LaneInt::Known(folded);
+			}
+			if let (Some(left_shared), Some(right_shared)) = (Self::shared(&left), Self::shared(&right)) {
+				return LaneInt::Shared(self.inner.int(operation, left_shared, right_shared), Self::bits(&[&left, &right]));
+			}
+			let bits = Self::bits(&[&left, &right]);
+			let (ty, left, right) = (self.vector(&format!("i{bits}")), self.text(&left, bits), self.text(&right, bits));
+			LaneInt::Each(self.inner.instruction(format!("{} {ty} {left}, {right}", operation.mnemonic())), bits)
+		}
+		fn equal(&mut self, left: Self::Int, right: Self::Int) -> Self::Int {
+			if let (LaneInt::Known(left), LaneInt::Known(right)) = (&left, &right) {
+				return LaneInt::Known(left.iter().zip(right).map(|(left, right)| u64::from(left == right)).collect());
+			}
+			match (Self::shared(&left), Self::shared(&right)) {
+				(Some(left), Some(right)) => LaneInt::Shared(self.inner.equal(left, right), 32),
+				_ => self.compare("eq", &left, &right),
+			}
+		}
+		fn less(&mut self, left: Self::Int, right: Self::Int) -> Self::Int {
+			if let (LaneInt::Known(left), LaneInt::Known(right)) = (&left, &right) {
+				return LaneInt::Known(left.iter().zip(right).map(|(left, right)| u64::from(left < right)).collect());
+			}
+			match (Self::shared(&left), Self::shared(&right)) {
+				(Some(left), Some(right)) => LaneInt::Shared(self.inner.less(left, right), 32),
+				_ => self.compare("ult", &left, &right),
+			}
+		}
+		fn select_int(&mut self, condition: Self::Int, yes: Self::Int, no: Self::Int) -> Self::Int {
+			if let LaneInt::Known(condition) = &condition {
+				if condition.iter().all(|value| *value != 0) { return yes; }
+				if condition.iter().all(|value| *value == 0) { return no; }
+				if let (LaneInt::Known(yes), LaneInt::Known(no)) = (&yes, &no) {
+					return LaneInt::Known(condition.iter().zip(yes.iter().zip(no)).map(|(condition, (yes, no))| if *condition != 0 { *yes } else { *no }).collect());
+				}
+			}
+			let bits = Self::bits(&[&yes, &no]);
+			if let (Some(condition), Some(yes), Some(no)) = (Self::shared(&condition), Self::shared(&yes), Self::shared(&no)) {
+				return LaneInt::Shared(self.inner.select_int(condition, yes, no), bits);
+			}
+			let (ty, taken) = (self.vector(&format!("i{bits}")), self.condition(&condition));
+			let (yes, no) = (self.text(&yes, bits), self.text(&no, bits));
+			LaneInt::Each(self.inner.instruction(format!("select {taken}, {ty} {yes}, {ty} {no}")), bits)
+		}
+		fn sign_extend(&mut self, value: Self::Int, bits: u8) -> Self::Int {
+			match value {
+				LaneInt::Known(values) => LaneInt::Known(values.iter().map(|value| ((value << (64 - bits)) as i64 >> (64 - bits)) as u64).collect()),
+				LaneInt::Shared(name, wide) => LaneInt::Shared(self.inner.sign_extend(name, bits), wide),
+				LaneInt::Each(..) => {
+					let wide = Self::bits(&[&value]);
+					let (from, to, text) = (self.vector(&format!("i{bits}")), self.vector(&format!("i{wide}")), self.text(&value, u32::from(bits)));
+					LaneInt::Each(if wide == u32::from(bits) { text } else { self.inner.instruction(format!("sext {from} {text} to {to}")) }, wide)
+				}
+			}
+		}
+		fn load(&mut self, bits: u8, offset: Self::Int) -> Self::Int {
+			let (pointer, element) = (pointer_type(self.inner.backend), format!("i{bits}"));
+			if let Some(place) = self.place(&offset) {
+				let address = self.inner.instruction(format!("getelementptr inbounds i8, {pointer} %run.base, i64 {place}"));
+				let loaded = self.inner.instruction(format!("load {element}, {pointer} {address}, align 1, !invariant.load !{{}}"));
+				return LaneInt::Shared(if bits == 64 { loaded } else { self.inner.instruction(format!("zext {element} {loaded} to i64")) }, u32::from(bits).max(32));
+			}
+			let bits = u32::from(bits);
+			let loaded = if let LaneInt::Known(offsets) = &offset { self.bytes(bits, offsets) } else {
+				self.each(&element, &offset, |inner, block, at| {
+					let at = inner.int(QuantIntOp::Add, at, block.to_string());
+					let address = inner.instruction(format!("getelementptr inbounds i8, {pointer} %run.base, i64 {at}"));
+					inner.instruction(format!("load {element}, {pointer} {address}, align 1, !invariant.load !{{}}"))
+				})
+			};
+			let wide = bits.max(32);
+			LaneInt::Each(self.text(&LaneInt::Each(loaded, bits), wide), wide)
+		}
+		fn half(&mut self, offset: Self::Int) -> Self::Value {
+			let bits = self.load(16, offset);
+			self.half_bits(bits)
+		}
+		fn float(&mut self, offset: Self::Int) -> Self::Value {
+			let bits = self.load(32, offset);
+			if let Some(shared) = Self::shared(&bits) {
+				let narrow = self.inner.instruction(format!("trunc i64 {shared} to i32"));
+				let float = self.inner.instruction(format!("bitcast i32 {narrow} to float"));
+				return LaneValue::Shared(self.inner.instruction(format!("call {} @recipe.state.from.f32{}(float {float})", self.inner.precision.state_type, self.inner.suffix)));
+			}
+			let bits = self.text(&bits, 32);
+			self.spelled(&bits, "i32", "float")
+		}
+		fn half_bits(&mut self, bits: Self::Int) -> Self::Value {
+			if let Some(shared) = Self::shared(&bits) {
+				return LaneValue::Shared(self.inner.half_bits(shared));
+			}
+			let bits = self.text(&bits, 16);
+			self.spelled(&bits, "i16", "half")
+		}
+		fn table(&mut self, name: &'static str, values: &'static [u16], index: Self::Int) -> Self::Int {
+			if let Some(shared) = Self::shared(&index) {
+				return LaneInt::Shared(self.inner.table(name, values, shared), 32);
+			}
+			let entries = values.iter().map(|value| u8::try_from(*value).ok()).collect::<Option<Vec<_>>>();
+			if let Some(entries) = entries.filter(|entries| entries.len() <= 16) {
+				let bytes = LaneInt::Each(self.packed_bytes(&entries, &index), 8);
+				return LaneInt::Each(self.text(&bytes, 32), 32);
+			}
+			LaneInt::Each(self.each("i64", &index, |inner, _, at| inner.table(name, values, at)), 64)
+		}
+		fn signed_table(&mut self, name: &'static str, values: &'static [i8], index: Self::Int) -> Self::Int {
+			if let Some(shared) = Self::shared(&index) {
+				return LaneInt::Shared(self.inner.signed_table(name, values, shared), 32);
+			}
+			if values.len() <= 16 {
+				let bytes = self.packed_bytes(&values.iter().map(|value| *value as u8).collect::<Vec<_>>(), &index);
+				let (narrow, wide) = (self.vector("i8"), self.vector("i32"));
+				return LaneInt::Each(self.inner.instruction(format!("sext {narrow} {bytes} to {wide}")), 32);
+			}
+			LaneInt::Each(self.each("i64", &index, |inner, _, at| inner.signed_table(name, values, at)), 64)
+		}
+		fn word_table(&mut self, name: &str, values: &[u64], index: Self::Int) -> Self::Int {
+			match Self::shared(&index) {
+				Some(shared) => LaneInt::Shared(self.inner.word_table(name, values, shared), 64),
+				None => LaneInt::Each(self.each("i64", &index, |inner, _, at| inner.word_table(name, values, at)), 64),
+			}
+		}
+		fn value_table(&mut self, name: &str, values: &[f64], index: Self::Int) -> Self::Value {
+			let state = self.inner.precision.state_type;
+			match Self::shared(&index) {
+				Some(shared) => LaneValue::Shared(self.inner.value_table(name, values, shared)),
+				None => LaneValue::Each(self.each(state, &index, |inner, _, at| inner.value_table(name, values, at))),
+			}
+		}
+		fn number(&mut self, value: Self::Int, signed: bool) -> Self::Value {
+			if let Some(shared) = Self::shared(&value) {
+				return LaneValue::Shared(self.inner.number(shared, signed));
+			}
+			let (integers, state, text) = (self.vector("i32"), self.vector(self.inner.precision.state_type), self.text(&value, 32));
+			LaneValue::Each(self.inner.instruction(format!("{} {integers} {text} to {state}", if signed { "sitofp" } else { "uitofp" })))
+		}
+		fn literal(&self, value: f64) -> Self::Value {
+			LaneValue::Shared(self.inner.literal(value))
+		}
+		fn value(&mut self, operation: QuantValueOp, left: Self::Value, right: Self::Value) -> Self::Value {
+			if let (LaneValue::Shared(left), LaneValue::Shared(right)) = (&left, &right) {
+				return LaneValue::Shared(self.inner.value(operation, left.clone(), right.clone()));
+			}
+			let name = match operation {
+				QuantValueOp::Add => "fadd",
+				QuantValueOp::Subtract => "fsub",
+				QuantValueOp::Multiply => "fmul",
+			};
+			let (ty, left, right) = (self.vector(self.inner.precision.state_type), self.state(&left), self.state(&right));
+			LaneValue::Each(self.inner.instruction(format!("{name} contract {ty} {left}, {right}")))
+		}
+		fn select_value(&mut self, condition: Self::Int, yes: Self::Value, no: Self::Value) -> Self::Value {
+			if let (Some(condition), LaneValue::Shared(yes), LaneValue::Shared(no)) = (Self::shared(&condition), &yes, &no) {
+				return LaneValue::Shared(self.inner.select_value(condition, yes.clone(), no.clone()));
+			}
+			let (taken, ty) = (self.condition(&condition), self.vector(self.inner.precision.state_type));
+			let (yes, no) = (self.state(&yes), self.state(&no));
+			LaneValue::Each(self.inner.instruction(format!("select {taken}, {ty} {yes}, {ty} {no}")))
+		}
+		fn signed(&mut self, magnitude: Self::Value, sign: Self::Int) -> Self::Value {
+			if let (LaneValue::Shared(magnitude), Some(sign)) = (&magnitude, Self::shared(&sign)) {
+				return LaneValue::Shared(self.inner.signed(magnitude.clone(), sign));
+			}
+			let (ty, text) = (self.vector(self.inner.precision.state_type), self.state(&magnitude));
+			let negative = LaneValue::Each(self.inner.instruction(format!("fneg {ty} {text}")));
+			self.select_value(sign, negative, LaneValue::Each(text))
+		}
+	}
 }
-use quantized::{HostQuantOps, Iq1Layout, Iq4Layout, IqLayout, IqPacking, NativeQuantOps, QuantIntOp, QuantOps, RunQuantOps, ScalarLayout, dequant_nf4};
+use quantized::{HostQuantOps, Iq1Layout, Iq4Layout, IqLayout, IqPacking, LaneQuantOps, NativeQuantOps, QuantIntOp, QuantOps, RunQuantOps, ScalarLayout, dequant_nf4};
 
 impl NativeModelIr {
 	/// Emits loads of a runtime schedule slot from the context arena. Keeping
@@ -4621,7 +4973,7 @@ impl NativeModelIr {
 					for (part, (key, id, first_row, rows, bytes)) in parts.iter().enumerate() {
 						let p = format!("n{index}.p{part}");
 						// A later part's split scratch is free only once the part before is summed.
-						if part > 0 {
+						if part > 0 && backend != Backend::Cpu {
 							ir.push_str(barrier(backend));
 						}
 						let weights = if *bytes == 0 { pointers.weights.clone() } else {
@@ -4632,6 +4984,27 @@ impl NativeModelIr {
 							ir.push_str(&format!("%{p}.value = getelementptr inbounds {ty}, {pointer} {}, i64 {}\n", pointers.value, first_row * node.output.length));
 							format!("%{p}.value")
 						};
+						// A CPU takes the whole window in one body: its workers hold rows of
+						// their own, so the parts of a weight need no barrier between them.
+						if backend == Backend::Cpu {
+							ir.push_str(&format!(
+								"call void @packed_window_body{v}.{key}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, i32 {rows}, i32 {terms}, i32 {in_length}, i32 {out_length}, i32 {begin}, i32 {span}, i1 {bias}, i1 {relu}, i32 %threads, i64 0, i32 {decode}, i32 {id}, i32 {row_first}, i32 {row_period}, i32 {row_share}, i32 {in_first}, i32 {in_period}, i32 {in_share} )\n",
+								source = pointers.source,
+								terms = node.shard.terms.local(node.input.channels),
+								in_length = node.input.length,
+								out_length = node.output.length,
+								bias = node.argument[2] == 0.0,
+								relu = node.argument[1] == 1.0,
+								decode = plan.decode(index),
+								row_first = node.shard.rows.first,
+								row_period = node.shard.rows.period,
+								row_share = node.shard.rows.count,
+								in_first = node.shard.terms.first,
+								in_period = node.shard.terms.period,
+								in_share = node.shard.terms.count,
+							));
+							continue;
+						}
 						// A window of two positions or more takes the four-position lane body;
 						// a one-position step takes the lane body, and the row body takes what
 						// the lane bodies cannot.
@@ -7811,14 +8184,21 @@ impl NativeModelIr {
 				}
 			}
 			for (name, native, block, stride, lanes) in &formats {
+				if backend == Backend::Cpu {
+					ir.push_str(&self.emit_run_values(precision, &suffix, name, *native, *block, *stride));
+					ir.push_str(&self.emit_run_dot(precision, &suffix, name, *block));
+					continue;
+				}
 				let stride = if *lanes > 1 { interleaved_stride(*block, *stride) } else { *stride };
 				ir.push_str(&self.emit_run_decoder(backend, precision, &suffix, name, *native, *block, stride, 1, *lanes));
 				ir.push_str(&self.emit_run_decoder(backend, precision, &suffix, name, *native, *block, stride, 4, *lanes));
 			}
 			ir.push_str(&format!("define internal {state} @recipe.model.dot.run{suffix}({pointer} %matrix, i64 %row, i64 %k, i32 %node, {shared} %x, i32 %stride, i64 %length) #1 {{\nentry:\nswitch i32 %node, label %absent [\n{arms}]\n{bodies}absent:\nunreachable\n}}\n"));
-			// The same formats over four positions at once.
-			let bodies4 = formats.iter().map(|(name, ..)| format!("{name}:\n%{name}.sums = call <4 x {state}> @recipe_model_run4_{name}{suffix}({pointer} %matrix, i64 %row, i64 %k, {shared} %x, i32 %stride, i32 %pitch, i64 %length)\nret <4 x {state}> %{name}.sums\n")).collect::<String>();
-			ir.push_str(&format!("define internal <4 x {state}> @recipe.model.dot.run4{suffix}({pointer} %matrix, i64 %row, i64 %k, i32 %node, {shared} %x, i32 %stride, i32 %pitch, i64 %length) #1 {{\nentry:\nswitch i32 %node, label %absent [\n{arms}]\n{bodies4}absent:\nunreachable\n}}\n"));
+			// The same formats over four positions at once. A CPU takes its windows in the window body.
+			if backend != Backend::Cpu {
+				let bodies4 = formats.iter().map(|(name, ..)| format!("{name}:\n%{name}.sums = call <4 x {state}> @recipe_model_run4_{name}{suffix}({pointer} %matrix, i64 %row, i64 %k, {shared} %x, i32 %stride, i32 %pitch, i64 %length)\nret <4 x {state}> %{name}.sums\n")).collect::<String>();
+				ir.push_str(&format!("define internal <4 x {state}> @recipe.model.dot.run4{suffix}({pointer} %matrix, i64 %row, i64 %k, i32 %node, {shared} %x, i32 %stride, i32 %pitch, i64 %length) #1 {{\nentry:\nswitch i32 %node, label %absent [\n{arms}]\n{bodies4}absent:\nunreachable\n}}\n"));
+			}
 			let _ = ty;
 		}
 		Ok(ir)
@@ -7878,7 +8258,7 @@ impl NativeModelIr {
 	/// Copies of the lane bodies that call one run decoder directly. The shared
 	/// bodies reach every format's decoder through one switch and so hold every
 	/// decoder's registers, spilling them at each call; a copy holds one.
-	fn specialize_lane_bodies(&self, mut ir: String) -> Result<String> {
+	fn specialize_lane_bodies(&self, backend: Backend, mut ir: String) -> Result<String> {
 		let mut done = std::collections::BTreeSet::new();
 		let segments = row_segments(&self.plans, self.inference, self.rows);
 		let keys = (0..self.plans.len()).flat_map(|index| self.run_key(index).into_iter().chain(segments[index].iter().flatten().map(|segment| segment.format.name.to_owned())).map(move |key| (index, key))).collect::<Vec<_>>();
@@ -7887,7 +8267,8 @@ impl NativeModelIr {
 			if !done.insert((v, key.clone())) {
 				continue;
 			}
-			for (body, generic, direct) in [("packed_lanes_body", "recipe.model.dot.run", "recipe_model_run_"), ("packed_lanes4_body", "recipe.model.dot.run4", "recipe_model_run4_")] {
+			let window = if backend == Backend::Cpu { ("packed_window_body", "recipe.model.values", "recipe_model_values_") } else { ("packed_lanes4_body", "recipe.model.dot.run4", "recipe_model_run4_") };
+			for (body, generic, direct) in [("packed_lanes_body", "recipe.model.dot.run", "recipe_model_run_"), window] {
 				let name = format!("{body}{v}");
 				let Some((start, end)) = definition_span(&ir, &name) else { continue };
 				let mut copy = ir[start..end].replacen(&format!("@{name}("), &format!("@{name}.{key}("), 1);
@@ -7909,6 +8290,42 @@ impl NativeModelIr {
 			}
 		}
 		Ok(ir)
+	}
+	/// One run of a format's adjacent weights, from value `%k` of row `%row` on,
+	/// decoded into `%out` in the state type 32 values at a time. A weight rounds to
+	/// the model type as the per-value decoder rounds it.
+	fn emit_run_values(&self, precision: NativePrecision, suffix: &str, name: &str, native: NativeDequant, block: usize, stride: usize) -> String {
+		const LANES: usize = 32;
+		let (ty, state) = (precision.model_type, precision.state_type);
+		let run = dot_run(block);
+		let mut operations = NativeQuantOps { globals: String::new(), ir: String::new(), backend: Backend::Cpu, precision, suffix: suffix.to_owned(), next: 0 };
+		operations.ir.push_str(&format!("%run.row.start = mul i64 %row, %length\n%run.index = add i64 %run.row.start, %k\n%run.block = udiv i64 %run.index, {block}\n%run.offset = mul i64 %run.block, {stride}\n%run.base = getelementptr inbounds i8, ptr %matrix, i64 %run.offset\n"));
+		for first in (0..run).step_by(LANES) {
+			let values = {
+				let mut lanes = LaneQuantOps { inner: &mut operations, lanes: (first..first + LANES).map(|value| ((value / block * stride) as u64, (value % block) as u64)).collect() };
+				let value = native.decode(&mut lanes);
+				lanes.finish(&value)
+			};
+			let address = operations.instruction(format!("getelementptr {state}, ptr %out, i32 {first}"));
+			operations.ir.push_str(&format!("store <{LANES} x {state}> {values}, ptr {address}, align {}\n", alignment(state)));
+		}
+		if precision.model != precision.state {
+			operations.ir.push_str(&format!("br label %round\nround:\n%round.j = phi i32 [ 0, %entry ], [ %round.next, %round ]\n%round.ptr = getelementptr {state}, ptr %out, i32 %round.j\n%round.value = load {state}, ptr %round.ptr, align {align}\n%round.model = call {ty} @recipe.model.from.state{suffix}({state} %round.value)\n%round.state = call {state} @recipe.decode{suffix}({ty} %round.model)\nstore {state} %round.state, ptr %round.ptr, align {align}\n%round.next = add i32 %round.j, 1\n%round.more = icmp ult i32 %round.next, {run}\nbr i1 %round.more, label %round, label %done\ndone:\n", align = alignment(state)));
+		}
+		format!("{}define internal void @recipe_model_values_{name}{suffix}(ptr %matrix, i64 %row, i64 %k, ptr %out, i64 %length) #1 {{\nentry:\n{}ret void\n}}\n", operations.globals, operations.ir)
+	}
+	/// A CPU's dot of one run with a staged column: the run decodes whole and the
+	/// vectors of the window kernel sum it.
+	fn emit_run_dot(&self, precision: NativePrecision, suffix: &str, name: &str, block: usize) -> String {
+		let (ty, state) = (precision.model_type, precision.state_type);
+		let run = dot_run(block);
+		let mut ir = format!("%w = alloca [{run} x {state}], align 32\ncall void @recipe_model_values_{name}{suffix}(ptr %matrix, i64 %row, i64 %k, ptr %w, i64 %length)\n");
+		// The staged column holds model values; the vectors take the state type.
+		let column = if precision.model == precision.state { "%x" } else {
+			ir.push_str(&format!("%wide = alloca [{run} x {state}], align 32\nbr label %widen\nwiden:\n%j = phi i32 [ 0, %entry ], [ %j.next, %widen ]\n%j.from = getelementptr {ty}, ptr %x, i32 %j\n%j.model = load {ty}, ptr %j.from, align {}\n%j.state = call {state} @recipe.decode{suffix}({ty} %j.model)\n%j.to = getelementptr {state}, ptr %wide, i32 %j\nstore {state} %j.state, ptr %j.to, align {}\n%j.next = add i32 %j, 1\n%j.more = icmp ult i32 %j.next, {run}\nbr i1 %j.more, label %widen, label %dot\ndot:\n", alignment(ty), alignment(state)));
+			"%wide"
+		};
+		format!("define internal {state} @recipe_model_run_{name}{suffix}(ptr %matrix, i64 %row, i64 %k, ptr %x, i32 %stride, i64 %length) #1 {{\nentry:\n{ir}%sum = call {state} @packed_dot{suffix}(ptr %w, ptr {column}, i32 {run})\nret {state} %sum\n}}\n")
 	}
 	/// One format's dot of a run of `dot_run(block)` adjacent weights from `%index`
 	/// (a multiple of the run) with activations `%stride` apart. A run is a whole
@@ -8394,7 +8811,7 @@ impl NativeModelIr {
 			body.push_str("ret void\n}\n");
 		}
 		ir.push_str(&body);
-		let ir = self.specialize_lane_bodies(ir)?;
+		let ir = self.specialize_lane_bodies(backend, ir)?;
 		// A value table several decoders read is defined once.
 		let mut defined = BTreeSet::new();
 		let ir = ir.split_inclusive('\n').filter(|line| !(line.starts_with("@recipe_model_") && line.contains(" constant [") && !defined.insert(line.to_owned()))).collect::<String>();
@@ -28734,7 +29151,9 @@ impl Gpu {
 			}
 		}
 		let shared_values = if cpu {
-			narrow(natural("CPU contraction shared values", env!("RECIPE_CONTRACTION_CPU_SHARED_VALUES"))?, "CPU contraction shared values")? as u32
+			let values = natural("CPU contraction shared values", env!("RECIPE_CONTRACTION_CPU_SHARED_VALUES"))?;
+			require(values >= PACKED_WINDOW_VALUES, format!("contraction-cpu-shared-values is {values}, a packed sum stages {PACKED_WINDOW_VALUES}"))?;
+			narrow(values, "CPU contraction shared values")? as u32
 		} else {
 			self.shared_limit / element.bytes() as u32
 		};

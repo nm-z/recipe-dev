@@ -2529,6 +2529,355 @@ store:
 store double %result, ptr addrspace(1) %out.ptr, align 8
 ret void
 }
+; One run of a node's stored weights from value %k of row %row, decoded into
+; %out in the state type; a run is @recipe.model.dot.run.length values.
+define internal void @recipe.model.values(ptr addrspace(1) %matrix, i64 %row, i64 %k, i32 %node, ptr addrspace(3) %out, i64 %length) #1 { entry: unreachable }
+; The dot of %count decoded weights with a staged column, both in the state
+; type: 32 partial sums, folded by halves. %count is a multiple of 32.
+define internal RECIPE_STATE @packed_dot(ptr addrspace(3) %w, ptr addrspace(3) %x, i32 %count) #1 { entry:
+br label %loop
+loop:
+%k = phi i32 [ 0, %entry ], [ %k.next, %loop ]
+%sums = phi <32 x RECIPE_STATE> [ zeroinitializer, %entry ], [ %sums.next, %loop ]
+%w.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %w, i32 %k
+%x.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %x, i32 %k
+%w.values = load <32 x RECIPE_STATE>, ptr addrspace(3) %w.ptr, align RECIPE_STATE_ALIGN
+%x.values = load <32 x RECIPE_STATE>, ptr addrspace(3) %x.ptr, align RECIPE_STATE_ALIGN
+%products = fmul contract <32 x RECIPE_STATE> %w.values, %x.values
+%sums.next = fadd contract <32 x RECIPE_STATE> %sums, %products
+%k.next = add i32 %k, 32
+%more = icmp ult i32 %k.next, %count
+br i1 %more, label %loop, label %fold
+fold:
+%low.16 = shufflevector <32 x RECIPE_STATE> %sums.next, <32 x RECIPE_STATE> poison, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+%high.16 = shufflevector <32 x RECIPE_STATE> %sums.next, <32 x RECIPE_STATE> poison, <16 x i32> <i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23, i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>
+%sum.16 = fadd <16 x RECIPE_STATE> %low.16, %high.16
+%low.8 = shufflevector <16 x RECIPE_STATE> %sum.16, <16 x RECIPE_STATE> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+%high.8 = shufflevector <16 x RECIPE_STATE> %sum.16, <16 x RECIPE_STATE> poison, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+%sum.8 = fadd <8 x RECIPE_STATE> %low.8, %high.8
+%low.4 = shufflevector <8 x RECIPE_STATE> %sum.8, <8 x RECIPE_STATE> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+%high.4 = shufflevector <8 x RECIPE_STATE> %sum.8, <8 x RECIPE_STATE> poison, <4 x i32> <i32 4, i32 5, i32 6, i32 7>
+%sum.4 = fadd <4 x RECIPE_STATE> %low.4, %high.4
+%low.2 = shufflevector <4 x RECIPE_STATE> %sum.4, <4 x RECIPE_STATE> poison, <2 x i32> <i32 0, i32 1>
+%high.2 = shufflevector <4 x RECIPE_STATE> %sum.4, <4 x RECIPE_STATE> poison, <2 x i32> <i32 2, i32 3>
+%sum.2 = fadd <2 x RECIPE_STATE> %low.2, %high.2
+%low.1 = extractelement <2 x RECIPE_STATE> %sum.2, i32 0
+%high.1 = extractelement <2 x RECIPE_STATE> %sum.2, i32 1
+%sum = fadd RECIPE_STATE %low.1, %high.1
+ret RECIPE_STATE %sum
+}
+; The same weights against four staged columns %pitch apart: 16 partial sums
+; for each column.
+define internal <4 x RECIPE_STATE> @packed_dot4(ptr addrspace(3) %w, ptr addrspace(3) %x0, i32 %pitch, i32 %count) #1 { entry:
+%x1 = getelementptr RECIPE_STATE, ptr addrspace(3) %x0, i32 %pitch
+%x2 = getelementptr RECIPE_STATE, ptr addrspace(3) %x1, i32 %pitch
+%x3 = getelementptr RECIPE_STATE, ptr addrspace(3) %x2, i32 %pitch
+br label %loop
+loop:
+%k = phi i32 [ 0, %entry ], [ %k.next, %loop ]
+%sums0 = phi <16 x RECIPE_STATE> [ zeroinitializer, %entry ], [ %sums0.next, %loop ]
+%sums1 = phi <16 x RECIPE_STATE> [ zeroinitializer, %entry ], [ %sums1.next, %loop ]
+%sums2 = phi <16 x RECIPE_STATE> [ zeroinitializer, %entry ], [ %sums2.next, %loop ]
+%sums3 = phi <16 x RECIPE_STATE> [ zeroinitializer, %entry ], [ %sums3.next, %loop ]
+%w.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %w, i32 %k
+%x0.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %x0, i32 %k
+%x1.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %x1, i32 %k
+%x2.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %x2, i32 %k
+%x3.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %x3, i32 %k
+%w.values = load <16 x RECIPE_STATE>, ptr addrspace(3) %w.ptr, align RECIPE_STATE_ALIGN
+%x0.values = load <16 x RECIPE_STATE>, ptr addrspace(3) %x0.ptr, align RECIPE_STATE_ALIGN
+%x1.values = load <16 x RECIPE_STATE>, ptr addrspace(3) %x1.ptr, align RECIPE_STATE_ALIGN
+%x2.values = load <16 x RECIPE_STATE>, ptr addrspace(3) %x2.ptr, align RECIPE_STATE_ALIGN
+%x3.values = load <16 x RECIPE_STATE>, ptr addrspace(3) %x3.ptr, align RECIPE_STATE_ALIGN
+%products0 = fmul contract <16 x RECIPE_STATE> %w.values, %x0.values
+%products1 = fmul contract <16 x RECIPE_STATE> %w.values, %x1.values
+%products2 = fmul contract <16 x RECIPE_STATE> %w.values, %x2.values
+%products3 = fmul contract <16 x RECIPE_STATE> %w.values, %x3.values
+%sums0.next = fadd contract <16 x RECIPE_STATE> %sums0, %products0
+%sums1.next = fadd contract <16 x RECIPE_STATE> %sums1, %products1
+%sums2.next = fadd contract <16 x RECIPE_STATE> %sums2, %products2
+%sums3.next = fadd contract <16 x RECIPE_STATE> %sums3, %products3
+%k.next = add i32 %k, 16
+%more = icmp ult i32 %k.next, %count
+br i1 %more, label %loop, label %fold
+fold:
+%low0 = shufflevector <16 x RECIPE_STATE> %sums0.next, <16 x RECIPE_STATE> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+%high0 = shufflevector <16 x RECIPE_STATE> %sums0.next, <16 x RECIPE_STATE> poison, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+%low1 = shufflevector <16 x RECIPE_STATE> %sums1.next, <16 x RECIPE_STATE> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+%high1 = shufflevector <16 x RECIPE_STATE> %sums1.next, <16 x RECIPE_STATE> poison, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+%low2 = shufflevector <16 x RECIPE_STATE> %sums2.next, <16 x RECIPE_STATE> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+%high2 = shufflevector <16 x RECIPE_STATE> %sums2.next, <16 x RECIPE_STATE> poison, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+%low3 = shufflevector <16 x RECIPE_STATE> %sums3.next, <16 x RECIPE_STATE> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+%high3 = shufflevector <16 x RECIPE_STATE> %sums3.next, <16 x RECIPE_STATE> poison, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+%half0 = fadd <8 x RECIPE_STATE> %low0, %high0
+%half1 = fadd <8 x RECIPE_STATE> %low1, %high1
+%half2 = fadd <8 x RECIPE_STATE> %low2, %high2
+%half3 = fadd <8 x RECIPE_STATE> %low3, %high3
+; Adjacent pairs of two columns at a time, the order of AVX's horizontal add.
+%even01 = shufflevector <8 x RECIPE_STATE> %half0, <8 x RECIPE_STATE> %half1, <8 x i32> <i32 0, i32 2, i32 8, i32 10, i32 4, i32 6, i32 12, i32 14>
+%odd01 = shufflevector <8 x RECIPE_STATE> %half0, <8 x RECIPE_STATE> %half1, <8 x i32> <i32 1, i32 3, i32 9, i32 11, i32 5, i32 7, i32 13, i32 15>
+%even23 = shufflevector <8 x RECIPE_STATE> %half2, <8 x RECIPE_STATE> %half3, <8 x i32> <i32 0, i32 2, i32 8, i32 10, i32 4, i32 6, i32 12, i32 14>
+%odd23 = shufflevector <8 x RECIPE_STATE> %half2, <8 x RECIPE_STATE> %half3, <8 x i32> <i32 1, i32 3, i32 9, i32 11, i32 5, i32 7, i32 13, i32 15>
+%pair01 = fadd <8 x RECIPE_STATE> %even01, %odd01
+%pair23 = fadd <8 x RECIPE_STATE> %even23, %odd23
+%even = shufflevector <8 x RECIPE_STATE> %pair01, <8 x RECIPE_STATE> %pair23, <8 x i32> <i32 0, i32 2, i32 8, i32 10, i32 4, i32 6, i32 12, i32 14>
+%odd = shufflevector <8 x RECIPE_STATE> %pair01, <8 x RECIPE_STATE> %pair23, <8 x i32> <i32 1, i32 3, i32 9, i32 11, i32 5, i32 7, i32 13, i32 15>
+%quads = fadd <8 x RECIPE_STATE> %even, %odd
+%quads.low = shufflevector <8 x RECIPE_STATE> %quads, <8 x RECIPE_STATE> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+%quads.high = shufflevector <8 x RECIPE_STATE> %quads, <8 x RECIPE_STATE> poison, <4 x i32> <i32 4, i32 5, i32 6, i32 7>
+%result = fadd <4 x RECIPE_STATE> %quads.low, %quads.high
+ret <4 x RECIPE_STATE> %result
+}
+; A plain sum over stored weights on a CPU, the whole window. Each worker
+; takes one run of adjacent rows. A panel of up to 32 positions stages 16384
+; inputs in the state type: every input of one position, 512 of each of 32.
+; Four rows of weights decode once beside them, 512 at a time, and each row
+; dots every position of the panel. So a window reads each weight from memory
+; once for 32 positions, one position reads whole rows in order, and the
+; operands of the inner loop stay in the first-level cache. The tile holds the
+; columns and four rows of weights, each 16 values longer than its span so
+; that they take different cache sets, and the sums of 1024 rows at 32
+; positions: 51776 values.
+define internal void @packed_window_body(
+ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %rows, i32 %terms, i32 %in.length, i32 %out.length, i32 %out.begin, i32 %out.span,
+i1 %has.bias, i1 %relu, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, i32 %row.first, i32 %row.period, i32 %row.share, i32 %in.first, i32 %in.period, i32 %in.share ) #3 { entry:
+%thread = call i32 @recipe.group.id.x()
+%unit = call i32 @recipe.model.dot.run.length(i32 %node)
+%terms.wide = zext i32 %terms to i64
+%in.length.wide = zext i32 %in.length to i64
+%out.length.wide = zext i32 %out.length to i64
+%in.share.zero = icmp eq i32 %in.share, 0
+%in.share.nonzero = select i1 %in.share.zero, i32 1, i32 %in.share
+%in.periodic = icmp ne i32 %in.period, 0
+; The worker's rows: its share of the groups of four.
+%fours.over = add i32 %rows, 3
+%fours = lshr i32 %fours.over, 2
+%fours.wide = zext i32 %fours to i64
+%thread.wide = zext i32 %thread to i64
+%threads.wide = zext i32 %threads to i64
+%thread.after = add i64 %thread.wide, 1
+%share.low = mul i64 %fours.wide, %thread.wide
+%share.high = mul i64 %fours.wide, %thread.after
+%four.begin = udiv i64 %share.low, %threads.wide
+%four.end = udiv i64 %share.high, %threads.wide
+%row.begin.wide = shl i64 %four.begin, 2
+%row.end.wide = shl i64 %four.end, 2
+%row.begin = trunc i64 %row.begin.wide to i32
+%row.end.raw = trunc i64 %row.end.wide to i32
+%row.end.over = icmp ugt i32 %row.end.raw, %rows
+%row.end = select i1 %row.end.over, i32 %rows, i32 %row.end.raw
+%staged = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 0
+%decoded = getelementptr RECIPE_STATE, ptr addrspace(3) %staged, i32 16896
+%sums = getelementptr RECIPE_STATE, ptr addrspace(3) %staged, i32 19008
+br label %panel.loop
+panel.loop:
+%panel = phi i32 [ 0, %entry ], [ %panel.next, %block.end ]
+%panel.more = icmp ult i32 %panel, %out.span
+br i1 %panel.more, label %panel.step, label %exit
+panel.step:
+%panel.next = add i32 %panel, 32
+%panel.left = sub i32 %out.span, %panel
+%panel.whole = icmp ugt i32 %panel.left, 32
+%columns = select i1 %panel.whole, i32 32, i32 %panel.left
+%columns.four = and i32 %columns, -4
+%chunk.room = udiv i32 16384, %columns
+%chunk.span = and i32 %chunk.room, -512
+%pitch = add i32 %chunk.span, 16
+%position0.index = add i32 %out.begin, %panel
+%position0 = zext i32 %position0.index to i64
+br label %block.loop
+block.loop:
+%block.row = phi i32 [ %row.begin, %panel.step ], [ %block.next, %store.end ]
+%block.more = icmp ult i32 %block.row, %row.end
+br i1 %block.more, label %block.step, label %block.end
+block.step:
+%block.left = sub i32 %row.end, %block.row
+%block.whole = icmp ugt i32 %block.left, 1024
+%block.rows = select i1 %block.whole, i32 1024, i32 %block.left
+%block.next = add i32 %block.row, %block.rows
+br label %clear.loop
+clear.loop:
+%clear.row = phi i32 [ 0, %block.step ], [ %clear.next, %clear.loop ]
+%clear.at = shl i32 %clear.row, 5
+%clear.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %sums, i32 %clear.at
+store <32 x RECIPE_STATE> zeroinitializer, ptr addrspace(3) %clear.ptr, align RECIPE_STATE_ALIGN
+%clear.next = add i32 %clear.row, 1
+%clear.more = icmp ult i32 %clear.next, %block.rows
+br i1 %clear.more, label %clear.loop, label %chunk.loop
+chunk.loop:
+%chunk = phi i32 [ 0, %clear.loop ], [ %chunk.next, %group.end ]
+%chunk.more = icmp ult i32 %chunk, %terms
+br i1 %chunk.more, label %chunk.step, label %store.loop
+chunk.step:
+%chunk.next = add i32 %chunk, %chunk.span
+%chunk.left = sub i32 %terms, %chunk
+%chunk.whole = icmp ugt i32 %chunk.left, %chunk.span
+%chunk.terms = select i1 %chunk.whole, i32 %chunk.span, i32 %chunk.left
+br label %stage.loop
+stage.loop:
+%stage.k = phi i32 [ 0, %chunk.step ], [ %stage.k.next, %stage.k.done ]
+%stage.more = icmp ult i32 %stage.k, %chunk.terms
+br i1 %stage.more, label %stage.step, label %group.loop
+stage.step:
+; A die summing a share of the inputs reads input k at its place: channels
+; %in.first on, %in.share of every %in.period (or from %in.first on).
+%stage.term = add i32 %chunk, %stage.k
+%stage.period = udiv i32 %stage.term, %in.share.nonzero
+%stage.within = urem i32 %stage.term, %in.share.nonzero
+%stage.period.base = mul i32 %stage.period, %in.period
+%stage.placed = add i32 %stage.period.base, %stage.within
+%stage.local = select i1 %in.periodic, i32 %stage.placed, i32 %stage.term
+%stage.channel = add i32 %stage.local, %in.first
+%stage.channel.wide = zext i32 %stage.channel to i64
+%stage.row = mul i64 %stage.channel.wide, %in.length.wide
+%stage.first = add i64 %stage.row, %position0
+%stage.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i64 %stage.first
+%stage.slot = getelementptr RECIPE_STATE, ptr addrspace(3) %staged, i32 %stage.k
+br label %stage.position
+stage.position:
+%stage.p = phi i32 [ 0, %stage.step ], [ %stage.p.next, %stage.position ]
+%stage.from = getelementptr inbounds double, ptr addrspace(1) %stage.ptr, i32 %stage.p
+%stage.model = load double, ptr addrspace(1) %stage.from, align 8
+%stage.value = call RECIPE_STATE @recipe.decode(double %stage.model)
+%stage.column = mul i32 %stage.p, %pitch
+%stage.to = getelementptr RECIPE_STATE, ptr addrspace(3) %stage.slot, i32 %stage.column
+store RECIPE_STATE %stage.value, ptr addrspace(3) %stage.to, align RECIPE_STATE_ALIGN
+%stage.p.next = add i32 %stage.p, 1
+%stage.p.more = icmp ult i32 %stage.p.next, %columns
+br i1 %stage.p.more, label %stage.position, label %stage.k.done
+stage.k.done:
+%stage.k.next = add i32 %stage.k, 1
+br label %stage.loop
+group.loop:
+%group = phi i32 [ 0, %stage.loop ], [ %group.next, %piece.end ]
+%group.more = icmp ult i32 %group, %block.rows
+br i1 %group.more, label %group.step, label %group.end
+group.step:
+%group.next = add i32 %group, 4
+%group.left = sub i32 %block.rows, %group
+%group.whole = icmp ugt i32 %group.left, 4
+%group.rows = select i1 %group.whole, i32 4, i32 %group.left
+%group.row = add i32 %block.row, %group
+br label %piece.loop
+piece.loop:
+%piece = phi i32 [ 0, %group.step ], [ %piece.next, %single.end ]
+%piece.more = icmp ult i32 %piece, %chunk.terms
+br i1 %piece.more, label %piece.step, label %piece.end
+piece.step:
+%piece.next = add i32 %piece, 512
+%piece.left = sub i32 %chunk.terms, %piece
+%piece.whole = icmp ugt i32 %piece.left, 512
+%piece.terms = select i1 %piece.whole, i32 512, i32 %piece.left
+%piece.first = add i32 %chunk, %piece
+%piece.x = getelementptr RECIPE_STATE, ptr addrspace(3) %staged, i32 %piece
+br label %decode.row
+decode.row:
+%decode.r = phi i32 [ 0, %piece.step ], [ %decode.r.next, %decode.row.done ]
+%decode.row.index = add i32 %group.row, %decode.r
+%decode.row.wide = zext i32 %decode.row.index to i64
+%decode.row.at = mul i32 %decode.r, 528
+%decode.row.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %decoded, i32 %decode.row.at
+br label %decode.unit
+decode.unit:
+%decode.k = phi i32 [ 0, %decode.row ], [ %decode.k.next, %decode.unit ]
+%decode.term = add i32 %piece.first, %decode.k
+%decode.term.wide = zext i32 %decode.term to i64
+%decode.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %decode.row.ptr, i32 %decode.k
+call void @recipe.model.values(ptr addrspace(1) %weights, i64 %decode.row.wide, i64 %decode.term.wide, i32 %node, ptr addrspace(3) %decode.ptr, i64 %terms.wide)
+%decode.k.next = add i32 %decode.k, %unit
+%decode.k.more = icmp ult i32 %decode.k.next, %piece.terms
+br i1 %decode.k.more, label %decode.unit, label %decode.row.done
+decode.row.done:
+%decode.r.next = add i32 %decode.r, 1
+%decode.r.more = icmp ult i32 %decode.r.next, %group.rows
+br i1 %decode.r.more, label %decode.row, label %four.loop
+four.loop:
+%four = phi i32 [ 0, %decode.row.done ], [ %four.next, %four.end.rows ]
+%four.more = icmp ult i32 %four, %columns.four
+br i1 %four.more, label %four.step, label %single.loop
+four.step:
+%four.next = add i32 %four, 4
+%four.column = mul i32 %four, %pitch
+%four.x = getelementptr RECIPE_STATE, ptr addrspace(3) %piece.x, i32 %four.column
+br label %four.row
+four.row:
+%four.r = phi i32 [ 0, %four.step ], [ %four.r.next, %four.row ]
+%four.w.at = mul i32 %four.r, 528
+%four.w = getelementptr RECIPE_STATE, ptr addrspace(3) %decoded, i32 %four.w.at
+%four.dots = call <4 x RECIPE_STATE> @packed_dot4(ptr addrspace(3) %four.w, ptr addrspace(3) %four.x, i32 %pitch, i32 %piece.terms)
+%four.sum.row = add i32 %group, %four.r
+%four.sum.base = shl i32 %four.sum.row, 5
+%four.sum.at = add i32 %four.sum.base, %four
+%four.sum.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %sums, i32 %four.sum.at
+%four.prior = load <4 x RECIPE_STATE>, ptr addrspace(3) %four.sum.ptr, align RECIPE_STATE_ALIGN
+%four.sum = fadd <4 x RECIPE_STATE> %four.prior, %four.dots
+store <4 x RECIPE_STATE> %four.sum, ptr addrspace(3) %four.sum.ptr, align RECIPE_STATE_ALIGN
+%four.r.next = add i32 %four.r, 1
+%four.r.more = icmp ult i32 %four.r.next, %group.rows
+br i1 %four.r.more, label %four.row, label %four.end.rows
+four.end.rows:
+br label %four.loop
+single.loop:
+%single = phi i32 [ %columns.four, %four.loop ], [ %single.next, %single.done ]
+%single.more = icmp ult i32 %single, %columns
+br i1 %single.more, label %single.step, label %single.end
+single.step:
+%single.next = add i32 %single, 1
+%single.column = mul i32 %single, %pitch
+%single.x = getelementptr RECIPE_STATE, ptr addrspace(3) %piece.x, i32 %single.column
+br label %single.row
+single.row:
+%single.r = phi i32 [ 0, %single.step ], [ %single.r.next, %single.row ]
+%single.w.at = mul i32 %single.r, 528
+%single.w = getelementptr RECIPE_STATE, ptr addrspace(3) %decoded, i32 %single.w.at
+%single.dot = call RECIPE_STATE @packed_dot(ptr addrspace(3) %single.w, ptr addrspace(3) %single.x, i32 %piece.terms)
+%single.sum.row = add i32 %group, %single.r
+%single.sum.base = shl i32 %single.sum.row, 5
+%single.sum.at = add i32 %single.sum.base, %single
+%single.sum.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %sums, i32 %single.sum.at
+%single.prior = load RECIPE_STATE, ptr addrspace(3) %single.sum.ptr, align RECIPE_STATE_ALIGN
+%single.sum = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %single.prior, RECIPE_STATE %single.dot)
+store RECIPE_STATE %single.sum, ptr addrspace(3) %single.sum.ptr, align RECIPE_STATE_ALIGN
+%single.r.next = add i32 %single.r, 1
+%single.r.more = icmp ult i32 %single.r.next, %group.rows
+br i1 %single.r.more, label %single.row, label %single.done
+single.done:
+br label %single.loop
+single.end:
+br label %piece.loop
+piece.end:
+br label %group.loop
+group.end:
+br label %chunk.loop
+store.loop:
+%store.r = phi i32 [ 0, %chunk.loop ], [ %store.r.next, %store.row.done ]
+%store.more = icmp ult i32 %store.r, %block.rows
+br i1 %store.more, label %store.row, label %store.end
+store.row:
+%store.row.index = add i32 %block.row, %store.r
+%store.base = shl i32 %store.r, 5
+br label %store.position
+store.position:
+%store.p = phi i32 [ 0, %store.row ], [ %store.p.next, %store.position ]
+%store.at = add i32 %store.base, %store.p
+%store.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %sums, i32 %store.at
+%store.sum = load RECIPE_STATE, ptr addrspace(3) %store.ptr, align RECIPE_STATE_ALIGN
+%store.p.wide = zext i32 %store.p to i64
+%store.to = add i64 %position0, %store.p.wide
+call void @packed_row_store( ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %decode, i1 %has.bias, i1 %relu, i1 true, i1 true, i32 %store.row.index, i32 %rows, i32 %terms, i64 %out.length.wide, i64 %store.to, i64 %weight.base, RECIPE_STATE %store.sum, i32 %row.first, i32 %row.period, i32 %row.share )
+%store.p.next = add i32 %store.p, 1
+%store.p.more = icmp ult i32 %store.p.next, %columns
+br i1 %store.p.more, label %store.position, label %store.row.done
+store.row.done:
+%store.r.next = add i32 %store.r, 1
+br label %store.loop
+store.end:
+br label %block.loop
+block.end:
+br label %panel.loop
+exit:
+ret void
+}
 ; Rows of a plain sum over stored weights at tiles of four positions from
 ; %out.begin, one row per lane as in the lane body: each decoded weight adds
 ; into the lane's four positions, the last tile's past the window left unused.
