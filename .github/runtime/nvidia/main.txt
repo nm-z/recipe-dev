@@ -1,0 +1,31 @@
+/// One gated feed-forward block whose three sums share one format and shape, so one path serves all of them.
+/// Usage: nvpaths reference|run GGML_TYPE BITS FOLDER. `reference` keeps the logits of this machine's processor, and
+/// `run` holds the logits of the selected device against them.
+fn main() {
+	let arguments = std::env::args().collect::<Vec<_>>();
+	let [_, mode, kind, bits, folder] = &arguments[..] else { panic!("usage: nvpaths reference|run GGML_TYPE BITS FOLDER") };
+	let (kind, bits, folder) = (kind.parse::<u32>().expect("a GGML type"), bits.parse::<u8>().expect("a width"), PathBuf::from(folder));
+	let table = std::env::var("RECIPE_CONFIG").expect("RECIPE_CONFIG names the precision table");
+	let checkpoint = folder.join(format!("nvpaths-{kind}.gguf"));
+	if !checkpoint.exists() { write_packed_checkpoint(&checkpoint, [kind; 3]); }
+	let file = recipe.gguf(checkpoint.to_str().expect("the folder is not UTF-8"));
+	let input = recipe.model().no(bias).embed(PACKED_TOKENS, PACKED_WIDTH).fp(32);
+	let model = if bits == 8 {
+		input.res([(layer(PACKED_HIDDEN).int(8).silu().fp(32) * layer(PACKED_HIDDEN).int(8)).fp(32), layer(PACKED_WIDTH).int(8)]).fp(32).layer(PACKED_TOKENS).fp(32)
+	} else {
+		input.res([(layer(PACKED_HIDDEN).fp(32).silu().fp(32) * layer(PACKED_HIDDEN).fp(32)).fp(32), layer(PACKED_WIDTH).fp(32)]).fp(32).layer(PACKED_TOKENS).fp(32)
+	};
+	let placed = file.place(&model, 8, &[]);
+	let mut logits = placed.prefill(&[3, 0, 7, 12, 5]);
+	logits.extend(placed.step(9));
+	let kept = folder.join(format!("reference-{kind}-{bits}-{table}.txt"));
+	if mode == "reference" {
+		std::fs::write(kept, logits.iter().map(|value| format!("{value:e}\n")).collect::<String>()).expect("cannot keep the reference");
+		return;
+	}
+	let reference = std::fs::read_to_string(kept).expect("cannot read the reference").lines().map(|line| line.parse::<f64>().expect("a logit")).collect::<Vec<_>>();
+	assert_eq!(reference.len(), logits.len());
+	let range = reference.iter().copied().fold(f64::NEG_INFINITY, f64::max) - reference.iter().copied().fold(f64::INFINITY, f64::min);
+	let error = reference.iter().zip(&logits).map(|(want, got)| (want - got).abs()).fold(0.0_f64, |worst, value| if value.is_finite() { worst.max(value) } else { f64::INFINITY }) / range;
+	println!("type {kind} activations {bits} table {table}: {} largest difference {:.7} % of the logit range", if error <= 0.1 { "PASS" } else { "FAIL" }, error * 100.0);
+}
