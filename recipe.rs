@@ -17981,7 +17981,7 @@ struct Builder<'a> {
 /// The dimensions every row reads from the `<architecture>.*` namespace.
 struct Dimensions {
 	width: usize,
-	heads: usize,
+	heads: Vec<usize>,
 	kv: Vec<usize>,
 	head: Vec<usize>,
 	rope_dims: Vec<usize>,
@@ -17993,7 +17993,7 @@ struct Dimensions {
 	/// every block attends.
 	interval: Option<usize>,
 	delta: Option<DeltaDims>,
-	feed_forward: Option<usize>,
+	feed_forward: Option<Vec<usize>>,
 	experts: Option<ExpertDims>,
 	hyper: Option<(usize, usize)>,
 	indexer: Option<(usize, usize, usize)>,
@@ -18150,18 +18150,14 @@ impl<'a> Builder<'a> {
 		}
 		Ok(())
 	}
-	fn layer_integers(&self, suffix: &str, default: usize, layers: usize) -> Result<Vec<usize>> {
-		match self.file.value(&self.key(suffix)) {
-			None => Ok(vec![default; layers]),
-			Some(GgufValue::Array(values)) => {
-				require(values.len() == layers, format!("{}.{} holds {} values for {layers} layers", self.architecture, suffix, values.len()))?;
-				values.iter().map(|value| value.integer().and_then(|value| usize::try_from(value).ok()).ok_or_else(|| RecipeError::new(format!("{}.{} contains an invalid layer value", self.architecture, suffix)))).collect()
-			}
-			Some(value) => {
-				let value = value.integer().and_then(|value| usize::try_from(value).ok()).ok_or_else(|| RecipeError::new(format!("{}.{} is not a nonnegative integer", self.architecture, suffix)))?;
-				Ok(vec![value; layers])
-			}
-		}
+	/// The value `suffix` names for each layer. A file holds one number for all of them or a list with one for each.
+	fn layer_integers(&self, suffix: &str, layers: usize) -> Result<Option<Vec<usize>>> {
+		let key = self.key(suffix);
+		let Some(value) = self.file.value(&key) else { return Ok(None) };
+		let integer = |value: &GgufValue| value.integer().and_then(|value| usize::try_from(value).ok()).ok_or_else(|| RecipeError::new(format!("{key} holds a value that is not a nonnegative integer")));
+		let GgufValue::Array(values) = value else { return Ok(Some(vec![integer(value)?; layers])) };
+		require(values.len() == layers, format!("{key} holds {} values for {layers} layers", values.len()))?;
+		values.iter().map(integer).collect::<Result<Vec<_>>>().map(Some)
 	}
 	fn layer_booleans(&self, suffix: &str, default: bool, layers: usize) -> Result<Vec<bool>> {
 		match self.file.value(&self.key(suffix)) {
@@ -18177,20 +18173,22 @@ impl<'a> Builder<'a> {
 	fn dimensions(&self) -> Result<Dimensions> {
 		let layers = self.integer("block_count")?;
 		let width = self.integer("embedding_length")?;
-		let heads = self.integer("attention.head_count")?;
-		let kv = self.layer_integers("attention.head_count_kv", heads, layers)?;
-		require(heads != 0 && width % heads == 0 || self.present("attention.key_length"), format!("{heads} heads do not partition a stream of {width}"))?;
+		let named = |suffix: &str, default: &[usize]| -> Result<Vec<usize>> { Ok(self.layer_integers(suffix, layers)?.unwrap_or_else(|| default.to_vec())) };
+		let heads = self.layer_integers("attention.head_count", layers)?.ok_or_else(|| RecipeError::new(format!("{} is absent", self.key("attention.head_count"))))?;
+		let kv = named("attention.head_count_kv", &heads)?;
+		require(
+			self.present("attention.key_length") || heads.iter().zip(&kv).all(|(heads, kv)| *kv == 0 || *heads != 0 && width % heads == 0),
+			format!("{heads:?} heads do not partition a stream of {width}"),
+		)?;
 		let swa = self.layer_booleans("attention.sliding_window_pattern", false, layers)?;
-		let full_head = self.integer_or("attention.key_length", width / heads.max(1))?;
-		let full_value = self.integer_or("attention.value_length", full_head)?;
-		require(full_value == full_head, format!("attention keys are {full_head} wide and values {full_value}; the attention block takes one head width"))?;
-		let swa_head = self.integer_or("attention.key_length_swa", full_head)?;
-		let swa_value = self.integer_or("attention.value_length_swa", swa_head)?;
-		require(swa_value == swa_head, format!("sliding attention keys are {swa_head} wide and values {swa_value}; the attention block takes one head width"))?;
-		let head = swa.iter().map(|swa| if *swa { swa_head } else { full_head }).collect::<Vec<_>>();
-		let full_rope_dims = self.integer_or("rope.dimension_count", full_head)?;
-		let swa_rope_dims = self.integer_or("rope.dimension_count_swa", full_rope_dims)?;
-		let rope_dims = swa.iter().map(|swa| if *swa { swa_rope_dims } else { full_rope_dims }).collect::<Vec<_>>();
+		let by_kind = |full: &[usize], sliding: &[usize]| swa.iter().zip(full.iter().zip(sliding)).map(|(swa, (full, sliding))| if *swa { *sliding } else { *full }).collect::<Vec<_>>();
+		let full_head = named("attention.key_length", &heads.iter().map(|heads| width / heads.max(&1)).collect::<Vec<_>>())?;
+		let swa_head = named("attention.key_length_swa", &full_head)?;
+		let head = by_kind(&full_head, &swa_head);
+		let values = by_kind(&named("attention.value_length", &full_head)?, &named("attention.value_length_swa", &swa_head)?);
+		require(values == head, format!("attention keys are {head:?} wide and values {values:?}; the attention block takes one head width"))?;
+		let full_rope_dims = named("rope.dimension_count", &full_head)?;
+		let rope_dims = by_kind(&full_rope_dims, &named("rope.dimension_count_swa", &full_rope_dims)?);
 		let full_rope_base = if self.present("rope.freq_base") { self.file.float_at(&self.key("rope.freq_base"))? } else { 10000.0 };
 		let swa_rope_base = if self.present("rope.freq_base_swa") { self.file.float_at(&self.key("rope.freq_base_swa"))? } else { full_rope_base };
 		let rope_base = swa.iter().map(|swa| if *swa { swa_rope_base } else { full_rope_base }).collect::<Vec<_>>();
@@ -18242,7 +18240,7 @@ impl<'a> Builder<'a> {
 				})
 			}
 		};
-		let feed_forward = if self.present("feed_forward_length") { Some(self.integer("feed_forward_length")?) } else { None };
+		let feed_forward = self.layer_integers("feed_forward_length", layers)?;
 		require(experts.is_some() || feed_forward.is_some(), "the architecture names neither a feed-forward width nor experts")?;
 		let hyper = if self.present("hyper_connection.count") { Some((self.integer("hyper_connection.count")?, self.integer("hyper_connection.low_rank")?)) } else { None };
 		let indexer = if self.present("attention.indexer.head_count") {
@@ -18343,7 +18341,7 @@ impl<'a> Builder<'a> {
 	/// One attention block and the plan of its projection, its query and key
 	/// scales, and its output projection.
 	fn attention(&mut self, branch: Model, layer: usize, dimensions: &Dimensions) -> Result<Model> {
-		let (width, heads) = (dimensions.width, dimensions.heads);
+		let (width, heads) = (dimensions.width, dimensions.heads[layer]);
 		let (kv, head, rope_dims, rope_base) = (dimensions.kv[layer], dimensions.head[layer], dimensions.rope_dims[layer], dimensions.rope_base[layer]);
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
 		let projection = self.convention("attention-projection")?.to_owned();
@@ -18527,7 +18525,7 @@ impl<'a> Builder<'a> {
 	/// One gated feed-forward and the plan of its gate, up and down projections.
 	fn feed_forward(&mut self, branch: Model, layer: usize, dimensions: &Dimensions) -> Result<Model> {
 		let width = dimensions.width;
-		let hidden = dimensions.feed_forward.ok_or_else(|| RecipeError::new("the architecture names no feed-forward width"))?;
+		let hidden = dimensions.feed_forward.as_ref().map(|widths| widths[layer]).ok_or_else(|| RecipeError::new("the architecture names no feed-forward width"))?;
 		let name = |suffix: &str| format!("blk.{layer}.{suffix}");
 		let role = format!("block {layer} feed-forward");
 		let projection = self.convention("ffn-projection")?.to_owned();
