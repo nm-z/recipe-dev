@@ -11838,11 +11838,18 @@ mod tokenizer {
 						};
 						Ok(Value::List((start..end).map(Value::Int).collect()))
 					}
+					"strftime_now" if self.eat_op("(") => {
+						let arguments = self.arguments(live)?;
+						if !live { return Ok(Value::Undefined); }
+						local_time(&arguments.first().map(Value::text).unwrap_or_default()).map(Value::Text)
+					}
 					"raise_exception" if self.eat_op("(") => {
 						let arguments = self.arguments(live)?;
 						if live { return Err(RecipeError::new(arguments.first().map(Value::text).unwrap_or_else(|| "chat template raise_exception needs a message".to_owned()))); }
 						Ok(Value::Undefined)
 					}
+					// A template asks whether a function exists before it calls it.
+					"strftime_now" | "raise_exception" => Ok(Value::Bool(true)),
 					_ => Ok(self.scope.get(&name)),
 				},
 				other => Err(RecipeError::new(format!("chat template expression holds {other:?} where a value belongs"))),
@@ -11863,6 +11870,34 @@ mod tokenizer {
 			}
 			Ok(arguments)
 		}
+	}
+
+	/// The local time now, as C's `strftime` writes `format`.
+	fn local_time(format: &str) -> Result<String> {
+		unsafe extern "C" {
+			#[cfg(unix)]
+			fn localtime_r(seconds: *const i64, time: *mut [u64; 8]) -> *mut [u64; 8];
+			#[cfg(windows)]
+			fn _localtime64_s(time: *mut [u64; 8], seconds: *const i64) -> i32;
+			fn strftime(text: *mut std::ffi::c_char, bytes: usize, format: *const std::ffi::c_char, time: *const [u64; 8]) -> usize;
+		}
+		let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64);
+		// C's `struct tm` takes 56 bytes at most on the systems Recipe runs on.
+		let mut time = [0_u64; 8];
+		// The final space keeps an empty result apart from one that did not fit.
+		let format = std::ffi::CString::new(format!("{format} ")).map_err(|_| RecipeError::new("chat template date format holds a zero byte"))?;
+		let mut text = vec![0_u8; 256 + 64 * format.as_bytes().len()];
+		let length = unsafe {
+			#[cfg(unix)]
+			let known = !localtime_r(&seconds, &mut time).is_null();
+			#[cfg(windows)]
+			let known = _localtime64_s(&mut time, &seconds) == 0;
+			require(known, "the local time is unavailable to the chat template")?;
+			strftime(text.as_mut_ptr().cast(), text.len(), format.as_ptr(), &time)
+		};
+		require(length != 0, format!("chat template date format {format:?} cannot be written"))?;
+		text.truncate(length - 1);
+		String::from_utf8(text).map_err(|_| RecipeError::new("chat template date is not UTF-8"))
 	}
 
 	fn method(value: &Value, name: &str, arguments: &[Value]) -> Result<Value> {
@@ -17709,6 +17744,32 @@ fn bound_graph(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], chan
 	let graph = bound_graph_on(model, blocks, plan, input, channels, device)?;
 	Ok((graph, device))
 }
+/// llama.cpp's bounds of the YaRN ramp. It takes a file's own bounds for grok and mistral3 alone, which Recipe has no
+/// rows for: the gemma3 file of rnj-1 names 64, and llama.cpp runs it with 32.
+const YARN_FAST: f64 = 32.0;
+const YARN_SLOW: f64 = 1.0;
+/// How a file stretches its rotary positions past the trained context.
+enum RopeScaling { None, Linear(f64), Yarn { factor: f64, context: usize } }
+/// The scaling `<architecture>.rope.scaling.*` declares; like llama.cpp, a factor without a type is linear.
+fn rope_scaling(file: &Gguf, architecture: &str) -> Result<RopeScaling> {
+	let value = |suffix: &str| file.value(&format!("{architecture}.{suffix}"));
+	let real = |suffix: &str| value(suffix).and_then(GgufValue::float);
+	// Older files name a linear factor rope.scale_linear.
+	let factor = real("rope.scaling.factor").or_else(|| real("rope.scale_linear")).filter(|factor| *factor != 0.0).unwrap_or(1.0);
+	Ok(match value("rope.scaling.type").and_then(GgufValue::text).unwrap_or("linear") {
+		// The short and long rotary factors of the file hold the whole scaling.
+		"none" | "longrope" => RopeScaling::None,
+		"linear" if factor == 1.0 => RopeScaling::None,
+		"linear" => RopeScaling::Linear(factor),
+		"yarn" => {
+			let context = value("rope.scaling.original_context_length").or_else(|| value("context_length")).and_then(GgufValue::integer);
+			let context = context.ok_or_else(|| RecipeError::new(format!("{architecture} scales its rotary positions by yarn and names no context length")))? as usize;
+			require(factor >= 1.0 && context != 0, format!("{architecture} names a yarn factor of {factor} over {context} positions; both are at least one"))?;
+			RopeScaling::Yarn { factor, context }
+		}
+		other => return Err(RecipeError::new(format!("{architecture}.rope.scaling.type {other:?} is unknown; Recipe has none, linear, yarn and longrope"))),
+	})
+}
 /// The attention scale the file names for rotary embedding, as float bits. A file that names none keeps the unscaled rotation.
 fn rope_attn_factor(file: &Gguf, architecture: &str) -> u64 {
 	file.value(&format!("{architecture}.rope.scaling.attn_factor")).and_then(GgufValue::float).unwrap_or(1.0).to_bits()
@@ -17917,7 +17978,7 @@ fn observed_conventions(file: &Gguf) -> Result<BTreeMap<&'static str, String>> {
 		}
 		if attention || delta {
 			note("attn-pre-norm", flag(has(&name("attn_norm.weight"))));
-			note("attn-post-norm", flag(has(&name("post_attention_norm.weight"))));
+			note("attn-post-norm", flag(has(&name("post_attention_norm.weight")) && !feeds_forward(file, layer)));
 		}
 		if has(&name("ffn_gate.weight")) || has(&name("ffn_up.weight")) || has(&name("ffn_gate_inp.weight")) || has(&name("ffn_gate_exps.weight")) {
 			if has(&name("ffn_gate.weight")) { note("ffn-projection", "split".to_owned()); } else if has(&name("ffn_up.weight")) && !has(&name("ffn_gate_inp.weight")) { note("ffn-projection", "fused".to_owned()); }
@@ -18053,7 +18114,7 @@ impl Bound {
 	/// This can exceed the architecture layer count because each transformer
 	/// layer has separate attention and feed-forward residual blocks.
 	pub fn placement_blocks(&self) -> usize {
-		self.model.blocks.len()
+		with_last_projection(&self.model).blocks.len()
 	}
 	/// The stored tensors the plan reads, each counted once: as a mapped view, or
 	/// as the values the host rewrote from it.
@@ -18086,7 +18147,9 @@ impl Bound {
 	/// `positions` token ids. `split` names the Recipe blocks each device takes;
 	/// an empty split is measured from each device's free memory.
 	pub fn place(&self, positions: usize, split: &[usize]) -> Placed {
-		selected_gpus().and_then(|devices| place_bound(self, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
+		// A tape keeps one window of a long sequence, so a placed model answers with its last position.
+		let bound = Bound { file: self.file.clone(), model: with_last_projection(&self.model), plan: self.plan.clone(), blocks: self.blocks, tensors: self.tensors, vocabulary: self.vocabulary };
+		selected_gpus().and_then(|devices| place_bound(&bound, positions, split, devices)).unwrap_or_else(|error| panic!("{error}"))
 	}
 	/// Decode through this bound model after placing it across the selected devices.
 	pub fn decode(&self, positions: usize, split: &[usize], prompt: &[u32], sampler: &mut Sampler, stop: &[u32], budget: usize) -> Generation {
@@ -18506,7 +18569,11 @@ impl<'a> Builder<'a> {
 				_ => self.file.tensor("rope_freqs.weight").is_some(),
 			}
 		};
+		// A sliding layer rotates by its own base, unscaled.
+		let scaling = if dimensions.swa[layer] { RopeScaling::None } else { rope_scaling(self.file, self.architecture)? };
+		let factors = factors || matches!(scaling, RopeScaling::Linear(_));
 		block = block.rope(self.rope, rope_dims, rope_base);
+		if let RopeScaling::Yarn { factor, context } = scaling { block = block.yarn(factor, context, YARN_FAST, YARN_SLOW); }
 		let attn_factor = rope_attn_factor(self.file, self.architecture);
 		block = block.edit(|model| {
 			let Operation::Attention(attention) = &mut model.blocks.last_mut().unwrap().operation else { unreachable!() };
@@ -19558,6 +19625,13 @@ fn conventional_plan(file: &Gguf, model: &Model) -> Result<Binding> {
 	builder.plan.mark_unread(file);
 	Ok(builder.plan)
 }
+/// Whether `post_attention_norm` of block `layer` normalizes the input of the
+/// feed-forward and not the output of the attention: the file then has neither
+/// an `ffn_norm` nor a `post_ffw_norm`.
+fn feeds_forward(file: &Gguf, layer: usize) -> bool {
+	let has = |suffix: &str| file.tensor(&format!("blk.{layer}.{suffix}.weight")).is_some();
+	has("post_attention_norm") && !has("ffn_norm") && !has("post_ffw_norm")
+}
 /// Resolve optional source planes inside the model builder. The user declares
 /// each branch's operation and dimensions; the file determines its trained
 /// normalization scales and rotary factors.
@@ -19567,7 +19641,11 @@ fn adapt_file_branch(file: &Gguf, parts: &mut Vec<Block>, layer: usize, part: &s
 	for block in parts.iter_mut() {
 		if let Operation::Attention(attention) = &mut block.operation {
 			if block.qk.is_none() && (file.tensor(&name("attn_q_norm.weight")).is_some() || file.tensor(&name("attn_k_norm.weight")).is_some()) { block.qk = Some(BlockNormalization::Rms); }
-			attention.factors |= attention.rope.is_some() && (file.tensor("rope_factors_short.weight").is_some() || (attention.window == 0 && file.tensor("rope_freqs.weight").is_some()));
+			// A full layer whose definition spells no scaling takes the scaling of the file; a sliding layer rotates unscaled.
+			if attention.rope.is_some() && attention.yarn.is_none() && attention.window == 0 && let Ok(RopeScaling::Yarn { factor, context }) = rope_scaling(file, architecture) {
+				attention.yarn = Some((factor.to_bits(), context, YARN_FAST.to_bits(), YARN_SLOW.to_bits()));
+			}
+			attention.factors |= attention.rope.is_some() && (file.tensor("rope_factors_short.weight").is_some() || (attention.window == 0 && (file.tensor("rope_freqs.weight").is_some() || (attention.yarn.is_none() && matches!(rope_scaling(file, architecture), Ok(RopeScaling::Linear(_)))))));
 			attention.attn_factor = rope_attn_factor(file, architecture);
 			if let Some(index) = &mut attention.index {
 				if index.score.is_none() && (file.tensor(&name("indexer.q_norm.weight")).is_some() || file.tensor(&name("indexer.k_norm.weight")).is_some()) {
@@ -19577,7 +19655,7 @@ fn adapt_file_branch(file: &Gguf, parts: &mut Vec<Block>, layer: usize, part: &s
 		}
 	}
 	let post = if part == "attn" { "post_attention_norm.weight" } else { "post_ffw_norm.weight" };
-	if file.tensor(&name(post)).is_some() {
+	if file.tensor(&name(post)).is_some() && !(part == "attn" && feeds_forward(file, layer)) {
 		if let Some(block) = parts.last_mut().filter(|block| !block.has_normalization()) { block.maps.push(ActivationStep::new(ActivationMap::Normalize(BlockNormalization::Rms))); }
 	}
 	if plain {
@@ -19899,18 +19977,24 @@ impl Builder<'_> {
 			scales.extend(self.scale(k_norm, &role, head, kv, &order)?);
 			self.slot(scales);
 		}
+		// The scaling of the file, where the definition spells none. A type Recipe does not know is refused here.
+		let scaling = if attention.rope.is_some() && attention.yarn.is_none() { rope_scaling(self.file, self.architecture)? } else { RopeScaling::None };
 		if attention.factors {
 			let factors_name = named.factors.as_deref().unwrap_or("rope_freqs.weight");
 			if named.factors_long.is_some() || (spelled.is_none() && self.file.tensor(factors_name).is_none() && self.file.tensor("rope_factors_short.weight").is_some()) {
 				let original = self.integer_or("rope.scaling.original_context_length", self.integer_or("context_length", 0)?)?;
 				require(original != 0, format!("{role} selects short or long rotary factors by context, but the file names no context length"))?;
-				let (short_name, long_name) = (named.factors.clone().unwrap_or_else(|| "rope_factors_short.weight".to_owned()), named.factors_long.clone().unwrap_or_else(|| "rope_factors_long.weight".to_owned()));
+				// Without spelled names the two standard ones apply, not the name of a single factor tensor.
+				let spelled = |name: &Option<String>, standard: &str| name.clone().filter(|_| named.factors_long.is_some()).unwrap_or_else(|| standard.to_owned());
+				let (short_name, long_name) = (spelled(&named.factors, "rope_factors_short.weight"), spelled(&named.factors_long, "rope_factors_long.weight"));
 				let (short, long) = (self.tensor(&short_name, &role)?, self.tensor(&long_name, &role)?);
 				let fits = |tensor: &GgufTensor| attention.rope.is_some() && tensor.elements() == rope_dims / 2;
 				require(fits(&short) && fits(&long), format!("{} holds {} values; {role} rotates {} channel pairs", short.name, short.elements(), rope_dims / 2))?;
 				let group = self.plan.nodes.len();
 				self.slot(vec![Plane::Mapped(short)]);
 				self.plan.rope_long.push((group, long, original));
+			} else if let (None, RopeScaling::Linear(factor)) = (self.file.tensor(factors_name), scaling) {
+				self.slot(vec![Plane::Owned { name: format!("linear rotary scaling of {role}"), values: vec![factor; rope_dims / 2] }]);
 			} else {
 				let factors = self.tensor(factors_name, &role)?;
 				require(factors.elements() == rope_dims / 2, format!("tensor {factors_name} holds {} values; {role} requires {} rotary factors", factors.elements(), rope_dims / 2))?;
@@ -27684,13 +27768,16 @@ enum CheckpointStatus {
 	Saved,
 	Kept,
 }
-fn checkpoint(path: &Path, schema: &DataSchema, stored: &mut bundle::StoredGraph, tape: &DeviceTape) -> Result<CheckpointStatus> {
+/// Saves the captured state unless the bundle at `path` holds weights of a loss no
+/// higher than `reached`. `loss` is the loss of the captured weights, which the bundle
+/// stores with them; it is infinite when no pass has measured it.
+fn checkpoint(path: &Path, schema: &DataSchema, stored: &mut bundle::StoredGraph, reached: f64, loss: f64) -> Result<CheckpointStatus> {
 	if let Ok((_, saved)) = bundle::load_semantic(path) {
-		if saved.first().and_then(|g| g.state.best_loss.first().copied()).is_some_and(|v| v <= tape.best_loss()[0]) {
+		if saved.first().and_then(|g| g.state.best_loss.first().copied()).is_some_and(|saved| saved <= reached) {
 			return Ok(CheckpointStatus::Kept);
 		}
 	}
-	tape.capture(&mut stored.graph)?;
+	*stored.graph.state.best_loss.first_mut().ok_or_else(|| RecipeError::new("the captured state has no loss"))? = loss;
 	bundle::save_semantic(path, schema, std::slice::from_mut(stored))?;
 	Ok(CheckpointStatus::Saved)
 }
@@ -38478,6 +38565,9 @@ impl Train {
 		let mut r2_history = ScalarHistory::default();
 		let tolerance = self.stop.unwrap_or(0.0);
 		let mut epoch_seconds = 0.0;
+		// Whether `stored` holds the weights the next epoch starts from. That epoch
+		// measures their loss, which decides whether they are saved.
+		let mut captured = false;
 		require(tolerance.is_finite() && (0.0..=1.0).contains(&tolerance), "stop must be between zero and one")?;
 		for _ in 0..self.epochs {
 			if INTERRUPTED.load(Ordering::Acquire) {
@@ -38490,13 +38580,16 @@ impl Train {
 			let schedule = tape.schedule();
 			let ((metrics, checkpoint, predictions), seconds, live) = self.live_epoch(model, run, epoch, self.epochs, config, &schedule, || {
 				let dispatched = tape.epoch(self.learning_rate, tolerance, config);
-				let ((metrics, checkpoint_requested), checkpoint) = self.finish_dispatch(dispatched, &mut stored, &prepared.schema, &tape, None)?;
+				let measured = dispatched.as_ref().ok().filter(|_| captured).map(|(metrics, _)| metrics.loss);
+				let ((metrics, checkpoint_requested), checkpoint) = self.finish_dispatch(dispatched, &mut stored, &prepared.schema, &tape, measured)?;
 				let predictions = tape.predictions()?;
 				if checkpoint_requested {
 					stored.bn_stats = tape.extract_bn_stats()?
 				}
-				let (_, persisted) = self.finish_dispatch(Ok(()), &mut stored, &prepared.schema, &tape, checkpoint_requested.then_some(()))?;
-				let checkpoint = checkpoint.or(persisted);
+				captured = checkpoint_requested && self.save.is_some();
+				if captured {
+					tape.capture(&mut stored.graph)?
+				}
 				let (_, persisted) = self.finish_dispatch(Ok(()), &mut stored, &prepared.schema, &tape, None)?;
 				Ok((metrics, checkpoint.or(persisted), predictions))
 			})?;
@@ -38562,7 +38655,10 @@ impl Train {
 		if !evaluated.is_empty() {
 			predictions = evaluated
 		}
-		self.finish_dispatch(Ok(()), &mut stored, &prepared.schema, &tape, Some(()))?;
+		if self.save.is_some() {
+			tape.capture(&mut stored.graph)?
+		}
+		self.finish_dispatch(Ok(()), &mut stored, &prepared.schema, &tape, Some(final_metrics.loss))?;
 		let itl = TrainingPoint { loss: initial_loss, predictions: initial_predictions.clone(), r2: initial_r2, rat: RatPoint::default() };
 		let fnl = TrainingPoint { loss: final_loss, predictions: predictions.clone(), r2, rat: RatPoint::default() };
 		let mut observability = training_observability(data, training_rows, &tape, itl, loss_history, prediction_history, r2_history, RatHistory::default(), fnl, tape.step() as usize, epoch_seconds)?;
@@ -38586,14 +38682,20 @@ impl Train {
 			epoch_seconds,
 		})
 	}
-	fn finish_dispatch<T>(&self, result: Result<T>, stored: &mut bundle::StoredGraph, schema: &DataSchema, tape: &DeviceTape, request: Option<()>) -> Result<(T, Option<CheckpointStatus>)> {
-		let request = if INTERRUPTED.load(Ordering::Acquire) && !INTERRUPT_CHECKPOINTED.swap(true, Ordering::AcqRel) { Some(()) } else { request.filter(|_| !INTERRUPTED.load(Ordering::Acquire)) };
-		let checkpoint = if request.is_some()
-			&& let Some(path) = &self.save
-		{
-			Some(checkpoint(path, schema, stored, tape)?)
-		} else {
-			None
+	/// Saves the captured state when `measured` gives its loss. An interrupted run saves
+	/// its current state once instead. No pass can measure that state any more, so the
+	/// last epoch's loss decides whether it replaces the bundle.
+	fn finish_dispatch<T>(&self, result: Result<T>, stored: &mut bundle::StoredGraph, schema: &DataSchema, tape: &DeviceTape, measured: Option<f64>) -> Result<(T, Option<CheckpointStatus>)> {
+		let interrupted = INTERRUPTED.load(Ordering::Acquire);
+		let current = interrupted && !INTERRUPT_CHECKPOINTED.swap(true, Ordering::AcqRel);
+		let checkpoint = match (&self.save, measured) {
+			(Some(path), _) if current => {
+				tape.capture(&mut stored.graph)?;
+				let last = tape.best_loss()[1];
+				Some(checkpoint(path, schema, stored, if last.is_nan() { f64::INFINITY } else { last }, f64::INFINITY)?)
+			}
+			(Some(path), Some(loss)) if !interrupted => Some(checkpoint(path, schema, stored, loss, loss)?),
+			_ => None,
 		};
 		result.map(|value| (value, checkpoint))
 	}

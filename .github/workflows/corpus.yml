@@ -1,0 +1,95 @@
+name: corpus
+
+# Issue #1044 on the processor: the logits of every corpus model against
+# llama.cpp, edited definitions that have to run, and training from a file.
+# Each night runs the small models on the default branch. A dispatch names any
+# row of the table in .github/runtime/corpus.sh.
+
+on:
+  schedule:
+    - cron: '20 11 * * *'
+  workflow_dispatch:
+    inputs:
+      check:
+        description: decode, edit or train
+        default: decode
+        type: string
+      models:
+        description: names from the table in corpus.sh, one job for each
+        default: mistral-7b-q4 rnj-1-q4 phi-3.5-mini-q4
+        type: string
+      steps:
+        description: tokens to decode
+        default: '1024'
+        type: string
+      config:
+        description: precision table of the run, empty for the default one
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corpus-${{ github.event_name == 'schedule' && 'nightly' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      cells: ${{ steps.cells.outputs.cells }}
+    steps:
+      - name: Name the check and the model of each job
+        id: cells
+        env:
+          EVENT: ${{ github.event_name }}
+          CHECK: ${{ inputs.check }}
+          MODELS: ${{ inputs.models }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = schedule ]; then
+            small='llama-3.2-1b-q4 llama-3.2-1b-q8 qwen2.5-0.5b-q4 qwen2.5-0.5b-q8 qwen3-0.6b-q4 qwen3-0.6b-q8 qwen3.5-0.8b-q4 qwen3.5-0.8b-q8 gemma-3-1b-q4 gemma-3-1b-q8'
+            rows="decode $small"$'\n'"edit llama-3.2-1b-q4 qwen3-0.6b-q8"$'\n'"train smollm2-135m-q8 gemma-3-270m-q8"
+          else
+            rows="$CHECK $MODELS"
+          fi
+          echo "cells=$(jq -Rnc '[inputs | split(" ") | map(select(. != "")) | .[0] as $check | .[1:][] | {check: $check, model: .}]' <<< "$rows")" >> "$GITHUB_OUTPUT"
+
+  cell:
+    name: ${{ matrix.cell.check }} ${{ matrix.cell.model }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    container:
+      image: archlinux:base-devel
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: ${{ fromJSON(needs.plan.outputs.cells) }}
+    steps:
+      - name: Install the Arch toolchain
+        run: pacman -Syu --noconfirm --needed git rust clang llvm lld
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the library and CLI
+        run: cargo build --release --lib --bin recipe
+
+      - name: Run the check
+        env:
+          CORPUS_CHECK: ${{ matrix.cell.check }}
+          CORPUS_STEPS: ${{ inputs.steps || '1024' }}
+          CORPUS_CONFIG: ${{ inputs.config }}
+          MODEL: ${{ matrix.cell.model }}
+        run: .github/runtime/corpus.sh "$MODEL"
+
+      - name: Keep the log and the node table
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.cell.check }}-${{ matrix.cell.model }}
+          path: evidence/
+          retention-days: 30

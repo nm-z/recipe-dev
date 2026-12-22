@@ -14,7 +14,7 @@ Recipe targets inexpensive GPUs and CPUs. Follow `.docs/nums.ogdl`.
 
 - `cargo check --lib --bin recipe`: check compilation.
 - `cargo build --release --lib --bin recipe`: build optimized binaries.
-- `cargo fmt --check`: check formatting against `rustfmt.toml`.
+- `rustfmt --edition 2024 --emit stdout < recipe.rs > /dev/null`: check the syntax, and the same for `cli.rs` and `build.rs`. It is no format check: `rustfmt.toml` has settings of the nightly channel, and the files differ from the output of the stable one. `cargo fmt --check` took 6.2 GB of memory for `recipe.rs`.
 - `recipe run rnj-1.rs --device archy:nv6.nv7 --ctx 128`: run the model on Archy's K80.
 
 Edit locally; rsync for remote development. Recipe owns execution and file resolution.

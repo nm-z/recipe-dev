@@ -297,40 +297,40 @@ fn decode_split(work: &Path, capped: bool) {
 	println!("{ids:?} {}", placed.moved_bytes());
 }
 
-/// One, two and four dies of the processor decode the same ids. For one token
+/// One, two and four of the named dies decode the same ids. For one token
 /// each die sends the others its part of the feed-forward's sum. The head's rows
 /// stay where they are: the machine alone reads them.
-fn check_split(report: &mut Report, work: &Path) {
+fn check_split(report: &mut Report, work: &Path, dies: &[&str]) {
 	write_split_checkpoint(&work.join("split.gguf"), SPLIT_WIDTH, SPLIT_HIDDEN, SPLIT_VOCABULARY);
-	let decode = |dies: usize, head: &str| {
+	let decode = |count: usize, head: &str| {
 		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).args(["--split", head])
-			.env("RECIPE_DEVICE", vec!["cpu"; dies].join(".")).output().expect("cannot execute the split decode");
-		assert!(output.status.success(), "the decode on {dies} dies failed: {}", String::from_utf8_lossy(&output.stderr));
+			.env("RECIPE_DEVICE", dies[..count].join(".")).output().expect("cannot execute the split decode");
+		assert!(output.status.success(), "the decode on {count} dies failed: {}", String::from_utf8_lossy(&output.stderr));
 		let text = String::from_utf8_lossy(&output.stdout).into_owned();
 		let (ids, moved) = text.lines().last().and_then(|line| line.rsplit_once(' ')).expect("the split decode printed no ids");
-		let logits = std::fs::read(work.join(format!("split-{dies}.bin"))).expect("cannot read the split logits");
+		let logits = std::fs::read(work.join(format!("split-{count}.bin"))).expect("cannot read the split logits");
 		let logits = logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
 		(ids.to_owned(), moved.parse::<usize>().expect("the split decode printed no byte count"), logits)
 	};
 	for (head, names) in [("bare", ["split_two_dies", "split_four_dies"]), ("capped", ["split_two_dies_capped", "split_four_dies_capped"])] {
 		let (ids, _, whole) = decode(1, head);
 		let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
-		for (name, dies) in names.into_iter().zip([2, 4]) {
-			let (split_ids, moved, logits) = decode(dies, head);
-			let expected = dies * (dies - 1) * SPLIT_WIDTH * 4;
+		for (name, count) in names.into_iter().zip([2, 4]).filter(|(_, count)| *count <= dies.len()) {
+			let (split_ids, moved, logits) = decode(count, head);
+			let expected = count * (count - 1) * SPLIT_WIDTH * 4;
 			let worst = worst_absolute(&logits, &whole);
 			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
 				format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
 		}
 	}
-	let every = |dies: usize| std::fs::read(work.join(format!("split-every-{dies}.bin"))).expect("cannot read the split positions")
+	let every = |count: usize| std::fs::read(work.join(format!("split-every-{count}.bin"))).expect("cannot read the split positions")
 		.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
 	let whole = every(1);
 	let largest = |position: usize| (0..SPLIT_VOCABULARY).map(|channel| whole[channel * SPLIT_POSITIONS + position].abs()).fold(0.0_f64, f64::max);
 	let filled = (0..SPLIT_POSITIONS).all(|position| largest(position) > 0.0);
 	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
-	for (name, dies) in [("split_two_dies_every_position", 2), ("split_four_dies_every_position", 4)] {
-		let worst = worst_absolute(&every(dies), &whole);
+	for (name, count) in [("split_two_dies_every_position", 2), ("split_four_dies_every_position", 4)].into_iter().filter(|(_, count)| *count <= dies.len()) {
+		let worst = worst_absolute(&every(count), &whole);
 		report.record(name, filled && whole.len() == SPLIT_VOCABULARY * SPLIT_POSITIONS && worst < range * 1e-3, format!("positions={SPLIT_POSITIONS} filled={filled} worst_abs_err={worst:.9} logit_range={range:.6}"));
 	}
 }
@@ -339,6 +339,8 @@ fn check_split(report: &mut Report, work: &Path) {
 /// crosses between the dies three times: the rows of the queries, keys and
 /// values, the rows of the attention's output, and the feed-forward's sum.
 const WIDE_WIDTH: usize = 4096;
+/// One head of the whole width takes more shared memory than a T4 has.
+const WIDE_HEADS: usize = 16;
 const WIDE_HIDDEN: usize = 1024;
 const WIDE_VOCABULARY: usize = 256;
 /// More than the 128 positions one window holds.
@@ -353,7 +355,7 @@ fn decode_wide(work: &Path) {
 	let file = Gguf::open(&work.join("wide.gguf")).expect("cannot open the wide checkpoint");
 	let gate = layer(WIDE_HIDDEN).fp(32).silu().fp(32);
 	let up = layer(WIDE_HIDDEN).fp(32);
-	let model = recipe.model().no(bias).embed(WIDE_VOCABULARY, WIDE_WIDTH).fp(32).res([attn(1).fp(32)]).fp(32)
+	let model = recipe.model().no(bias).embed(WIDE_VOCABULARY, WIDE_WIDTH).fp(32).res([attn(WIDE_HEADS).fp(32)]).fp(32)
 		.res([(gate * up).fp(32), layer(WIDE_WIDTH).fp(32)]).fp(32).layer(WIDE_VOCABULARY).fp(32);
 	let placed = file.place(&model, WIDE_PROMPT + WIDE_STEPS, &[]);
 	let ids = (0..WIDE_PROMPT + WIDE_STEPS).map(|index| (index * 37 % WIDE_VOCABULARY) as u32).collect::<Vec<_>>();
@@ -626,9 +628,9 @@ fn stopped(output: &std::process::Output) -> String {
 	format!("{said} ({})", output.status)
 }
 
-/// The processor plays two and three dies, each with the program of its own graph,
-/// and decodes the ids one die decodes. An export writes the programs of two.
-fn check_dies(report: &mut Report, root: &Path, work: &Path) {
+/// Two and three of the named dies, each with the program of its own graph, decode
+/// the ids the first of them decodes. An export writes the programs of two.
+fn check_dies(report: &mut Report, root: &Path, work: &Path, dies: &[&str]) {
 	write_die_checkpoint(&work.join("dies.gguf"));
 	let run = |devices: &str, int8: bool| {
 		let path = work.join(format!("dies-{devices}-{int8}.txt"));
@@ -643,22 +645,37 @@ fn check_dies(report: &mut Report, root: &Path, work: &Path) {
 		let logits = lines.flat_map(str::split_whitespace).map(|bits| f64::from_bits(u64::from_str_radix(bits, 16).expect("a logit is not hexadecimal"))).collect::<Vec<_>>();
 		(ids, logits, if output.status.success() { "ended".to_owned() } else { stopped(&output) })
 	};
-	let whole = [run("cpu", false), run("cpu", true)];
-	for (name, devices, int8) in [("two_dies_decode_alike", "cpu.cpu", false), ("three_dies_decode_alike", "cpu.cpu.cpu", false), ("two_dies_decode_int8_alike", "cpu.cpu", true)] {
+	let whole = [run(dies[0], false), run(dies[0], true)];
+	for (name, count, int8) in [("two_dies_decode_alike", 2, false), ("three_dies_decode_alike", 3, false), ("two_dies_decode_int8_alike", 2, true)].into_iter().filter(|(_, count, _)| *count <= dies.len()) {
 		let one = &whole[usize::from(int8)];
 		let range = one.1.iter().copied().fold(f64::NEG_INFINITY, f64::max) - one.1.iter().copied().fold(f64::INFINITY, f64::min);
-		let split = run(devices, int8);
+		let split = run(&dies[..count].join("."), int8);
 		let complete = one.1.len() == DIE_STEPS * DIE_VOCABULARY && one.1.len() == split.1.len();
 		let worst = if complete { worst_absolute(&split.1, &one.1) } else { f64::INFINITY };
 		report.record(name, complete && one.0 == split.0 && worst <= range * 1e-3,
 			format!("steps={DIE_STEPS} worst_abs_err={worst:.3e} logit_range={range:.3} one=[{}] {} split=[{}] {}", one.0, one.2, split.0, split.2));
 	}
 
-	let script = work.join("dies.rs");
-	std::fs::copy(root.join("suite.rs"), &script).expect("cannot copy the suite");
-	let output = std::process::Command::new(environment("RECIPE_BINARY")).arg(&script).args(["--device", "cpu.cpu", "export"]).env("RECIPE_SUITE_GROUP", "decode-dies").output().expect("cannot export the dies");
-	let tables = [0, 1].map(|die| std::fs::read_to_string(work.join(format!("dies.die{die}.cpu.tsv"))).unwrap_or_default());
-	let programs = [0, 1].iter().all(|die| std::fs::read_to_string(work.join(format!("dies.die{die}.cpu.ll"))).is_ok_and(|ir| ir.contains("@recipe_model_forward")));
+	if dies.len() < 2 { return; }
+	let devices = dies[..2].join(".");
+	// The launcher sets the path beside the script; a suite that runs without one names it itself.
+	let mut command = match std::env::var_os("RECIPE_BINARY") {
+		Some(binary) => {
+			let script = work.join("dies.rs");
+			std::fs::copy(root.join("suite.rs"), &script).expect("cannot copy the suite");
+			let mut command = std::process::Command::new(binary);
+			command.arg(&script).args(["--device", &devices, "export"]);
+			command
+		}
+		None => {
+			let mut command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
+			command.env("RECIPE_EXPORT", work.join("dies")).env("RECIPE_DEVICE", &devices);
+			command
+		}
+	};
+	let output = command.env("RECIPE_SUITE_GROUP", "decode-dies").output().expect("cannot export the dies");
+	let tables = [0, 1].map(|die: usize| std::fs::read_to_string(work.join(format!("dies.die{die}.{}.tsv", dies[die]))).unwrap_or_default());
+	let programs = [0, 1].iter().all(|die: &usize| std::fs::read_to_string(work.join(format!("dies.die{die}.{}.ll", dies[*die]))).is_ok_and(|ir| ir.contains("@recipe_model_forward")));
 	let count = |table: &str, operation: &str| table.lines().filter(|line| line.split('\t').nth(1) == Some(operation)).count();
 	// The parts one die computes a share of: rows of a matrix, or its inputs.
 	let shares = tables[0].lines().skip(1).filter_map(|line| {
@@ -1179,6 +1196,20 @@ fn check_narrow(report: &mut Report, root: &Path, work: &Path) {
 	}
 }
 
+/// The default `stop` saves during training, after a loss that rose. The loss a bundle
+/// stores must be the loss of its weights, and no higher than the loss the run ends with.
+fn check_checkpoint_loss(report: &mut Report, root: &Path, work: &Path) {
+	let data = dataset(&root.join("data/linear.csv"));
+	for (name, model) in [("checkpoint_loss_fp16", recipe.model().layer(1).fp(16)), ("checkpoint_loss_bf16", recipe.model().layer(1).bf(16))] {
+		let (model, bundle) = (model.loss(mse), work.join(format!("{name}.ogdl")));
+		if bundle.exists() { std::fs::remove_file(&bundle).expect("cannot remove an earlier bundle"); }
+		let run = recipe.train().seed(SEED).lr(RATE).epochs(EPOCHS).save(&bundle).run(&model, &data);
+		let stored = bundle_field(&bundle, "best_loss")[0].split_whitespace().next().and_then(|loss| loss.parse::<f64>().ok()).expect("the bundle stores no loss");
+		let resumed = recipe.train().seed(SEED).lr(RATE).epochs(1).resume(&bundle).run(&model, &data).initial_loss();
+		report.record(name, (resumed - stored).abs() <= 1e-5 * stored && stored <= run.final_loss() * (1.0 + 1e-5), format!("stored_loss={stored:.9e} resumed_loss={resumed:.9e} final_loss={:.9e}", run.final_loss()));
+	}
+}
+
 /// Repeats the narrow checks with the fp64 accumulator of `check64`. Each fit must
 /// also end no worse than twice the loss the fp32 accumulator reached.
 fn check_double_accumulator(report: &mut Report) {
@@ -1462,7 +1493,10 @@ fn main() {
 	// The dies of one card or of several, as `nv0.nv1`, held against the first of them.
 	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "dies") {
 		let dies = environment("RECIPE_SUITE_DIES");
-		check_wide(&mut report, &work, dies.split('.').next().expect("RECIPE_SUITE_DIES names no die"), &[("wide_dies", dies.as_str())]);
+		let named = dies.split('.').collect::<Vec<_>>();
+		check_split(&mut report, &work, &named);
+		check_wide(&mut report, &work, named[0], &[("wide_dies", dies.as_str())]);
+		check_dies(&mut report, &root, &work, &named);
 		assert!(report.checks.iter().all(|check| check.passed), "the dies {dies} do not give the logits of one");
 		println!("DIES PASS executed={}", report.checks.len());
 		return;
@@ -1635,6 +1669,7 @@ fn main() {
 	//    under either accumulator, at every precision family the bundle stores.
 	check_narrow(&mut report, &root, &work);
 	check_double_accumulator(&mut report);
+	check_checkpoint_loss(&mut report, &root, &work);
 
 	// 8. A per-layer embedding stepper: a whole sequence, a prefill, and a
 	//    prefill followed by single steps must produce the same logits bits.
@@ -1701,9 +1736,9 @@ fn main() {
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
 	if device.ends_with(":cpu") {
-		check_split(&mut report, &work);
+		check_split(&mut report, &work, &["cpu"; 4]);
 		check_wide(&mut report, &work, "cpu", &[("wide_two_dies", "cpu.cpu"), ("wide_four_dies", "cpu.cpu.cpu.cpu")]);
-		check_dies(&mut report, &root, &work);
+		check_dies(&mut report, &root, &work, &["cpu"; 3]);
 		check_decode_state_of_two(&mut report, &work);
 	}
 
