@@ -509,6 +509,13 @@ RECIPE_REFERENCE_WRITE=/path/reference.bin recipe run model.rs --device archy:nv
 RECIPE_REFERENCE=/path/reference.bin recipe run model.rs --device archy:nv0
 ```
 
+```bash
+RECIPE_INPUT=model.gguf recipe run rnj-1.rs --device archy:nv0 --cfg llamacpp --ctx 128 -p "Hello"
+cat ~/.cache/recipe/paths/*.tsv
+```
+
+A packed sum has several lossless multiply paths, and each device has the ones its instruction set allows. The first inference run on a machine times them on the model's own weights and shapes and compiles the fastest for each sum. Later runs read the kept times. Delete the file to time them again.
+
 ## Reporting
 
 ```rust
