@@ -7171,7 +7171,7 @@ impl NativeModelIr {
 		// On NVIDIA another die writes past this one's first cache, and past the
 		// second as well when the slot lies in machine RAM: `ld.cv` keeps no line
 		// of the slot in either.
-		let fresh = |to: &str, from: &str, bytes: usize| match (backend, bytes) {
+		let fresh = |to: &str, from: &str| match (backend, bytes) {
 			(Backend::Nvidia, 1) => format!("{to}.wide = call i16 asm sideeffect \"ld.global.cv.u8 $0, [$1];\", \"=h,l\"({pointer} {from})\n{to} = trunc i16 {to}.wide to i8\n"),
 			(Backend::Nvidia, _) => {
 				let register = match bytes { 2 => "h", 4 => "r", _ => "l" };
@@ -7179,10 +7179,7 @@ impl NativeModelIr {
 			}
 			_ => format!("{to} = load i{bits}, {pointer} {from}, align {bytes}\n", bits = 8 * bytes),
 		};
-		let look = match backend {
-			Backend::Nvidia => fresh(&format!("%{link}.seen"), &format!("%{link}.flag"), 4),
-			_ => format!("%{link}.seen = load atomic i32, {pointer} %{link}.flag monotonic, align 4\n"),
-		};
+		let look = format!("%{link}.seen = call i32 @recipe.slot.flag({pointer} %{link}.flag)\n");
 		let clock = if tracing() {
 			format!("%{link}.clock = call i64 @recipe.clock()\n%{link}.clock.at = getelementptr i8, {pointer} %{link}, i64 24\nstore i64 %{link}.clock, {pointer} %{link}.clock.at, align 8\n")
 		} else { String::new() };
@@ -7193,7 +7190,7 @@ impl NativeModelIr {
 		ir.push_str(barrier(backend));
 		emit_share_loop(ir, index, "recv", node, window, |ir, slot, element| {
 			ir.push_str(&format!("%{p}.from = getelementptr inbounds {ty}, {pointer} %{link}.data, i64 {slot}\n"));
-			ir.push_str(&fresh(&format!("%{p}.value"), &format!("%{p}.from"), bytes));
+			ir.push_str(&fresh(&format!("%{p}.value"), &format!("%{p}.from")));
 			ir.push_str(&format!("%{p}.to = getelementptr inbounds {ty}, {pointer} {value}, i64 {element}\nstore {ty} %{p}.value, {pointer} %{p}.to, align {bytes}\n"));
 		})?;
 		ir.push_str(barrier(backend));
@@ -8249,7 +8246,7 @@ impl NativeModelIr {
 		Ok(ir)
 	}
 
-	pub(crate) fn emit(&self, backend: Backend, matrix: Option<NativeMatrix>, loss: Option<LossFunction>, epoch: bool, nvidia_dp4a: bool, nvidia_widen: bool) -> Result<String> {
+	pub(crate) fn emit(&self, backend: Backend, matrix: Option<NativeMatrix>, loss: Option<LossFunction>, epoch: bool, nvidia_dp4a: bool, nvidia_widen: bool, nvidia_ordered: bool) -> Result<String> {
 		let register_count = self.schedule.register_count;
 		let substitute = |template: String, element: usize| {
 			template
@@ -8302,6 +8299,18 @@ impl NativeModelIr {
 		ir.push_str(&q4k_support);
 		ir.push_str(&int_activation_support);
 		ir.push_str(&self.emit_tile_bytes());
+		if self.graph.nodes.iter().any(|node| node.op == Primitive::Recv) {
+			// PTX lets only a strong read start an acquire where it has a memory
+			// model. The cards before that are told which caches to pass: the first,
+			// and the second for a slot in machine RAM.
+			let pointer = pointer_type(backend);
+			let look = if backend == Backend::Nvidia && !nvidia_ordered {
+				format!("call i32 asm sideeffect \"ld.global.cv.u32 $0, [$1];\", \"=r,l\"({pointer} %flag)")
+			} else {
+				format!("load atomic i32, {pointer} %flag monotonic, align 4")
+			};
+			ir.push_str(&format!("define internal i32 @recipe.slot.flag({pointer} %flag) #1 {{\nentry:\n%seen = {look}\nret i32 %seen\n}}\n"));
+		}
 		ir.push_str(&self.emit_plane_support(backend));
 		ir.push_str(&q6k_support);
 		ir.push_str(&block32_support);
@@ -9713,7 +9722,9 @@ pub(crate) fn compile_model(device: &str, target: &BackendTarget, graph: &Graph,
 	let matrix = resolve_capability(target, ContractFormat::of(model.precision.model, 0)?)?.matrix.map(|(method, _)| method).filter(|_| model.schedule.matrix);
 	let dp4a = matches!(target, BackendTarget::Nvidia { architecture } if nvidia_sm(architecture).is_some_and(|sm| sm >= 61));
 	let widen = matches!(target, BackendTarget::Nvidia { .. }) && !dp4a;
-	let ir = model.emit(target.backend(), matrix, loss, epoch, dp4a, widen)?;
+	// The architectures PTX has a memory model for.
+	let ordered = matches!(target, BackendTarget::Nvidia { architecture } if nvidia_sm(architecture).is_some_and(|sm| sm >= 70));
+	let ir = model.emit(target.backend(), matrix, loss, epoch, dp4a, widen, ordered)?;
 	let step = ir.lines().any(|line| line.starts_with("define ") && line.contains("@recipe_model_step("));
 	let llvm = llvm_names(&ir);
 	let key = native_artifact_key(target, &ir)?;

@@ -353,23 +353,24 @@ fn decode_wide(work: &Path) {
 	println!("{} {} {}", prediction_bits(&first) == prediction_bits(&second), held == placed.resident_bytes().iter().sum::<usize>(), placed.moved_bytes());
 }
 
-/// Two and four dies that run at the same time give the logits of one, at every
+/// Dies that run at the same time give the logits of the first one alone, at every
 /// one of some hundred windows, and the same bits when they run again.
-fn check_wide(report: &mut Report, work: &Path) {
+fn check_wide(report: &mut Report, work: &Path, one: &str, splits: &[(&'static str, &str)]) {
 	write_split_checkpoint(&work.join("wide.gguf"), WIDE_WIDTH, WIDE_HIDDEN, WIDE_VOCABULARY);
-	let decode = |dies: usize| {
+	let decode = |devices: &str| {
 		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--wide")
-			.env("RECIPE_DEVICE", vec!["cpu"; dies].join(".")).output().expect("cannot execute the wide decode");
-		assert!(output.status.success(), "the wide decode on {dies} dies failed: {}", String::from_utf8_lossy(&output.stderr));
+			.env("RECIPE_DEVICE", devices).output().expect("cannot execute the wide decode");
+		assert!(output.status.success(), "the wide decode on {devices} failed: {}", String::from_utf8_lossy(&output.stderr));
 		let text = String::from_utf8_lossy(&output.stdout).into_owned();
 		let line = text.lines().last().expect("the wide decode printed nothing").split(' ').map(str::to_owned).collect::<Vec<_>>();
-		let logits = std::fs::read(work.join(format!("wide-{dies}.bin"))).expect("cannot read the wide logits");
+		let logits = std::fs::read(work.join(format!("wide-{}.bin", devices.split('.').count()))).expect("cannot read the wide logits");
 		(line, logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>())
 	};
-	let (_, whole) = decode(1);
+	let (_, whole) = decode(one);
 	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
-	for (name, dies) in [("wide_two_dies", 2), ("wide_four_dies", 4)] {
-		let (line, logits) = decode(dies);
+	for &(name, devices) in splits {
+		let (line, logits) = decode(devices);
+		let dies = devices.split('.').count();
 		// Each die sends its rows of four widths, and its whole part of the sum, to every other.
 		let expected = (dies - 1) * (4 + dies) * WIDE_WIDTH * 4;
 		let worst = worst_absolute(&logits, &whole);
@@ -529,7 +530,7 @@ fn check_dies(report: &mut Report, root: &Path, work: &Path) {
 		let path = work.join(format!("dies-{devices}-{int8}.txt"));
 		std::fs::remove_file(&path).ok();
 		let mut command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
-		command.env("RECIPE_SUITE_GROUP", "dies").env("RECIPE_SUITE_DIES", &path).env("RECIPE_DEVICE", devices);
+		command.env("RECIPE_SUITE_GROUP", "decode-dies").env("RECIPE_SUITE_DIES", &path).env("RECIPE_DEVICE", devices);
 		if int8 { command.env("RECIPE_SUITE_DIES_INT8", "1"); }
 		let output = command.output().expect("cannot run the dies");
 		let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -551,7 +552,7 @@ fn check_dies(report: &mut Report, root: &Path, work: &Path) {
 
 	let script = work.join("dies.rs");
 	std::fs::copy(root.join("suite.rs"), &script).expect("cannot copy the suite");
-	let output = std::process::Command::new(environment("RECIPE_BINARY")).arg(&script).args(["--device", "cpu.cpu", "export"]).env("RECIPE_SUITE_GROUP", "dies").output().expect("cannot export the dies");
+	let output = std::process::Command::new(environment("RECIPE_BINARY")).arg(&script).args(["--device", "cpu.cpu", "export"]).env("RECIPE_SUITE_GROUP", "decode-dies").output().expect("cannot export the dies");
 	let tables = [0, 1].map(|die| std::fs::read_to_string(work.join(format!("dies.die{die}.cpu.tsv"))).unwrap_or_default());
 	let programs = [0, 1].iter().all(|die| std::fs::read_to_string(work.join(format!("dies.die{die}.cpu.ll"))).is_ok_and(|ir| ir.contains("@recipe_model_forward")));
 	let count = |table: &str, operation: &str| table.lines().filter(|line| line.split('\t').nth(1) == Some(operation)).count();
@@ -735,7 +736,7 @@ fn main() {
 	let linear_source = root.join("data/linear.csv");
 	let multi_source = root.join("data/multi.csv");
 	let mut report = Report { checks: Vec::new() };
-	if std::env::var("RECIPE_SUITE_GROUP").as_deref() == Ok("dies") { return decode_dies(&work); }
+	if std::env::var("RECIPE_SUITE_GROUP").as_deref() == Ok("decode-dies") { return decode_dies(&work); }
 	// Select the LayerNorm group while keeping the checks on the public API.
 	if let Ok(group) = std::env::var("RECIPE_SUITE_GROUP") && matches!(group.as_str(), "layer-norm" | "gpt2") {
 		if group == "layer-norm" { check_layer_norm(&mut report, &work); }
@@ -753,6 +754,14 @@ fn main() {
 	}
 	if std::env::args().any(|argument| argument == "--wide") {
 		decode_wide(&work);
+		return;
+	}
+	// The dies of one card or of several, as `nv0.nv1`, held against the first of them.
+	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "dies") {
+		let dies = environment("RECIPE_SUITE_DIES");
+		check_wide(&mut report, &work, dies.split('.').next().expect("RECIPE_SUITE_DIES names no die"), &[("wide_dies", dies.as_str())]);
+		assert!(report.checks.iter().all(|check| check.passed), "the dies {dies} do not give the logits of one");
+		println!("DIES PASS executed={}", report.checks.len());
 		return;
 	}
 	script_dependencies(&work, &mut report);
@@ -999,8 +1008,11 @@ fn main() {
 
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
-	if device.ends_with(":cpu") { check_split(&mut report, &work); check_wide(&mut report, &work); }
-	if device.ends_with(":cpu") { check_dies(&mut report, &root, &work); }
+	if device.ends_with(":cpu") {
+		check_split(&mut report, &work);
+		check_wide(&mut report, &work, "cpu", &[("wide_two_dies", "cpu.cpu"), ("wide_four_dies", "cpu.cpu.cpu.cpu")]);
+		check_dies(&mut report, &root, &work);
+	}
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
