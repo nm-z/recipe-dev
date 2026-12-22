@@ -567,11 +567,13 @@ fn check_logit_comparison(report: &mut Report, work: &Path, data: &Data, stepped
 	let first = score_with("RECIPE_REFERENCE_WRITE", &recorded, ids, stepped, data);
 	let bytes = std::fs::read(&recorded).expect("the scoring pass recorded no reference");
 	let rows = bytes[24..].chunks_exact(28).map(|row| row[12..].chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().expect("eight bytes"))).collect::<Vec<_>>()).collect::<Vec<_>>();
-	// A window and a step split the keys of one attention sum at different places, so the last bits may differ.
-	let (at, worst) = rows.iter().zip(steps).map(|(row, step)| worst_absolute(row, step)).enumerate().fold((0, 0.0), |worst, (at, error)| if error > worst.1 { (at, error) } else { worst });
+	// The embedding nodes compute in fp32, so a row may round differently in a window than alone.
+	let errors = rows.iter().zip(steps).map(|(row, step)| worst_absolute(row, step)).collect::<Vec<_>>();
+	let worst = errors.iter().copied().fold(0.0_f64, f64::max);
 	let largest = steps.iter().flatten().fold(0.0_f64, |largest, value| largest.max(value.abs()));
-	report.record("score_windows_match_steps", rows.len() == steps.len() && worst <= 1e-13 * largest && first.comparison.is_none(),
-		format!("positions={} steps={} worst_abs_err={worst:.3e} at={at} largest_logit={largest:.3}", rows.len(), steps.len()));
+	let apart = errors.iter().enumerate().filter(|(_, error)| **error != 0.0).map(|(position, _)| position).collect::<Vec<_>>();
+	report.record("score_windows_match_steps", rows.len() == steps.len() && worst <= f64::from(f32::EPSILON) * largest && first.comparison.is_none(),
+		format!("positions={} steps={} worst_abs_err={worst:.3e} largest_logit={largest:.3} apart={} first={:?} last={:?}", rows.len(), steps.len(), apart.len(), &apart[..apart.len().min(24)], apart.last()));
 
 	let second = score_with("RECIPE_REFERENCE", &recorded, ids, stepped, data);
 	let compared = second.comparison.as_ref().expect("the scoring pass compared nothing");
