@@ -2532,6 +2532,8 @@ ret void
 ; One run of a node's stored weights from value %k of row %row, decoded into
 ; %out in the state type; a run is @recipe.model.dot.run.length values.
 define internal void @recipe.model.values(ptr addrspace(1) %matrix, i64 %row, i64 %k, i32 %node, ptr addrspace(3) %out, i64 %length) #1 { entry: unreachable }
+; Asks for the memory of the same run in row %row before it is needed.
+define internal void @recipe.model.ahead(ptr addrspace(1) %matrix, i64 %row, i64 %k, i32 %node, i64 %length) #1 { entry: unreachable }
 ; The dot of %count decoded weights with a staged column, both in the state
 ; type: 32 partial sums, folded by halves. %count is a multiple of 32.
 define internal RECIPE_STATE @packed_dot(ptr addrspace(3) %w, ptr addrspace(3) %x, i32 %count) #1 { entry:
@@ -2637,7 +2639,7 @@ ret <4 x RECIPE_STATE> %result
 ; operands of the inner loop stay in the first-level cache. The tile holds the
 ; columns and four rows of weights, each 16 values longer than its span so
 ; that they take different cache sets, and the sums of 1024 rows at 32
-; positions: 51776 values.
+; positions: 51776 values, and 16 to start on a cache line.
 define internal void @packed_window_body(
 ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, i32 %rows, i32 %terms, i32 %in.length, i32 %out.length, i32 %out.begin, i32 %out.span,
 i1 %has.bias, i1 %relu, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, i32 %row.first, i32 %row.period, i32 %row.share, i32 %in.first, i32 %in.period, i32 %in.share ) #3 { entry:
@@ -2666,7 +2668,12 @@ i1 %has.bias, i1 %relu, i32 %threads, i64 %weight.base, i32 %decode, i32 %node, 
 %row.end.raw = trunc i64 %row.end.wide to i32
 %row.end.over = icmp ugt i32 %row.end.raw, %rows
 %row.end = select i1 %row.end.over, i32 %rows, i32 %row.end.raw
-%staged = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 0
+%row.last.wide = zext i32 %row.end to i64
+; The vectors start on a cache line; the tile itself is aligned to 16 bytes.
+%tile.address = ptrtoint ptr addrspace(3) @contraction_tile to i64
+%tile.negative = sub i64 0, %tile.address
+%tile.skip = and i64 %tile.negative, 63
+%staged = getelementptr i8, ptr addrspace(3) @contraction_tile, i64 %tile.skip
 %decoded = getelementptr RECIPE_STATE, ptr addrspace(3) %staged, i32 16896
 %sums = getelementptr RECIPE_STATE, ptr addrspace(3) %staged, i32 19008
 br label %panel.loop
@@ -2680,10 +2687,6 @@ panel.step:
 %panel.whole = icmp ugt i32 %panel.left, 32
 %columns = select i1 %panel.whole, i32 32, i32 %panel.left
 %columns.four = and i32 %columns, -4
-; Few positions gain nothing from rows beside each other: one row at a time
-; reads the weights in the order they lie in.
-%columns.few = icmp ult i32 %columns, 8
-%group.span = select i1 %columns.few, i32 1, i32 4
 %chunk.room = udiv i32 16384, %columns
 %chunk.span = and i32 %chunk.room, -512
 %pitch = add i32 %chunk.span, 16
@@ -2757,10 +2760,10 @@ group.loop:
 %group.more = icmp ult i32 %group, %block.rows
 br i1 %group.more, label %group.step, label %group.end
 group.step:
-%group.next = add i32 %group, %group.span
+%group.next = add i32 %group, 4
 %group.left = sub i32 %block.rows, %group
-%group.whole = icmp ugt i32 %group.left, %group.span
-%group.rows = select i1 %group.whole, i32 %group.span, i32 %group.left
+%group.whole = icmp ugt i32 %group.left, 4
+%group.rows = select i1 %group.whole, i32 4, i32 %group.left
 %group.row = add i32 %block.row, %group
 br label %piece.loop
 piece.loop:
@@ -2780,6 +2783,11 @@ decode.row:
 %decode.row.index = add i32 %group.row, %decode.r
 %decode.row.wide = zext i32 %decode.row.index to i64
 %decode.row.at = mul i32 %decode.r, 528
+; Between two pieces of a row lie the rest of its bytes, so the piece four rows
+; on is asked for by hand, as long as the worker owns that row.
+%ahead.four = add i64 %decode.row.wide, 4
+%ahead.owned = icmp ult i64 %ahead.four, %row.last.wide
+%ahead.row = select i1 %ahead.owned, i64 %ahead.four, i64 %decode.row.wide
 %decode.row.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %decoded, i32 %decode.row.at
 br label %decode.unit
 decode.unit:
@@ -2787,6 +2795,7 @@ decode.unit:
 %decode.term = add i32 %piece.first, %decode.k
 %decode.term.wide = zext i32 %decode.term to i64
 %decode.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) %decode.row.ptr, i32 %decode.k
+call void @recipe.model.ahead(ptr addrspace(1) %weights, i64 %ahead.row, i64 %decode.term.wide, i32 %node, i64 %terms.wide)
 call void @recipe.model.values(ptr addrspace(1) %weights, i64 %decode.row.wide, i64 %decode.term.wide, i32 %node, ptr addrspace(3) %decode.ptr, i64 %terms.wide)
 %decode.k.next = add i32 %decode.k, %unit
 %decode.k.more = icmp ult i32 %decode.k.next, %piece.terms
@@ -2825,16 +2834,18 @@ single.loop:
 %single = phi i32 [ %columns.four, %four.loop ], [ %single.next, %single.done ]
 %single.more = icmp ult i32 %single, %columns
 br i1 %single.more, label %single.step, label %single.end
+; A single position trades places with the rows: its column dots the four rows
+; of weights by the same code, so a position sums to the same bits in a window
+; of any width. Rows past the last one are summed and dropped.
 single.step:
 %single.next = add i32 %single, 1
 %single.column = mul i32 %single, %pitch
 %single.x = getelementptr RECIPE_STATE, ptr addrspace(3) %piece.x, i32 %single.column
+%single.dots = call <4 x RECIPE_STATE> @packed_dot4(ptr addrspace(3) %single.x, ptr addrspace(3) %decoded, i32 528, i32 %piece.terms)
 br label %single.row
 single.row:
 %single.r = phi i32 [ 0, %single.step ], [ %single.r.next, %single.row ]
-%single.w.at = mul i32 %single.r, 528
-%single.w = getelementptr RECIPE_STATE, ptr addrspace(3) %decoded, i32 %single.w.at
-%single.dot = call RECIPE_STATE @packed_dot(ptr addrspace(3) %single.w, ptr addrspace(3) %single.x, i32 %piece.terms)
+%single.dot = extractelement <4 x RECIPE_STATE> %single.dots, i32 %single.r
 %single.sum.row = add i32 %group, %single.r
 %single.sum.base = shl i32 %single.sum.row, 5
 %single.sum.at = add i32 %single.sum.base, %single

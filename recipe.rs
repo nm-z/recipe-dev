@@ -3294,8 +3294,9 @@ fn interleave_rows(bytes: &[u8], rows: usize, row_bytes: usize, lanes: usize, st
 	interleaved
 }
 /// The tile values the CPU kernel `packed_window_body` lays out: 32 staged columns,
-/// four rows of decoded weights and the sums of 1024 rows at 32 positions.
-const PACKED_WINDOW_VALUES: usize = 36 * 528 + 32 * 1024;
+/// four rows of decoded weights and the sums of 1024 rows at 32 positions, from a
+/// cache line on.
+const PACKED_WINDOW_VALUES: usize = 16 + 36 * 528 + 32 * 1024;
 /// The adjacent stored weights one lane decodes and dots at a time in a packed
 /// matrix-vector product: a whole block, so the lane reads each block once with
 /// wide loads, or 32 values of smaller blocks.
@@ -8153,6 +8154,7 @@ impl NativeModelIr {
 		let (pointer, shared) = (pointer_type(backend), if backend == Backend::Cpu { "ptr" } else { "ptr addrspace(3)" });
 		let eligible = dot_run_format;
 		let mut ir = String::new();
+		if backend == Backend::Cpu { ir.push_str("declare void @llvm.prefetch.p0(ptr, i32, i32, i32)\n"); }
 		let (mut available, mut cases) = (String::new(), String::new());
 		let segments = row_segments(&self.plans, self.inference, self.rows);
 		for (index, plan) in self.plans.iter().enumerate() {
@@ -8218,6 +8220,7 @@ impl NativeModelIr {
 				if backend == Backend::Cpu {
 					ir.push_str(&self.emit_run_values(precision, &suffix, name, *native, *block, *stride));
 					ir.push_str(&self.emit_run_dot(precision, &suffix, name, *block));
+					ir.push_str(&self.emit_run_ahead(&suffix, name, *block, *stride));
 					continue;
 				}
 				let stride = if *lanes > 1 { interleaved_stride(*block, *stride) } else { *stride };
@@ -8298,25 +8301,33 @@ impl NativeModelIr {
 			if !done.insert((v, key.clone())) {
 				continue;
 			}
-			let window = if backend == Backend::Cpu { ("packed_window_body", "recipe.model.values", "recipe_model_values_") } else { ("packed_lanes4_body", "recipe.model.dot.run4", "recipe_model_run4_") };
-			for (body, generic, direct) in [("packed_lanes_body", "recipe.model.dot.run", "recipe_model_run_"), window] {
+			let lanes = ("packed_lanes_body", &[("recipe.model.dot.run", "recipe_model_run_")][..]);
+			let window = if backend == Backend::Cpu {
+				("packed_window_body", &[("recipe.model.values", "recipe_model_values_"), ("recipe.model.ahead", "recipe_model_ahead_")][..])
+			} else {
+				("packed_lanes4_body", &[("recipe.model.dot.run4", "recipe_model_run4_")][..])
+			};
+			for (body, calls) in [lanes, window] {
 				let name = format!("{body}{v}");
 				let Some((start, end)) = definition_span(&ir, &name) else { continue };
 				let mut copy = ir[start..end].replacen(&format!("@{name}("), &format!("@{name}.{key}("), 1);
-				// Each call through the switch drops the node it switched on.
-				let call = format!("@{generic}{v}(");
-				let mut direct_calls = String::with_capacity(copy.len());
-				while let Some(at) = copy.find(&call) {
-					let after = at + call.len();
-					let node = copy[after..].find(" i32 %node,").ok_or_else(|| RecipeError::new(format!("{name} calls the run switch without a node")))?;
-					direct_calls.push_str(&copy[..at]);
-					direct_calls.push_str(&format!("@{direct}{key}{v}("));
-					direct_calls.push_str(&copy[after..after + node]);
-					copy = copy[after + node + " i32 %node,".len()..].to_owned();
+				for (generic, direct) in calls {
+					// Each call through the switch drops the node it switched on.
+					let call = format!("@{generic}{v}(");
+					let mut direct_calls = String::with_capacity(copy.len());
+					while let Some(at) = copy.find(&call) {
+						let after = at + call.len();
+						let node = copy[after..].find(" i32 %node,").ok_or_else(|| RecipeError::new(format!("{name} calls the run switch without a node")))?;
+						direct_calls.push_str(&copy[..at]);
+						direct_calls.push_str(&format!("@{direct}{key}{v}("));
+						direct_calls.push_str(&copy[after..after + node]);
+						copy = copy[after + node + " i32 %node,".len()..].to_owned();
+					}
+					direct_calls.push_str(&copy);
+					copy = direct_calls;
 				}
-				direct_calls.push_str(&copy);
 				ir.push('\n');
-				ir.push_str(&direct_calls);
+				ir.push_str(&copy);
 				ir.push('\n');
 			}
 		}
@@ -8344,6 +8355,12 @@ impl NativeModelIr {
 			operations.ir.push_str(&format!("br label %round\nround:\n%round.j = phi i32 [ 0, %entry ], [ %round.next, %round ]\n%round.ptr = getelementptr {state}, ptr %out, i32 %round.j\n%round.value = load {state}, ptr %round.ptr, align {align}\n%round.model = call {ty} @recipe.model.from.state{suffix}({state} %round.value)\n%round.state = call {state} @recipe.decode{suffix}({ty} %round.model)\nstore {state} %round.state, ptr %round.ptr, align {align}\n%round.next = add i32 %round.j, 1\n%round.more = icmp ult i32 %round.next, {run}\nbr i1 %round.more, label %round, label %done\ndone:\n", align = alignment(state)));
 		}
 		format!("{}define internal void @recipe_model_values_{name}{suffix}(ptr %matrix, i64 %row, i64 %k, ptr %out, i64 %length) #1 {{\nentry:\n{}ret void\n}}\n", operations.globals, operations.ir)
+	}
+	/// Prefetches the memory one run of row `%row` reads, a cache line at a time.
+	fn emit_run_ahead(&self, suffix: &str, name: &str, block: usize, stride: usize) -> String {
+		let bytes = dot_run(block) / block * stride;
+		let lines = (0..bytes).step_by(64).map(|line| format!("%line.{line} = getelementptr i8, ptr %run.base, i64 {line}\ncall void @llvm.prefetch.p0(ptr %line.{line}, i32 0, i32 3, i32 1)\n")).collect::<String>();
+		format!("define internal void @recipe_model_ahead_{name}{suffix}(ptr %matrix, i64 %row, i64 %k, i64 %length) #1 {{\nentry:\n%run.row.start = mul i64 %row, %length\n%run.index = add i64 %run.row.start, %k\n%run.block = udiv i64 %run.index, {block}\n%run.offset = mul i64 %run.block, {stride}\n%run.base = getelementptr i8, ptr %matrix, i64 %run.offset\n{lines}ret void\n}}\n")
 	}
 	/// A CPU's dot of one run with a staged column: the run decodes whole and the
 	/// vectors of the window kernel sum it.
