@@ -221,17 +221,19 @@ const SPLIT_POSITIONS: usize = 160;
 
 /// Writes that model in Q8_0: blocks of one fp16 scale, the power of two near
 /// one over the root of a row's length, and 32 seeded codes.
-fn write_split_checkpoint(path: &Path) {
+fn write_split_checkpoint(path: &Path, width: usize, hidden: usize, vocabulary: usize) {
+	// The codes' root mean square is near 73.
+	let shift = |columns: usize| (73.0 * (columns as f64).sqrt()).log2().round() as u16;
 	let tensors = [
-		("token_embd.weight", SPLIT_WIDTH, SPLIT_VOCABULARY, 6u16),
-		("blk.0.attn_q.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
-		("blk.0.attn_k.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
-		("blk.0.attn_v.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
-		("blk.0.attn_output.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
-		("blk.0.ffn_gate.weight", SPLIT_WIDTH, SPLIT_HIDDEN, 11),
-		("blk.0.ffn_up.weight", SPLIT_WIDTH, SPLIT_HIDDEN, 11),
-		("blk.0.ffn_down.weight", SPLIT_HIDDEN, SPLIT_WIDTH, 12),
-		("output.weight", SPLIT_WIDTH, SPLIT_VOCABULARY, 11),
+		("token_embd.weight", width, vocabulary, 6u16),
+		("blk.0.attn_q.weight", width, width, shift(width)),
+		("blk.0.attn_k.weight", width, width, shift(width)),
+		("blk.0.attn_v.weight", width, width, shift(width)),
+		("blk.0.attn_output.weight", width, width, shift(width)),
+		("blk.0.ffn_gate.weight", width, hidden, shift(width)),
+		("blk.0.ffn_up.weight", width, hidden, shift(width)),
+		("blk.0.ffn_down.weight", hidden, width, shift(hidden)),
+		("output.weight", width, vocabulary, shift(width)),
 	];
 	let mut out = b"GGUF".to_vec();
 	out.extend_from_slice(&3u32.to_le_bytes());
@@ -301,10 +303,10 @@ fn decode_split(work: &Path, capped: bool) {
 }
 
 /// One, two and four dies of the processor decode the same ids. For one token
-/// each die writes its part of the feed-forward's sum and reads the parts of
-/// all. The head's rows cross no exchange: the machine alone reads them.
+/// each die sends the others its part of the feed-forward's sum. The head's rows
+/// stay where they are: the machine alone reads them.
 fn check_split(report: &mut Report, work: &Path) {
-	write_split_checkpoint(&work.join("split.gguf"));
+	write_split_checkpoint(&work.join("split.gguf"), SPLIT_WIDTH, SPLIT_HIDDEN, SPLIT_VOCABULARY);
 	let decode = |dies: usize, head: &str| {
 		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).args(["--split", head])
 			.env("RECIPE_DEVICE", vec!["cpu"; dies].join(".")).output().expect("cannot execute the split decode");
@@ -320,7 +322,7 @@ fn check_split(report: &mut Report, work: &Path) {
 		let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
 		for (name, dies) in names.into_iter().zip([2, 4]) {
 			let (split_ids, moved, logits) = decode(dies, head);
-			let expected = dies * (1 + dies) * SPLIT_WIDTH * 4;
+			let expected = dies * (dies - 1) * SPLIT_WIDTH * 4;
 			let worst = worst_absolute(&logits, &whole);
 			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
 				format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
@@ -336,6 +338,70 @@ fn check_split(report: &mut Report, work: &Path) {
 		let worst = worst_absolute(&every(dies), &whole);
 		report.record(name, filled && whole.len() == SPLIT_VOCABULARY * SPLIT_POSITIONS && worst < range * 1e-3, format!("positions={SPLIT_POSITIONS} filled={filled} worst_abs_err={worst:.9} logit_range={range:.6}"));
 	}
+}
+
+/// A model whose attention is wide enough to be split as well. A token then
+/// crosses between the dies three times: the rows of the queries, keys and
+/// values, the rows of the attention's output, and the feed-forward's sum.
+const WIDE_WIDTH: usize = 4096;
+const WIDE_HIDDEN: usize = 1024;
+const WIDE_VOCABULARY: usize = 256;
+/// More than the 128 positions one window holds.
+const WIDE_PROMPT: usize = 130;
+const WIDE_STEPS: usize = 200;
+
+/// Decodes one sequence of the wide model twice on the selected dies, writes
+/// the logits of every step, and prints whether the second pass gave the same
+/// bits, whether the memory report counts what the dies hold, and the bytes one
+/// token moves between them.
+fn decode_wide(work: &Path) {
+	let file = Gguf::open(&work.join("wide.gguf")).expect("cannot open the wide checkpoint");
+	let gate = layer(WIDE_HIDDEN).fp(32).silu().fp(32);
+	let up = layer(WIDE_HIDDEN).fp(32);
+	let model = recipe.model().no(bias).embed(WIDE_VOCABULARY, WIDE_WIDTH).fp(32).res([attn(1).fp(32)]).fp(32)
+		.res([(gate * up).fp(32), layer(WIDE_WIDTH).fp(32)]).fp(32).layer(WIDE_VOCABULARY).fp(32);
+	let placed = file.place(&model, WIDE_PROMPT + WIDE_STEPS, &[]);
+	let ids = (0..WIDE_PROMPT + WIDE_STEPS).map(|index| (index * 37 % WIDE_VOCABULARY) as u32).collect::<Vec<_>>();
+	let pass = || {
+		let mut logits = placed.prefill(&ids[..WIDE_PROMPT]);
+		for id in &ids[WIDE_PROMPT..] {
+			logits.extend(placed.step(*id));
+		}
+		logits
+	};
+	let (first, second) = (pass(), pass());
+	let held: usize = placed.memory().iter().map(|row| row.total().expect("invalid placement memory total")).sum();
+	let dies = placed.resident_bytes().len();
+	std::fs::write(work.join(format!("wide-{dies}.bin")), first.iter().flat_map(|logit| logit.to_le_bytes()).collect::<Vec<_>>()).expect("cannot write the wide logits");
+	println!("{} {} {}", prediction_bits(&first) == prediction_bits(&second), held == placed.resident_bytes().iter().sum::<usize>(), placed.moved_bytes());
+}
+
+/// Dies that run at the same time give the logits of the first one alone, at every
+/// one of some hundred windows, and the same bits when they run again.
+fn check_wide(report: &mut Report, work: &Path, one: &str, splits: &[(&'static str, &str)]) {
+	write_split_checkpoint(&work.join("wide.gguf"), WIDE_WIDTH, WIDE_HIDDEN, WIDE_VOCABULARY);
+	let decode = |devices: &str| {
+		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--wide")
+			.env("RECIPE_DEVICE", devices).output().expect("cannot execute the wide decode");
+		assert!(output.status.success(), "the wide decode on {devices} failed: {}", String::from_utf8_lossy(&output.stderr));
+		let text = String::from_utf8_lossy(&output.stdout).into_owned();
+		let line = text.lines().last().expect("the wide decode printed nothing").split(' ').map(str::to_owned).collect::<Vec<_>>();
+		let logits = std::fs::read(work.join(format!("wide-{}.bin", devices.split('.').count()))).expect("cannot read the wide logits");
+		(line, logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>())
+	};
+	let (_, whole) = decode(one);
+	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
+	for &(name, devices) in splits {
+		let (line, logits) = decode(devices);
+		let dies = devices.split('.').count();
+		// Each die sends its rows of four widths, and its whole part of the sum, to every other.
+		let expected = (dies - 1) * (4 + dies) * WIDE_WIDTH * 4;
+		let worst = worst_absolute(&logits, &whole);
+		let moved = line[2].parse::<usize>().expect("the wide decode printed no byte count");
+		report.record(name, worst < range * 1e-3 && line[0] == "true" && line[1] == "true" && moved == expected,
+			format!("logits={} worst_abs_err={worst:.9} logit_range={range:.6} second_pass_same_bits={} memory_matches={} moved_bytes={moved} expected_bytes={expected}", logits.len(), line[0], line[1]));
+	}
+	std::fs::remove_file(work.join("wide.gguf")).expect("cannot remove the wide checkpoint");
 }
 
 fn script_dependencies(work: &Path, report: &mut Report) {
@@ -687,6 +753,18 @@ fn main() {
 		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
 		return;
 	}
+	if std::env::args().any(|argument| argument == "--wide") {
+		decode_wide(&work);
+		return;
+	}
+	// The dies of one card or of several, as `nv0.nv1`, held against the first of them.
+	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "dies") {
+		let dies = environment("RECIPE_SUITE_DIES");
+		check_wide(&mut report, &work, dies.split('.').next().expect("RECIPE_SUITE_DIES names no die"), &[("wide_dies", dies.as_str())]);
+		assert!(report.checks.iter().all(|check| check.passed), "the dies {dies} do not give the logits of one");
+		println!("DIES PASS executed={}", report.checks.len());
+		return;
+	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
@@ -906,13 +984,6 @@ fn main() {
 	let memory_total: usize = memory.iter().map(|row| row.total().expect("invalid placement memory total")).sum();
 	let resident_total: usize = placed.resident_bytes().iter().sum();
 	report.record("placed_memory_matches_resident", memory_total == resident_total, format!("memory_bytes={memory_total} resident_bytes={resident_total} devices={}", placed.resident_bytes().len()));
-	if let Ok(expected) = std::env::var("RECIPE_SUITE_EXCHANGE_BYTES") {
-		let expected: usize = expected.parse().expect("RECIPE_SUITE_EXCHANGE_BYTES is not an unsigned integer");
-		let matches = memory.first().zip(memory.get(1)).is_some_and(|(owner, peer)| {
-			owner.values == peer.values + expected && owner.total().unwrap() == peer.total().unwrap() + expected
-		});
-		report.record("placed_exchange_bytes", matches, format!("expected_bytes={expected} values={:?} resident_bytes={:?}", memory.iter().map(|row| row.values).collect::<Vec<_>>(), placed.resident_bytes()));
-	}
 	let ids: Vec<u32> = (0..160).map(|index| (index % 2) as u32).collect();
 	let whole = placed.infer(&ids.iter().map(|id| f64::from(*id)).collect::<Vec<_>>());
 	let direct = placed.prefill(&ids[..13]);
@@ -945,7 +1016,10 @@ fn main() {
 
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
-	if device.ends_with(":cpu") { check_split(&mut report, &work); }
+	if device.ends_with(":cpu") {
+		check_split(&mut report, &work);
+		check_wide(&mut report, &work, "cpu", &[("wide_two_dies", "cpu.cpu"), ("wide_four_dies", "cpu.cpu.cpu.cpu")]);
+	}
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
@@ -973,7 +1047,7 @@ fn main() {
 	let summed = nodes.iter().fold((0, 0), |sum, (_, count, spread)| (sum.0 + count, sum.1 + spread));
 	let counted = summed.0 > 0 && summed.1 >= 0 && nodes.iter().all(|(_, count, spread)| *count >= 0 && *spread >= 0) && total.first().is_some_and(|(name, count, spread)| *name == "total" && (*count, *spread) == summed);
 	report.record("traced_barrier_spread", counted, format!("nodes={} barriers={} spread={}", nodes.len(), summed.0, summed.1));
-	report.record("single_device_has_no_exchange", !trace.lines().any(|line| line.starts_with("exchange phase ")), "ordinary placement has no exchange phase records".to_owned());
+	report.record("single_device_receives_nothing", !trace.lines().any(|line| line.starts_with("received node=")), "a placement on one die has no records of received values".to_owned());
 
 	let failed: Vec<&str> = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect();
 	let body = report
