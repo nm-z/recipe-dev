@@ -1732,7 +1732,9 @@ const CPU_REPLACEMENTS: &[(&str, &str)] = &[
 	("declare i32 @llvm.amdgcn.workitem.id.x()", ""),
 	("declare void @llvm.amdgcn.s.barrier()", ""),
 	("declare i64 @__ockl_steadyctr_u64()", ""),
-	("attributes #0 = { nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { nounwind }"),
+	("attributes #0 = { convergent nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { nounwind }"),
+	("attributes #1 = { convergent alwaysinline nounwind }", "attributes #1 = { alwaysinline nounwind }"),
+	("attributes #3 = { convergent noinline nounwind }", "attributes #3 = { noinline nounwind }"),
 ];
 const CPU_PARALLEL: &str = r#"@recipe.cpu.thread = internal thread_local global i32 0, align 4
 @recipe.cpu.barrier.context = internal thread_local global ptr null, align 8
@@ -1989,7 +1991,7 @@ fn compile_nvidia(manifest: &str, out: &PathBuf, os: &str, schedule: Schedule, t
 		.replace("llvm.amdgcn.workgroup.id.x", "llvm.nvvm.read.ptx.sreg.ctaid.x")
 		.replace("recipe.workgroup.size.x", "llvm.nvvm.read.ptx.sreg.ntid.x")
 		.replace("llvm.amdgcn.s.barrier", "llvm.nvvm.barrier0")
-		.replace("attributes #0 = { nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { nounwind }")
+		.replace("attributes #0 = { convergent nounwind \"amdgpu-flat-work-group-size\"=\"RECIPE_WORKGROUP_SIZE,RECIPE_WORKGROUP_SIZE\" }", "attributes #0 = { convergent nounwind }")
 		.replace(", addrspace(5)", "")
 		.replace(" addrspace(5)", "");
 	for (suffix, contents) in precision_sources(ir, schedule)? {
