@@ -953,14 +953,14 @@ fn main() {
 		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
 		return;
 	}
-	script_dependencies(&work, &mut report);
-
 	if std::env::args().any(|argument| argument == "--indexer") {
 		check_indexer(&mut report, &work);
 		let failed = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect::<Vec<_>>();
 		assert!(failed.is_empty(), "indexer checks failed: {failed:?}");
 		return;
 	}
+	script_dependencies(&work, &mut report);
+
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
