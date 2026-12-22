@@ -7,6 +7,7 @@
 mod native_build;
 use native_build::{encoding, fp8};
 mod reference;
+pub use reference::{LogitBounds, LogitComparison, PositionBucket, PositionDelta, Spread};
 mod program_ir {
 	//! Compile-time lowering for the scalar, predictor, route, and normalization
 	//! pieces of a concrete model.
@@ -1794,6 +1795,10 @@ pub(crate) struct NativeLayout {
 	/// At inference, the byte offset in the context arena of one i32 hardware
 	/// knob per node that the lane tuner writes between steps.
 	pub knobs: Option<usize>,
+	/// On a die of a tensor split with an exchange, the byte offset in the
+	/// context memory of two i64: the address of the memory the dies exchange
+	/// through, and how many exchanges this die has finished.
+	pub exchange: Option<usize>,
 	/// The arithmetic each node computes in, so the host converts what it
 	/// writes to or reads from a node's arena in that node's type.
 	pub precisions: Vec<Compute>,
@@ -2533,8 +2538,10 @@ impl NativeLayout {
 		// One part per 32 inputs of every row: the most segments a row splits into.
 		let split_bytes = graph.nodes.iter().filter(|node| matches!(node.op, Primitive::Contraction | Primitive::ExpertIn | Primitive::ExpertOut)).map(|node| node.output.channels.saturating_mul(node.input.channels.div_ceil(32)).saturating_mul(8)).max().unwrap_or(0);
 		let split_scratch = if inference && split_bytes != 0 { Some(context_plan.allocate(&[(split_bytes, BufferLifetime::Retained)], 8, 0, false)?) } else { None };
+		// A new sequence keeps the address and the count: the dies' flags go on from them.
+		let exchange = if graph.nodes.iter().any(|node| node.op == Primitive::Exchange) { Some(context_plan.allocate(&[(16, BufferLifetime::ReadOnly)], 8, 0, false)?) } else { None };
 		let (dead_bytes, dead_buffers) = if inference { BufferPlan::unreused_dead_storage(&[&value_plan, &context_plan])? } else { (0, 0) };
-		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, exchange_clocks, last_column, split_scratch, knobs, kept })
+		Ok(Self { window_positions, precisions, input_precision, input_adjoint_precision, output_precision, output_adjoint_precision, weights, gradients, gradient_precisions, gradient_bytes, spans, casts, cast_adjoints, values, contexts, contexts_in_values, context_resets: context_plan.reset_ranges(), attention_kv, adjoints, schedule, values_bytes: value_plan.bytes.max(element), dead_bytes, dead_buffers, contexts_bytes: context_plan.bytes.max(element), adjoints_bytes: adjoint_plan.bytes.max(element), timing, clocks, exchange_clocks, last_column, split_scratch, knobs, exchange, kept })
 	}
 }
 
@@ -5417,7 +5424,8 @@ impl NativeModelIr {
 				}
 				(true, Primitive::Exchange) => return Err(RecipeError::new("a tensor-split exchange has no reverse pass")),
 				(false, Primitive::Exchange) => {
-					require(backend == Backend::Nvidia, "a tensor-split exchange runs on NVIDIA devices")?;
+					require(backend != Backend::Amd, "a tensor-split exchange runs on NVIDIA devices and the processor")?;
+					let slot = self.layout.exchange.ok_or_else(|| RecipeError::new("a tensor-split exchange has no address"))?;
 					require(self.rows == 1, "a tensor-split exchange moves one row")?;
 					let pointer = pointer_type(backend);
 					let precision = self.node_precision(node);
@@ -5439,18 +5447,27 @@ impl NativeModelIr {
 					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.entry.clock"), slot)); }
 					let exchanges = self.plans.iter().filter(|plan| plan.node.op == Primitive::Exchange).count();
 					let ordinal = self.plans[..index].iter().filter(|plan| plan.node.op == Primitive::Exchange).count();
-					// Another die's values reach machine RAM past this device's caches: a
-					// read treats any cached line of it as stale and fetches it again.
-					let (fresh, constraint) = match ty {
-						"float" => ("ld.global.cv.f32 $0, [$1];", "=f"),
-						"double" => ("ld.global.cv.f64 $0, [$1];", "=d"),
-						_ => return Err(RecipeError::new(format!("a tensor-split exchange moves float or double values, not {ty}"))),
+					// Another die's values reach machine RAM past an NVIDIA device's caches:
+					// a read treats any cached line of it as stale and fetches it again. The
+					// processor's threads see one memory, in the order of the flags.
+					let fresh = |to: &str, ty: &str, from: &str| -> Result<String> {
+						if backend == Backend::Cpu {
+							return Ok(format!("{to} = load atomic {ty}, {pointer} {from} acquire, align {}\n", alignment(ty)));
+						}
+						let (load, constraint) = match ty {
+							"i32" => ("u32", "=r"),
+							"float" => ("f32", "=f"),
+							"double" => ("f64", "=d"),
+							_ => return Err(RecipeError::new(format!("a tensor-split exchange moves float or double values, not {ty}"))),
+						};
+						Ok(format!("{to} = call {ty} asm sideeffect \"ld.global.cv.{load} $0, [$1];\", \"{constraint},l\"({pointer} {from})\n"))
 					};
+					let (post, posted) = if backend == Backend::Cpu { ("store atomic", " release") } else { ("store volatile", "") };
 					// The buffer holds a flag per die, then two halves of planes the
 					// exchanges alternate between: a die writes exchange e + 1 only
 					// after every die posted e, so nobody still reads that half.
 					ir.push_str(&format!(
-						"%{prefix}.host.bits = load volatile i64, ptr addrspace(1) @recipe_exchange_host, align 8\n%{prefix}.host = inttoptr i64 %{prefix}.host.bits to {pointer}\n%{prefix}.base = load volatile i32, ptr addrspace(1) @recipe_exchange_epoch, align 4\n%{prefix}.epoch = add i32 %{prefix}.base, {ordinal}\n%{prefix}.next = add i32 %{prefix}.epoch, 1\n%{prefix}.parity = and i32 %{prefix}.epoch, 1\n%{prefix}.parity.wide = zext i32 %{prefix}.parity to i64\n%{prefix}.half = mul i64 %{prefix}.parity.wide, {half}\n%{prefix}.offset = add i64 %{prefix}.half, {EXCHANGE_FLAG_BYTES}\n%{prefix}.data = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.offset\n"
+						"%{prefix}.slot = getelementptr i8, {pointer} %contexts, i64 {slot}\n%{prefix}.host.bits = load volatile i64, {pointer} %{prefix}.slot, align 8\n%{prefix}.host = inttoptr i64 %{prefix}.host.bits to {pointer}\n%{prefix}.finished = getelementptr i8, {pointer} %{prefix}.slot, i64 8\n%{prefix}.base = load volatile i32, {pointer} %{prefix}.finished, align 4\n%{prefix}.epoch = add i32 %{prefix}.base, {ordinal}\n%{prefix}.next = add i32 %{prefix}.epoch, 1\n%{prefix}.parity = and i32 %{prefix}.epoch, 1\n%{prefix}.parity.wide = zext i32 %{prefix}.parity to i64\n%{prefix}.half = mul i64 %{prefix}.parity.wide, {half}\n%{prefix}.offset = add i64 %{prefix}.half, {EXCHANGE_FLAG_BYTES}\n%{prefix}.data = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.offset\n"
 					));
 					emit_runtime_window_loop(&mut ir, index, "exchange.post", node.output, &window, |ir, _p, wide| {
 						let channel = format!("%n{index}.exchange.post.at.channel");
@@ -5483,18 +5500,21 @@ impl NativeModelIr {
 					ir.push_str(barrier(backend));
 					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.post.clock"), slot + 8)); }
 					ir.push_str(&format!(
-						"%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.signal, label %{prefix}.posted\n{prefix}.signal:\nfence seq_cst\n%{prefix}.own.flag.offset = mul i64 {die}, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.own.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.own.flag.offset\nstore volatile i32 %{prefix}.next, {pointer} %{prefix}.own.flag, align 4\nfence seq_cst\n{signal_clock}br label %{prefix}.posted\n{prefix}.posted:\nbr i1 %{prefix}.leader, label %{prefix}.wait, label %{prefix}.signaled\n{prefix}.wait:\n%{prefix}.wait.die = phi i32 [ 0, %{prefix}.posted ], [ %{prefix}.wait.die, %{prefix}.wait.spin ], [ %{prefix}.wait.die.next, %{prefix}.wait.ready ]\n%{prefix}.wait.more = icmp ult i32 %{prefix}.wait.die, {dies}\nbr i1 %{prefix}.wait.more, label %{prefix}.wait.spin, label %{prefix}.waited\n{prefix}.wait.spin:\n%{prefix}.wait.wide = zext i32 %{prefix}.wait.die to i64\n%{prefix}.wait.offset = mul i64 %{prefix}.wait.wide, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.wait.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.wait.offset\n%{prefix}.wait.seen = call i32 asm sideeffect \"ld.global.cv.u32 $0, [$1];\", \"=r,l\"({pointer} %{prefix}.wait.flag)\n%{prefix}.wait.gap = sub i32 %{prefix}.wait.seen, %{prefix}.next\n%{prefix}.wait.done = icmp sge i32 %{prefix}.wait.gap, 0\nbr i1 %{prefix}.wait.done, label %{prefix}.wait.ready, label %{prefix}.wait\n{prefix}.wait.ready:\n%{prefix}.wait.die.next = add i32 %{prefix}.wait.die, 1\nbr label %{prefix}.wait\n{prefix}.waited:\n{peer_clock}fence seq_cst\nbr label %{prefix}.signaled\n{prefix}.signaled:\n",
+						"%{prefix}.leader = icmp eq i32 %tid, 0\nbr i1 %{prefix}.leader, label %{prefix}.signal, label %{prefix}.posted\n{prefix}.signal:\nfence seq_cst\n%{prefix}.own.flag.offset = mul i64 {die}, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.own.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.own.flag.offset\n{post} i32 %{prefix}.next, {pointer} %{prefix}.own.flag{posted}, align 4\nfence seq_cst\n{signal_clock}br label %{prefix}.posted\n{prefix}.posted:\nbr i1 %{prefix}.leader, label %{prefix}.wait, label %{prefix}.signaled\n{prefix}.wait:\n%{prefix}.wait.die = phi i32 [ 0, %{prefix}.posted ], [ %{prefix}.wait.die, %{prefix}.wait.spin ], [ %{prefix}.wait.die.next, %{prefix}.wait.ready ]\n%{prefix}.wait.more = icmp ult i32 %{prefix}.wait.die, {dies}\nbr i1 %{prefix}.wait.more, label %{prefix}.wait.spin, label %{prefix}.waited\n{prefix}.wait.spin:\n%{prefix}.wait.wide = zext i32 %{prefix}.wait.die to i64\n%{prefix}.wait.offset = mul i64 %{prefix}.wait.wide, {EXCHANGE_FLAG_STRIDE}\n%{prefix}.wait.flag = getelementptr i8, {pointer} %{prefix}.host, i64 %{prefix}.wait.offset\n{seen}%{prefix}.wait.gap = sub i32 %{prefix}.wait.seen, %{prefix}.next\n%{prefix}.wait.done = icmp sge i32 %{prefix}.wait.gap, 0\nbr i1 %{prefix}.wait.done, label %{prefix}.wait.ready, label %{prefix}.wait\n{prefix}.wait.ready:\n%{prefix}.wait.die.next = add i32 %{prefix}.wait.die, 1\nbr label %{prefix}.wait\n{prefix}.waited:\n{peer_clock}fence seq_cst\nbr label %{prefix}.signaled\n{prefix}.signaled:\n",
+						seen = fresh(&format!("%{prefix}.wait.seen"), "i32", &format!("%{prefix}.wait.flag"))?,
 						signal_clock = phases.map(|slot| clock_stamp(backend, &format!("{prefix}.signal.clock"), slot + 16)).unwrap_or_default(),
 						peer_clock = phases.map(|slot| clock_stamp(backend, &format!("{prefix}.peer.clock"), slot + 24)).unwrap_or_default()
 					));
 					ir.push_str(barrier(backend));
 					ir.push_str("fence acquire\n");
 					if let Some(slot) = phases { ir.push_str(&clock_stamp(backend, &format!("{prefix}.wait.clock"), slot + 32)); }
+					let parts = (0..dies).map(|other| fresh(&format!("%{prefix}.take.raw{other}"), ty, &format!("%{prefix}.take.at{other}"))).collect::<Result<Vec<_>>>()?;
+					let whole = fresh(&format!("%{prefix}.take.value"), ty, &format!("%{prefix}.take.at"))?;
 					emit_runtime_window_loop(&mut ir, index, "exchange.take", node.output, &window, |ir, _p, wide| {
 						if sum {
 							let mut total = String::new();
-							for other in 0..dies as usize {
-								ir.push_str(&format!("%{prefix}.take.slot{other} = add i64 %n{index}.exchange.take.at.q, {}\n%{prefix}.take.at{other} = getelementptr inbounds {ty}, {pointer} %{prefix}.data, i64 %{prefix}.take.slot{other}\n%{prefix}.take.raw{other} = call {ty} asm sideeffect \"{fresh}\", \"{constraint},l\"({pointer} %{prefix}.take.at{other})\n%{prefix}.take.part{other} = call {state} @recipe.decode{v}({ty} %{prefix}.take.raw{other})\n", other * plane, fresh = fresh, constraint = constraint));
+							for (other, part) in parts.iter().enumerate() {
+								ir.push_str(&format!("%{prefix}.take.slot{other} = add i64 %n{index}.exchange.take.at.q, {}\n%{prefix}.take.at{other} = getelementptr inbounds {ty}, {pointer} %{prefix}.data, i64 %{prefix}.take.slot{other}\n{part}%{prefix}.take.part{other} = call {state} @recipe.decode{v}({ty} %{prefix}.take.raw{other})\n", other * plane));
 								total = if other == 0 { format!("%{prefix}.take.part0") } else {
 									ir.push_str(&format!("%{prefix}.take.sum{other} = call {state} @recipe.state.add{v}({state} {total}, {state} %{prefix}.take.part{other})\n"));
 									format!("%{prefix}.take.sum{other}")
@@ -5502,7 +5522,7 @@ impl NativeModelIr {
 							}
 							ir.push_str(&format!("%{prefix}.take.value = call {ty} @recipe.encode{v}({state} {total})\n"));
 						} else {
-							ir.push_str(&format!("%{prefix}.take.at = getelementptr inbounds {ty}, {pointer} %{prefix}.data, i64 %n{index}.exchange.take.at.q\n%{prefix}.take.value = call {ty} asm sideeffect \"{fresh}\", \"{constraint},l\"({pointer} %{prefix}.take.at)\n", fresh = fresh, constraint = constraint));
+							ir.push_str(&format!("%{prefix}.take.at = getelementptr inbounds {ty}, {pointer} %{prefix}.data, i64 %n{index}.exchange.take.at.q\n{whole}"));
 						}
 						ir.push_str(&format!("%{prefix}.take.to = getelementptr inbounds {ty}, {pointer} {value}, i64 {wide}\nstore {ty} %{prefix}.take.value, {pointer} %{prefix}.take.to, align {align}\n", value = pointers.value, align = alignment(ty)));
 					})?;
@@ -5510,7 +5530,7 @@ impl NativeModelIr {
 					// Every exchange of a launch reads the launch's base epoch and adds its
 					// place among them; the last one leaves the next launch its base.
 					if ordinal + 1 == exchanges {
-						ir.push_str(&format!("br i1 %{prefix}.leader, label %{prefix}.advance, label %{prefix}.advanced\n{prefix}.advance:\n%{prefix}.following = add i32 %{prefix}.base, {exchanges}\nstore volatile i32 %{prefix}.following, ptr addrspace(1) @recipe_exchange_epoch, align 4\nbr label %{prefix}.advanced\n{prefix}.advanced:\n"));
+						ir.push_str(&format!("br i1 %{prefix}.leader, label %{prefix}.advance, label %{prefix}.advanced\n{prefix}.advance:\n%{prefix}.following = add i32 %{prefix}.base, {exchanges}\nstore volatile i32 %{prefix}.following, {pointer} %{prefix}.finished, align 4\nbr label %{prefix}.advanced\n{prefix}.advanced:\n"));
 					}
 				}
 				(true, Primitive::Last) => {
@@ -8303,11 +8323,6 @@ impl NativeModelIr {
 		ir.push_str(&q4k_support);
 		ir.push_str(&int_activation_support);
 		ir.push_str(&self.emit_tile_bytes());
-		if self.graph.nodes.iter().any(|node| node.op == Primitive::Exchange) {
-			// The mapped machine RAM the dies of a tensor split exchange through,
-			// and how many exchanges this die has finished.
-			ir.push_str("@recipe_exchange_host = addrspace(1) externally_initialized global i64 0, align 8\n@recipe_exchange_epoch = addrspace(1) externally_initialized global i32 0, align 4\n");
-		}
 		ir.push_str(&self.emit_plane_support(backend));
 		ir.push_str(&q6k_support);
 		ir.push_str(&block32_support);
@@ -8343,9 +8358,9 @@ impl NativeModelIr {
 			// latency of its weight reads; 0 leaves the choice to the compiler.
 			let registers = natural("nvidia step registers", env!("RECIPE_NVIDIA_STEP_REGISTERS")).unwrap_or(0);
 			let step_attributes = match backend {
-				Backend::Amd => "{ nounwind \"amdgpu-flat-work-group-size\"=\"32,512\" }".to_owned(),
-				Backend::Nvidia if registers != 0 => format!("{{ nounwind \"nvvm.maxnreg\"=\"{registers}\" }}"),
-				_ => "{ nounwind }".to_owned(),
+				Backend::Amd => "{ convergent nounwind \"amdgpu-flat-work-group-size\"=\"32,512\" }".to_owned(),
+				Backend::Nvidia if registers != 0 => format!("{{ convergent nounwind \"nvvm.maxnreg\"=\"{registers}\" }}"),
+				_ => "{ convergent nounwind }".to_owned(),
 			};
 			ir.push_str(&format!("declare void @llvm.assume(i1)\nattributes #4 = {step_attributes}\n"));
 			let step_args = forward_args.replace("i32 %end", "i32 %step.end");
@@ -17168,9 +17183,8 @@ fn infer_ids(path: &Path, sequences: &[&[u32]], device: &'static Gpu) -> Result<
 	require(graph.nodes.first().is_some_and(|node| node.op == Primitive::Gather), "model does not read token ids: its first block is not an embedding")?;
 	let tape = NativeTape::new(&graph, TapeInput::Ids(&ids), &[], &[], device, stored.precision, None)?;
 	tape.inject_bn_stats(&stored.bn_stats)?;
-	tape.forward(ForwardMode::Inference)?;
 	let outputs = stored.output.elements();
-	let mut predictions = tape.predictions()?;
+	let mut predictions = tape.infer(0, tape.positions)?;
 	require(predictions.len() == sequences.len() * outputs, format!("model output expected {} values, received {}", sequences.len() * outputs, predictions.len()))?;
 	if stored.target_span > 0.0 {
 		for value in &mut predictions {
@@ -17189,8 +17203,7 @@ impl Recipe {
 			let graph = materialize_saved_graph(stored, samples, device, config)?;
 			let tape = NativeTape::new(&graph, TapeInput::Values(samples), samples, &[], device, stored.precision, None)?;
 			tape.inject_bn_stats(&stored.bn_stats)?;
-			tape.forward(ForwardMode::Inference)?;
-			tape.predictions()
+			tape.infer(0, tape.positions)
 		});
 		result.unwrap_or_else(|error| panic!("{error}"))
 	}
@@ -17456,8 +17469,7 @@ fn infer_gguf(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], chann
 	let (graph, device) = bound_graph(model, blocks, plan, input, channels)?;
 	let tape = NativeTape::new(&graph, TapeInput::Values(input), input, &[], device, Config::load()?.precision, None)?;
 	if let Some(positions) = positions { tape.set_rope_positions(positions)?; }
-	tape.forward(ForwardMode::Inference)?;
-	tape.predictions()
+	tape.infer(0, tape.positions)
 }
 /// The rotary positions of every slot of a decode: the caller's for the prompt,
 /// then each later slot at one past the largest axis of the slot before it,
@@ -17509,9 +17521,8 @@ fn decode_gguf(
 			// matmul call together (the rows past 4*(N/4) and the last row
 			// whole), so a prefill split by the contraction tile would round
 			// those rows differently on a backend with a small tile.
-			tape.forward_window(settled, reached, ForwardMode::Inference)?;
+			let predictions = tape.infer(settled, reached)?;
 			trace(&format!("decode window {settled}..{reached} of {reached}"))?;
-			let predictions = tape.predictions()?;
 			let logits = tape.last_logits(&predictions, settled, reached)?;
 			Ok((predictions, logits))
 		},
@@ -19318,13 +19329,30 @@ fn token_groups(coder: &Tokenizer, ids: &[u32]) -> Result<Vec<Vec<u32>>> {
 	Ok(if encoded == ids { groups } else { groups.into_iter().skip(1).collect() })
 }
 /// Runs `groups` once with no generation and scores every id after the first
-/// from the logits of the position before it.
+/// from the logits of the position before it. `RECIPE_REFERENCE_WRITE` records
+/// those logits and `RECIPE_REFERENCE` compares them with a recorded run's.
 fn score_groups(placed: &Placed, coder: &Tokenizer, groups: &[Vec<u32>], sequence: usize) -> Result<TextScore> {
 	let ids = groups.concat();
+	require(ids.len() >= 2, "scoring needs at least two tokens")?;
 	require(ids.len() <= sequence, format!("{} scored tokens exceed the {sequence} context positions", ids.len()))?;
-	let generation = placed.decode_observed(&ids, &mut recipe.sampler().temperature(0.0), &[], 0, None, |_| Ok(()))?;
-	let output = placed.output_shape()?;
-	TextScore::from_logits(&generation.logits, output.channels, output.length, groups, |ids| coder.decode(ids))
+	let bound = |name: &str, text: &str| text.parse::<f64>().ok().filter(|value| value.is_finite() && *value > 0.0).ok_or_else(|| RecipeError::new(format!("{name} {text} is not a positive number")));
+	let bounds = LogitBounds {
+		error: bound("logit-error-bound", env!("RECIPE_LOGIT_ERROR_BOUND"))?,
+		growth: bound("logit-error-growth", env!("RECIPE_LOGIT_ERROR_GROWTH"))?,
+		growth_positions: natural("logit-error-growth-positions", env!("RECIPE_LOGIT_ERROR_GROWTH_POSITIONS"))?,
+	};
+	let mut scored = reference::Scored::open(ids.len() - 1, bounds).map_err(RecipeError::new)?;
+	let text = |ids: &[u32]| coder.decode(ids);
+	let mut tokens = Vec::with_capacity(ids.len() - 1);
+	placed.score_rows(&ids, |position, logits| {
+		// Position p predicts the id after it, so the last id has no scored position.
+		let Some(target) = ids.get(position + 1).copied() else { return Ok(()) };
+		tokens.push(TokenScore::from_row(logits, position, target, &text)?);
+		scored.step(position, logits, target).map_err(RecipeError::new)
+	})?;
+	let mut score = TextScore::from_tokens(tokens, groups, text);
+	score.comparison = scored.finish().map_err(RecipeError::new)?;
+	Ok(score)
 }
 /// The ids a reply ends with: the end-of-sequence id, and the token the chat
 /// template closes an assistant turn with.
@@ -20180,6 +20208,8 @@ pub struct TextScore {
 	pub logprob: f64,
 	/// `exp` of the negative mean of the scored tokens' log probabilities.
 	pub perplexity: f64,
+	/// Every scored position's logits against the recorded run `RECIPE_REFERENCE` names.
+	pub comparison: Option<LogitComparison>,
 }
 /// One scored token of a text.
 pub struct TokenScore {
@@ -20199,6 +20229,16 @@ pub struct WordScore {
 	/// Sum of the word's scored token log probabilities.
 	pub logprob: f64,
 }
+impl TokenScore {
+	/// Scores `id` from the logits of the position before it.
+	fn from_row(logits: &[f64], position: usize, id: u32, text: &impl Fn(&[u32]) -> String) -> Result<Self> {
+		require(logits.iter().all(|value| value.is_finite()), format!("nonfinite logit at position {position}"))?;
+		let target = *logits.get(id as usize).ok_or_else(|| RecipeError::new(format!("token ids exceed the {} output channels", logits.len())))?;
+		let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+		let sum = logits.iter().map(|value| (value - max).exp()).sum::<f64>();
+		Ok(Self { id, piece: text(&[id]), logprob: (target - max) - sum.ln(), rank: 1 + logits.iter().filter(|value| **value > target).count() })
+	}
+}
 impl TextScore {
 	/// Scores `groups` from teacher-forced `logits`, stored channel-major with
 	/// `positions` entries per channel. Position `p` predicts the id after it.
@@ -20209,21 +20249,16 @@ impl TextScore {
 		let values = channels.checked_mul(positions).ok_or_else(|| RecipeError::new("scoring output dimensions overflow"))?;
 		require(logits.len() >= values, format!("native output has {} values, expected at least {values}", logits.len()))?;
 		require(ids.iter().all(|id| (*id as usize) < channels), format!("token ids exceed the {channels} output channels"))?;
-		let mut tokens = Vec::with_capacity(ids.len() - 1);
-		for position in 0..ids.len() - 1 {
-			let id = ids[position + 1];
-			let column = (0..channels).map(|channel| logits[channel * positions + position]).collect::<Vec<_>>();
-			require(column.iter().all(|value| value.is_finite()), format!("nonfinite logit at position {position}"))?;
-			let max = column.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-			let sum = column.iter().map(|value| (value - max).exp()).sum::<f64>();
-			let target = column[id as usize];
-			tokens.push(TokenScore {
-				id,
-				piece: text(&ids[position + 1..position + 2]),
-				logprob: (target - max) - sum.ln(),
-				rank: 1 + column.iter().filter(|value| **value > target).count(),
-			});
-		}
+		let tokens = (0..ids.len() - 1)
+			.map(|position| {
+				let row = (0..channels).map(|channel| logits[channel * positions + position]).collect::<Vec<_>>();
+				TokenScore::from_row(&row, position, ids[position + 1], &text)
+			})
+			.collect::<Result<Vec<_>>>()?;
+		Ok(Self::from_tokens(tokens, groups, text))
+	}
+	/// Sums the scored `tokens`, every id of `groups` after the first, into words and the text.
+	fn from_tokens(tokens: Vec<TokenScore>, groups: &[Vec<u32>], text: impl Fn(&[u32]) -> String) -> Self {
 		let mut words = Vec::new();
 		let mut start = 0;
 		for group in groups {
@@ -20237,7 +20272,7 @@ impl TextScore {
 		}
 		let logprob = tokens.iter().map(|token| token.logprob).sum::<f64>();
 		let perplexity = (-logprob / tokens.len() as f64).exp();
-		Ok(Self { tokens, words, logprob, perplexity })
+		Self { tokens, words, logprob, perplexity, comparison: None }
 	}
 }
 /// Measured inference state passed to the model script's live formatter.
@@ -20967,7 +21002,7 @@ impl Draft {
 		let mut greedy = recipe.sampler().temperature(0.0);
 		greedy.suppressed = suppressed.to_vec();
 		loop {
-			let id = greedy.sample(&self.tape.last_column()?, &[]);
+			let id = greedy.sample(&self.tape.last_column_rows(0..self.tape.output.channels)?, &[]);
 			drafts.push(id);
 			if drafts.len() == count { return Ok(drafts); }
 			let position = ids.len() + drafts.len() - 1;
@@ -20977,8 +21012,8 @@ impl Draft {
 	}
 }
 /// The memory a tensor split's exchanges write and read: the first die's own
-/// memory when every other die reaches it peer to peer, else pinned machine
-/// RAM mapped into every die.
+/// memory when every other die reaches it directly, else pinned machine RAM
+/// mapped into every die.
 struct ExchangeBuffer {
 	/// The pinned machine RAM, when the dies share that.
 	pointer: Ptr,
@@ -21001,15 +21036,8 @@ impl Drop for ExchangeBuffer {
 	fn drop(&mut self) {
 		match &self.gpu.driver {
 			#[cfg(nvidia)]
-			Driver::Cuda(driver) => unsafe {
-				if self.device != 0 {
-					(driver.set)(driver.context);
-					(driver.free)(self.device);
-				} else {
-					(driver.host_free)(self.pointer);
-				}
-			},
-			_ => {}
+			Driver::Cuda(driver) if self.device == 0 => unsafe { (driver.host_free)(self.pointer); },
+			_ => self.gpu.free(self.device),
 		}
 	}
 }
@@ -21027,6 +21055,8 @@ impl Gpu {
 				},
 				_ => false,
 			}),
+			// Dies the processor plays share its memory.
+			Driver::Cpu => peers.iter().all(|peer| matches!(peer.driver, Driver::Cpu)),
 			_ => false,
 		}
 	}
@@ -21051,14 +21081,16 @@ impl Gpu {
 				ptr::write_bytes(pointer.cast::<u8>(), 0, bytes);
 				Ok(ExchangeBuffer { pointer, device: 0, gpu: self, bytes })
 			},
+			Driver::Cpu if self.reaches(peers) => Ok(ExchangeBuffer { pointer: ptr::null_mut(), device: self.allocate(bytes)?, gpu: self, bytes }),
 			_ => Err(RecipeError::new(format!("{} cannot hold a tensor split's exchange", self.name))),
 		}
 	}
 }
-/// Every die of a tensor split over `devices` with its tape, and the machine
-/// RAM their exchanges go through. Each die holds its share of the split
-/// nodes' weights and the whole of every other node's.
-fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, ExchangeBuffer, Vec<usize>)> {
+/// Every die of a tensor split over `devices` with its tape, the memory their
+/// exchanges go through, the bytes each die holds, and the bytes it writes to
+/// and reads from the exchanges for one token. Each die holds its share of the
+/// split nodes' weights and the whole of every other node's.
+fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Compute) -> Result<(Vec<NativeTape>, ExchangeBuffer, Vec<usize>, Vec<usize>)> {
 	let reserve = natural("placement launch reserve bytes", env!("RECIPE_PLACEMENT_LAUNCH_RESERVE_BYTES"))? as u64;
 	// A region saves each die the weights it reads a share of and costs an
 	// exchange. One a position reads few bytes of stays whole on every die,
@@ -21146,18 +21178,58 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 		builds.into_iter().map(|build| build.join().map_err(|_| RecipeError::new("a die's tape build panicked"))?).collect::<Result<Vec<_>>>()
 	})?;
 	// The largest exchange: its planes in the model type, over the window a tape holds.
-	let mut largest = 0;
-	for (part, tape) in graphs.iter().zip(&tapes) {
+	let (mut largest, mut movement) = (0, vec![0; devices.len()]);
+	for ((part, tape), moved) in graphs.iter().zip(&tapes).zip(&mut movement) {
 		for node in part.nodes.iter().filter(|node| node.op == Primitive::Exchange) {
 			let plane = window_shape(node.output, part.input.length, tape.program.artifact.layout.window_positions).elements();
-			let planes = if node.argument[0] != 0.0 { devices.len() } else { 1 };
-			largest = largest.max(plane * planes * NativePrecision::new(node.precision, node.acc)?.model.bytes());
+			let bytes = NativePrecision::new(node.precision, node.acc)?.model.bytes();
+			let channels = node.output.channels;
+			// A sum takes a whole plane of every die; a gather takes one, to which each die adds its rows.
+			let (planes, own) = if node.argument[0] != 0.0 { (devices.len(), channels) } else { (1, node.shard.rows.local(channels)) };
+			largest = largest.max(plane * planes * bytes);
+			*moved += (own + planes * channels) * bytes;
 		}
 	}
 	let buffer = devices[0].exchange_buffer(EXCHANGE_FLAG_BYTES + 2 * largest, devices)?;
 	tapes.iter().try_for_each(|tape| tape.bind_exchange(&buffer))?;
 	let resident = tapes.iter().map(|tape| tape.resident_bytes() + buffer.resident_bytes(tape.program.gpu)).collect();
-	Ok((tapes, buffer, resident))
+	Ok((tapes, buffer, resident, movement))
+}
+/// The whole output of a tensor split over `tapes`, in channel order: `read`
+/// takes each die's rows of it, until the dies read make it whole.
+fn die_output(tapes: &[NativeTape], read: impl Fn(&NativeTape, std::ops::Range<usize>) -> Result<Vec<f64>>) -> Result<Vec<f64>> {
+	let channels = tapes.first().ok_or_else(|| RecipeError::new("placement has no die"))?.output.channels;
+	let (mut values, mut end) = (Vec::new(), 0);
+	for tape in tapes {
+		let rows = tape.output_rows();
+		if rows.is_empty() || end == channels {
+			continue;
+		}
+		require(rows.start == end, format!("a die's output rows start at {}, the dies before it end at {end}", rows.start))?;
+		end = rows.end;
+		values.extend(read(tape, rows)?);
+	}
+	require(end == channels, format!("the dies hold {end} of {channels} output rows"))?;
+	Ok(values)
+}
+/// Puts the output positions the input window `begin..end` reached in their places
+/// in `output`, from the `tapes` that hold it. A buffer that holds one window loses
+/// them to the next, so a run over several windows reads each one as it ends.
+fn keep_window(tapes: &[NativeTape], begin: u32, end: u32, output: &mut Vec<f64>) -> Result<()> {
+	let tape = tapes.first().ok_or_else(|| RecipeError::new("placement has no output range"))?;
+	if window_shape(tape.output, tape.input.length, tape.program.artifact.layout.window_positions) == tape.output {
+		*output = if tapes.len() == 1 { tape.predictions()? } else { die_output(tapes, |tape, rows| tape.output(rows.start * tape.output.length, rows.len() * tape.output.length))? };
+		return Ok(());
+	}
+	let (begin, end) = tape.output_window(begin, end)?;
+	let width = (end - begin) as usize;
+	let values = die_output(tapes, |tape, rows| tape.output_window_values(rows, begin, end))?;
+	output.resize(tape.output.elements(), 0.0);
+	for (channel, run) in values.chunks_exact(width.max(1)).enumerate() {
+		let first = channel * tape.output.length + begin as usize;
+		output[first..first + width].copy_from_slice(run);
+	}
+	Ok(())
 }
 /// The saved statistics a batch normalization carries into inference, as the
 /// node index and the values it holds, out of what every node declares.
@@ -21592,6 +21664,24 @@ fn lone_split(graph: &Graph, index: usize, dies: usize) -> Option<(usize, usize)
 		_ => None,
 	}
 }
+/// For each node, whether the output alone reads it, through nothing but ops
+/// that keep channels apart: a die's share of its rows is then that share of
+/// the output's rows, and no other die needs it.
+fn output_apart(graph: &Graph) -> Vec<bool> {
+	let mut apart = vec![None; graph.nodes.len()];
+	if let Some(last) = apart.last_mut() {
+		*last = Some(true);
+	}
+	for (index, node) in graph.nodes.iter().enumerate().rev() {
+		let keeps = apart[index] == Some(true) && node.op == Primitive::Elementwise;
+		for operand in [node.source, node.second] {
+			if let Ok(operand) = usize::try_from(operand) && operand < index {
+				apart[operand] = Some(apart[operand].unwrap_or(true) && keeps && graph.nodes[operand].output == node.output);
+			}
+		}
+	}
+	apart.into_iter().map(|apart| apart == Some(true)).collect()
+}
 /// Every item a split over `dies` cuts, as its key, its units and its stored
 /// bytes: each region not kept `whole`, then each large node outside them.
 fn split_items(graph: &Graph, dies: usize, whole: &std::collections::BTreeSet<usize>) -> Result<Vec<(usize, usize, usize)>> {
@@ -21649,8 +21739,9 @@ fn apportion(count: usize, exact: &[f64]) -> Vec<usize> {
 /// `plan` gives it of every split item. Each split region runs apart: its first sums keep this die's share
 /// of their rows, the ops after them keep channels apart, and the last sum adds
 /// this die's share of its inputs, which one exchange then sums over the dies.
-/// A large sum outside any region keeps a share of its rows, gathered after it;
-/// every other node runs whole on every die.
+/// A large sum outside any region keeps a share of its rows, gathered after it,
+/// unless the machine alone reads them: then each die keeps its rows up to the
+/// output. Every other node runs whole on every die.
 fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: &std::collections::BTreeSet<usize>) -> Result<Graph> {
 	// Die `die`'s first unit and unit count of the item keyed `key`.
 	let part = |key: usize| {
@@ -21673,6 +21764,14 @@ fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: 
 		}
 		plans[region.end] = Some((Shard { rows: Run::default(), terms: run }, Some(1.0)));
 	}
+	// The one large node whose rows reach the output alone. Two of them would
+	// give a die different rows of each.
+	let apart = output_apart(graph);
+	let mut heads = (0..graph.nodes.len()).filter(|index| apart[*index] && plans[*index].is_none() && plan.contains_key(index) && lone_split(graph, *index, dies).is_some_and(|(_, period)| period == 0));
+	let head = heads.next().filter(|_| heads.next().is_none());
+	if tracing() && die == 0 && let Some(head) = head {
+		trace(&format!("split output node {head} rows per die {:?}", plan[&head]))?;
+	}
 	let (mut nodes, mut stored, mut requantize, mut remap) = (Vec::new(), Vec::new(), Vec::new(), Vec::with_capacity(graph.nodes.len()));
 	let map = |index: i32, remap: &[i32]| if index >= 0 { remap[index as usize] } else { index };
 	for (index, original) in graph.nodes.iter().enumerate() {
@@ -21694,7 +21793,8 @@ fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: 
 			}
 			None => None,
 		};
-		let plan = plans[index].or(alone.map(|run| (Shard { rows: run, terms: Run::default() }, Some(0.0))));
+		let gather = (head != Some(index)).then_some(0.0);
+		let plan = plans[index].or(alone.map(|run| (Shard { rows: run, terms: Run::default() }, gather)));
 		let Some((shard, exchange)) = plan else {
 			nodes.push(node);
 			stored.push(graph.stored[index].clone());
@@ -21739,6 +21839,13 @@ fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: 
 			requantize.push(None);
 		}
 		remap.push(nodes.len() as i32 - 1);
+	}
+	// The machine asks the last node which rows of the output this die holds.
+	if let Some(head) = head {
+		let rows = nodes[remap[head] as usize].shard.rows;
+		if let Some(last) = nodes.last_mut() {
+			last.shard.rows = rows;
+		}
 	}
 	Ok(Graph { source: map(graph.source, &remap), nodes, stored, requantize, state: TrainingState::default(), bound: None, bound_values: Vec::new(), ..graph.clone() })
 }
@@ -21867,9 +21974,9 @@ fn place_bound_observed(model: &Bound, positions: usize, split: &[usize], device
 	};
 	if tensor && devices.len() > 1 && split.is_empty() {
 		let blocks = graph.nodes.last().map_or(0, |node| node.block_index + 1);
-		let (dies, exchange, mut resident) = place_tensor(&graph, devices, Config::load()?.precision)?;
+		let (dies, exchange, mut resident, movement) = place_tensor(&graph, devices, Config::load()?.precision)?;
 		resident[0] += beside;
-		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, movement: vec![0; devices.len()], moved: 0, exchange: Some(exchange), draft });
+		return Ok(Placed { source: PlacedSource::Bound(input, suppressed), decode: Mutex::new(DecodeState::default()), devices: devices.to_vec(), split: vec![blocks; devices.len()], tapes: vec![dies], resident, moved: movement.iter().sum(), movement, exchange: Some(exchange), draft });
 	}
 	let retained = retained_source(&model.file)?;
 	let (split, ranges, mut resident, movement, moved) = place_ranges(&graph, split, devices, Config::load()?.precision, &[], retained.as_ref())?;
@@ -22070,7 +22177,8 @@ impl Placed {
 	pub fn resident_bytes(&self) -> &[usize] {
 		&self.resident
 	}
-	/// Bytes one token moves across all hops.
+	/// Bytes one token moves across all hops, or writes to and reads from the
+	/// exchanges of a tensor split.
 	pub fn moved_bytes(&self) -> usize {
 		self.moved
 	}
@@ -22147,8 +22255,7 @@ impl Placed {
 	}
 	/// A window through every die of a tensor split at once: each takes the
 	/// whole input and launches its step, and the dies meet at their exchanges.
-	fn forward_dies(&self, tapes: &[NativeTape], samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, last_only: bool) -> Result<Vec<f64>> {
-		let last = tapes.last().ok_or_else(|| RecipeError::new("placement has no die"))?;
+	fn forward_dies(&self, tapes: &[NativeTape], samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, read: WindowRead) -> Result<()> {
 		let token_window = samples.get(begin as usize..end as usize).ok_or_else(|| RecipeError::new("token window is outside the model input"))?;
 		for tape in tapes {
 			if begin == 0 {
@@ -22176,7 +22283,7 @@ impl Placed {
 				.collect::<Vec<_>>();
 			runs.into_iter().try_for_each(|run| run.join().map_err(|_| RecipeError::new("a die's window panicked"))?)
 		})?;
-		if last_only { last.last_column() } else { last.predictions() }
+		read(tapes, begin, end)
 	}
 	fn output_shape(&self) -> Result<Shape> {
 		let tape = self.tapes.last().and_then(|ranges| ranges.last()).ok_or_else(|| RecipeError::new("placement has no output range"))?;
@@ -22200,43 +22307,79 @@ impl Placed {
 				bundle::infer_graphs(graphs, samples, |_, prepared| {
 					let ranges = self.tapes.get(graph).ok_or_else(|| RecipeError::new("saved graph has no placed ranges"))?;
 					graph += 1;
-					self.forward_window_with_tokens(ranges, prepared, samples, begin, end, if graph == graphs.len() { progress } else { None }, false)
+					let mut output = Vec::new();
+					self.forward_window(ranges, prepared, samples, begin, end, if graph == graphs.len() { progress } else { None }, &mut |tapes, begin, end| keep_window(tapes, begin, end, &mut output))?;
+					Ok(output)
 				})
 			}
-			PlacedSource::Bound(input, _) => {
-				require(samples.len() == input.elements(), format!("bound model takes {} input values, received {}", input.elements(), samples.len()))?;
-				let ranges = self.tapes.first().ok_or_else(|| RecipeError::new("bound graph has no placed ranges"))?;
-				self.forward_window(ranges, samples, begin, end, progress, last_only)
+			PlacedSource::Bound(..) => {
+				let mut output = Vec::new();
+				self.run_bound(samples, begin, end, progress, &mut |tapes, begin, end| {
+					if last_only { output = die_output(tapes, NativeTape::last_column_rows)?; return Ok(()); }
+					keep_window(tapes, begin, end, &mut output)
+				})?;
+				Ok(output)
 			}
 		}
+	}
+	fn run_bound(&self, samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, read: WindowRead) -> Result<()> {
+		let PlacedSource::Bound(input, _) = &self.source else { return Err(RecipeError::new("a saved model runs through its own graphs")) };
+		require(samples.len() == input.elements(), format!("bound model takes {} input values, received {}", input.elements(), samples.len()))?;
+		let ranges = self.tapes.first().ok_or_else(|| RecipeError::new("bound graph has no placed ranges"))?;
+		self.forward_window(ranges, samples, samples, begin, end, progress, &mut |tapes, begin, end| {
+			self.follow(samples, begin, end)?;
+			read(tapes, begin, end)
+		})
+	}
+	/// Runs `ids` once from an empty sequence and hands `row` the logits of every
+	/// position in text order. RAM holds one window of them at a time.
+	fn score_rows(&self, ids: &[u32], mut row: impl FnMut(usize, &[f64]) -> Result<()>) -> Result<()> {
+		let mut state = self.decode.lock().map_err(|_| RecipeError::new("decode state is poisoned"))?;
+		*state = DecodeState::default();
+		let sequence = self.decode_capacity()?;
+		let mut samples = vec![0.0; sequence];
+		for (slot, id) in samples.iter_mut().zip(ids) {
+			*slot = f64::from(*id);
+		}
+		let shape = self.output_shape()?;
+		require(ids.len() <= sequence.min(shape.length), format!("{} scored tokens exceed {sequence} input or {} output positions", ids.len(), shape.length))?;
+		self.run_bound(&samples, 0, narrow(ids.len(), "scored positions")? as u32, None, &mut |tapes, begin, end| {
+			let tape = tapes.first().ok_or_else(|| RecipeError::new("placement has no output range"))?;
+			let (begin, end) = tape.output_window(begin, end)?;
+			let width = (end - begin) as usize;
+			let values = die_output(tapes, |tape, rows| tape.output_window_values(rows, begin, end))?;
+			let mut logits = vec![0.0; shape.channels];
+			for position in 0..width {
+				for (logit, run) in logits.iter_mut().zip(values.chunks_exact(width)) {
+					*logit = run[position];
+				}
+				row(begin as usize + position, &logits)?;
+			}
+			Ok(())
+		})
 	}
 	/// Run the input positions `begin..end` through every range in order. A
 	/// window from position zero starts a new sequence. The window's rows of
 	/// `samples` enter the first range, each range writes the positions the
 	/// window reaches and keeps them as its state, and only the window's rows of
-	/// the stream hop to the next device. Returns the last range's output.
-	fn forward_window(&self, tapes: &[NativeTape], samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, last_only: bool) -> Result<Vec<f64>> {
-		self.forward_window_with_tokens(tapes, samples, samples, begin, end, progress, last_only)
-	}
+	/// the stream hop to the next device. A run longer than the ranges' buffers
+	/// goes window by window, and `read` takes the last range's output after each.
 	/// Every part receives the original token IDs, independently of transformed
 	/// numeric inputs produced by earlier graphs. Host lookups share that clock.
-	fn forward_window_with_tokens(&self, tapes: &[NativeTape], samples: &[f64], tokens: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, last_only: bool) -> Result<Vec<f64>> {
+	fn forward_window(&self, tapes: &[NativeTape], samples: &[f64], tokens: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, read: WindowRead) -> Result<()> {
 		let (Some(first), Some(last)) = (tapes.first(), tapes.last()) else { return Err(RecipeError::new("placement has no range")) };
 		let capacity = tapes.iter().map(|tape| tape.program.artifact.layout.window_positions.min(tape.input.length)).min().unwrap_or(1).max(1) as u32;
 		if end - begin > capacity {
 			let mut cursor = begin;
-			loop {
+			while cursor < end {
 				let stop = cursor.saturating_add(capacity).min(end);
-				let values = self.forward_window_with_tokens(tapes, samples, tokens, cursor, stop, progress, last_only)?;
-				if stop == end {
-					return Ok(values);
-				}
+				self.forward_window(tapes, samples, tokens, cursor, stop, progress, read)?;
 				cursor = stop;
 			}
+			return Ok(());
 		}
 		if self.exchange.is_some() {
-			let values = self.forward_dies(tapes, samples, begin, end, progress, last_only)?;
-			return self.follow(tokens, begin, end).map(|()| values);
+			return self.forward_dies(tapes, samples, begin, end, progress, read);
 		}
 		require(begin <= end, "window begins after its end")?;
 		let token_window = tokens.get(begin as usize..end as usize).ok_or_else(|| RecipeError::new("token window is outside the model input"))?;
@@ -22276,7 +22419,7 @@ impl Placed {
 			let runs = window_runs(tape.output, begin, end);
 			if runs.len() > 1 && next.vocabulary == 0.0 {
 				// Every channel's run of the window moves in one strided copy each way.
-				next.write_window(begin, end, &tape.output_window_values(begin, end)?)?;
+				next.write_window(begin, end, &tape.output_window_values(0..tape.output.channels, begin, end)?)?;
 			} else {
 				for (start, count) in runs {
 					next.write_samples(start, &tape.output(start, count)?)?;
@@ -22286,10 +22429,12 @@ impl Placed {
 				trace(&format!("range window range={index} device={} positions={}..{} window_seconds={window_seconds:.6} hop_seconds={:.6}", tape.device_label()?, window.0, window.1, hop_started.elapsed().as_secs_f64()))?;
 			}
 		}
-		self.follow(tokens, entered.0, entered.1)?;
-		if last_only { last.last_column() } else { last.predictions() }
+		read(std::slice::from_ref(last), begin, end)
 	}
 }
+/// Takes the tapes that hold the output after each window they ran, with the input
+/// positions that window covered: the last range, or every die of a tensor split.
+type WindowRead<'a> = &'a mut dyn FnMut(&[NativeTape], u32, u32) -> Result<()>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Shape {
 	channels: usize,
@@ -22839,8 +22984,7 @@ fn range_tape(graph: &Graph, samples: &[f64], tokens: &[f64], gpu: &'static Gpu,
 /// One part of a split graph run forward on its device.
 fn forward_part(graph: &Graph, samples: &[f64], tokens: &[f64], gpu: &'static Gpu, stored: &bundle::SemanticGraph, statistics: &mut usize) -> Result<Vec<f64>> {
 	let tape = range_tape(graph, samples, tokens, gpu, stored.precision, &stored.bn_stats, statistics, None)?;
-	tape.forward(ForwardMode::Inference)?;
-	tape.predictions()
+	tape.infer(0, tape.positions)
 }
 fn append_graph(graph: &mut Graph, mut part: Graph) -> Result<i32> {
 	let source = graph.source;
@@ -23467,9 +23611,14 @@ fn lower_pool(graph: &mut Graph, size: usize) -> Result<()> {
 /// The node has no weights or context: its native forward copies the source's
 /// newest positions to the front of its output, so a following vocabulary
 /// projection works on those rows while attention state remains sequence-wide.
+/// The copy keeps its source's precision unless the block names another one.
 fn lower_last(graph: &mut Graph, positions: usize) -> Result<()> {
 	require(graph.output.channels != 0 && graph.output.length != 0 && positions != 0, "last-position selection needs a nonempty stream")?;
-	push_node(graph, Primitive::Last, Shape { channels: graph.output.channels, length: positions.min(graph.output.length) }, 0, arguments(0.0, 0.0), -2)
+	let named = graph.block_precision;
+	graph.block_precision = named.or_else(|| usize::try_from(graph.source).ok().map(|source| graph.nodes[source].precision));
+	let pushed = push_node(graph, Primitive::Last, Shape { channels: graph.output.channels, length: positions.min(graph.output.length) }, 0, arguments(0.0, 0.0), -2);
+	graph.block_precision = named;
+	pushed
 }
 /// The input of a draft head. The hidden lanes lead its channels, so that one
 /// normalization spans them all; the embedding, one lane wide, follows and takes
@@ -25913,28 +26062,24 @@ impl NativeTape {
 		*self.tuner.lock().map_err(|_| RecipeError::new("lane tuner lock poisoned"))? = Some(LaneTuner::new(graph)?);
 		Ok(())
 	}
-	/// Points this tape's program at a tensor split's machine RAM and starts
-	/// its exchange count at zero.
+	/// Points this tape at the memory a tensor split exchanges through and
+	/// starts its exchange count at zero. The two lie in the tape's own context
+	/// memory, as tapes of one processor program share the loaded module.
 	fn bind_exchange(&self, buffer: &ExchangeBuffer) -> Result<()> {
-		match (&self.program.gpu.driver, &self.program.backend) {
+		let Some(slot) = self.program.artifact.layout.exchange else { return Ok(()) };
+		let address = match &self.program.gpu.driver {
+			// The address this device's context maps the machine RAM at.
 			#[cfg(nvidia)]
-			(Driver::Cuda(driver), NativeBackend::Nvidia(program)) => unsafe {
+			Driver::Cuda(driver) if buffer.device == 0 => unsafe {
+				let mut mapped = 0_u64;
 				driver_status(Backend::Nvidia, (driver.set)(driver.context), "native context")?;
-				// The first die's buffer at its unified address, or the address this
-				// device's context maps the machine RAM at.
-				let mut mapped = buffer.device;
-				if mapped == 0 {
-					driver_status(Backend::Nvidia, (driver.host_device_pointer)(&mut mapped, buffer.pointer, 0), "exchange mapping")?;
-				}
-				for (name, value, size) in [(&b"recipe_exchange_host\0"[..], mapped, 8), (&b"recipe_exchange_epoch\0"[..], 0, 4)] {
-					let (mut address, mut bytes) = (0_u64, 0_usize);
-					driver_status(Backend::Nvidia, (driver.module_global)(&mut address, &mut bytes, program.module as Ptr, name.as_ptr()), "exchange symbol")?;
-					driver_status(Backend::Nvidia, (driver.upload)(address, (&value as *const u64).cast(), size), "exchange symbol write")?;
-				}
-				Ok(())
+				driver_status(Backend::Nvidia, (driver.host_device_pointer)(&mut mapped, buffer.pointer, 0), "exchange mapping")?;
+				mapped
 			},
-			_ => Err(RecipeError::new(format!("{} cannot take part in a tensor split", self.program.gpu.name))),
-		}
+			_ => buffer.device,
+		};
+		require(address != 0, format!("{} cannot take part in a tensor split", self.program.gpu.name))?;
+		self.contexts.write_bytes(slot, &[address, 0].map(u64::to_ne_bytes).concat())
 	}
 	/// Evaluate rows after `first` with this trained native program. The input
 	/// buffer is reused in bounded chunks, and `%rows` changes per launch, so a
@@ -26076,20 +26221,42 @@ impl NativeTape {
 	fn predictions(&self) -> Result<Vec<f64>> {
 		self.output(0, self.rows as usize * self.output.elements())
 	}
-	/// Positions `begin..end` of every output channel, channel by channel.
-	fn output_window_values(&self, begin: u32, end: u32) -> Result<Vec<f64>> {
-		self.window_values(self.nodes.len().checked_sub(1).ok_or_else(|| RecipeError::new("native model has no output arena"))?, begin, end)
+	/// The output channels this tape computes: all of them, or the rows a tensor
+	/// split leaves on this die.
+	fn output_rows(&self) -> std::ops::Range<usize> {
+		match self.nodes.last() {
+			// An exchange leaves every die the rows of all.
+			Some(node) if node.op != Primitive::Exchange && node.shard.rows.count != 0 => node.shard.rows.first..node.shard.rows.first + node.shard.rows.count,
+			_ => 0..self.output.channels,
+		}
 	}
-	/// Positions `begin..end` of every channel of node `index`, channel by channel.
-	fn window_values(&self, index: usize, begin: u32, end: u32) -> Result<Vec<f64>> {
+	/// Runs the input positions `begin..end` and returns the output of the whole
+	/// sequence, channel by channel, with every position the run reached.
+	fn infer(&self, begin: u32, end: u32) -> Result<Vec<f64>> {
+		let (mut output, mut cursor) = (Vec::new(), begin);
+		while cursor < end {
+			let stop = cursor.saturating_add(self.program.artifact.layout.window_positions as u32).min(end);
+			self.forward_window(cursor, stop, ForwardMode::Inference)?;
+			keep_window(std::slice::from_ref(self), cursor, stop, &mut output)?;
+			cursor = stop;
+		}
+		Ok(output)
+	}
+	/// Positions `begin..end` of the output channels `rows`, channel by channel.
+	fn output_window_values(&self, rows: std::ops::Range<usize>, begin: u32, end: u32) -> Result<Vec<f64>> {
+		self.window_values(self.nodes.len().checked_sub(1).ok_or_else(|| RecipeError::new("native model has no output arena"))?, rows, begin, end)
+	}
+	/// Positions `begin..end` of the channels `rows` of node `index`, channel by channel.
+	fn window_values(&self, index: usize, rows: std::ops::Range<usize>, begin: u32, end: u32) -> Result<Vec<f64>> {
 		let layout = &self.program.artifact.layout;
 		let (arena, output, precision) = (layout.values[index], self.nodes[index].output, layout.precisions[index]);
 		let bytes = precision.bytes();
 		// A buffer that holds one window keeps its first position at slot zero.
 		let length = window_shape(output, self.input.length, layout.window_positions).length;
 		let origin = if layout.window_positions < self.input.length { self.window_begin.load(Ordering::Relaxed) } else { 0 };
-		let offset = checked_add(arena, checked_mul((begin - origin) as usize, bytes, "window offset")?, "window offset")?;
-		let encoded = self.values.download_strided_bytes(offset, checked_mul(length, bytes, "window pitch")?, checked_mul((end - begin) as usize, bytes, "window width")?, output.channels)?;
+		let first = checked_add(checked_mul(rows.start, length, "window rows")?, (begin - origin) as usize, "window start")?;
+		let offset = checked_add(arena, checked_mul(first, bytes, "window offset")?, "window offset")?;
+		let encoded = self.values.download_strided_bytes(offset, checked_mul(length, bytes, "window pitch")?, checked_mul((end - begin) as usize, bytes, "window width")?, rows.len())?;
 		let values = encoded.chunks_exact(bytes).map(|chunk| { let mut bits = [0_u8; 8]; bits[..bytes].copy_from_slice(chunk); precision.unpack(u64::from_le_bytes(bits)) }).collect::<Vec<_>>();
 		self.trace_values(&values)?;
 		require(values.iter().all(|value| value.is_finite()), format!("device {} produced a nonfinite prediction", self.program.gpu.name)).map(|_| values)
@@ -26098,7 +26265,7 @@ impl NativeTape {
 	fn exposed_stream(&self, begin: u32, end: u32) -> Result<Option<Vec<f64>>> {
 		let Some(index) = self.nodes.iter().position(|node| node.exposed) else { return Ok(None) };
 		require(self.nodes[index].shard == Shard::default(), "a draft head needs the hidden stream whole, but each die holds a part of it")?;
-		let (values, span) = (self.window_values(index, begin, end)?, (end - begin) as usize);
+		let (values, span) = (self.window_values(index, 0..self.nodes[index].output.channels, begin, end)?, (end - begin) as usize);
 		Ok(Some((0..span).flat_map(|position| values.iter().skip(position).step_by(span).copied()).collect()))
 	}
 	/// Ends a window that began at `begin` after `kept` positions of the sequence.
@@ -26111,11 +26278,11 @@ impl NativeTape {
 		self.reached.store(kept, Ordering::Relaxed);
 		Ok(())
 	}
-	/// The output channels at the last position the latest forward reached.
-	fn last_column(&self) -> Result<Vec<f64>> {
+	/// Output channels `rows` at the last position the latest forward reached.
+	fn last_column_rows(&self, rows: std::ops::Range<usize>) -> Result<Vec<f64>> {
 		let layout = &self.program.artifact.layout;
 		let column = layout.last_column.ok_or_else(|| RecipeError::new("this tape keeps no last output column"))?;
-		let values = self.contexts.download_float_bytes(column, self.output.channels, layout.output_precision)?;
+		let values = self.contexts.download_float_bytes(checked_add(column, checked_mul(rows.start, layout.output_precision.bytes(), "last column offset")?, "last column offset")?, rows.len(), layout.output_precision)?;
 		self.trace_values(&values)?;
 		Ok(values)
 	}
@@ -26690,7 +26857,7 @@ impl TapeTiming {
 	fn new(graph: &Graph, gpu: &Gpu) -> Result<Self> {
 		let positions = graph_positions(graph);
 		// The peak is per worker times the workers execution uses, so the prediction and the run share one thread count.
-		let peak = if gpu.backend == Backend::Cpu { Some(cpu_peak_rates(cpu_worker_threads()?)?) } else { None };
+		let peak = if gpu.backend == Backend::Cpu { Some(cpu_peak_rates(gpu.worker_threads()?)?) } else { None };
 		let work = graph.nodes.iter().enumerate().map(|(index, node)| {
 			let width = node.precision.bytes() as f64;
 			let weight_bytes = packed_weight(graph, index, true).map_or(node.parameters as f64 * width, |weight| weight.bytes.len() as f64);
@@ -26819,7 +26986,7 @@ fn optimizer_work(graph: &Graph) -> f64 {
 /// without allocating, forwarding, training, or dispatching the placed model.
 fn calibrate(gpu: &'static Gpu, config: Config) -> Result<(f64, f64)> {
 	let workers = match &gpu.driver {
-		Driver::Cpu if gpu.backend == Backend::Cpu => cpu_worker_threads()?,
+		Driver::Cpu if gpu.backend == Backend::Cpu => gpu.worker_threads()?,
 		Driver::Remote(remote) if gpu.backend == Backend::Cpu => remote.worker_threads,
 		_ => 1,
 	};
@@ -28780,6 +28947,9 @@ struct Gpu {
 	driver: Driver,
 	memory: u64,
 	shared_limit: u32,
+	/// How many dies of the selection divide this processor's threads and
+	/// memory: one, unless `--device` names the processor more than once.
+	dies: u32,
 	dispatch: Mutex<()>,
 }
 unsafe impl Send for Gpu {}
@@ -28885,6 +29055,10 @@ fn driver_status(backend: Backend, status: i32, action: &str) -> Result<()> {
 	(status == 0).then_some(()).ok_or_else(|| RecipeError::new(format!("{backend:?} {action} failed: {status}")))
 }
 impl Gpu {
+	/// The processor threads that run this die's programs.
+	fn worker_threads(&self) -> Result<u32> {
+		Ok((cpu_worker_threads()? / self.dies).max(1))
+	}
 	/// The lanes of one wave on this device: a CPU runs one lane at a time.
 	fn lanes(&self) -> u32 {
 		match &self.driver {
@@ -29348,7 +29522,7 @@ impl Gpu {
 		self.activate()?;
 		unsafe {
 			match &self.driver {
-				Driver::Cpu => Ok(host_available_bytes().unwrap_or(self.memory)),
+				Driver::Cpu => Ok(host_available_bytes().unwrap_or(self.memory) / u64::from(self.dies)),
 				#[cfg(nvidia)]
 				Driver::Cuda(driver) => {
 					let (mut free, mut total) = (0, 0);
@@ -29411,8 +29585,9 @@ fn cpu_worker_threads() -> Result<u32> {
 	let available = std::thread::available_parallelism().map_err(|error| RecipeError::new(format!("cannot read available CPU parallelism: {error}")))?.get();
 	u32::try_from(if limit == 0 { available } else { available.min(limit) }).map_err(|_| RecipeError::new("CPU worker threads exceed u32"))
 }
-fn cpu_device() -> Result<Gpu> {
-	Ok(Gpu { name: "cpu".to_owned(), backend: Backend::Cpu, native_target: native_cpu_target()?, driver: Driver::Cpu, memory: u64::MAX, shared_limit: u32::MAX, dispatch: Mutex::new(()) })
+/// The processor, or one of the `dies` it plays, each with its own threads.
+fn cpu_device(dies: u32) -> Result<Gpu> {
+	Ok(Gpu { name: "cpu".to_owned(), backend: Backend::Cpu, native_target: native_cpu_target()?, driver: Driver::Cpu, memory: u64::MAX, shared_limit: u32::MAX, dies, dispatch: Mutex::new(()) })
 }
 /// The host's available memory in bytes, from /proc/meminfo where there is one.
 /// The DRM counters of the AMD device at `domain`:`bdf` (bus << 8 |
@@ -29447,7 +29622,7 @@ fn host_available_bytes() -> Option<u64> {
 }
 fn shared_cpu_device() -> Result<&'static Gpu> {
 	static CPU: OnceLock<Result<Gpu>> = OnceLock::new();
-	CPU.get_or_init(cpu_device).as_ref().map_err(Clone::clone)
+	CPU.get_or_init(|| cpu_device(1)).as_ref().map_err(Clone::clone)
 }
 /// Parses device selectors into canonical names without opening devices.
 pub fn device_names(selection: &str) -> Result<Vec<String>> {
@@ -29569,11 +29744,14 @@ fn selected_gpus() -> Result<&'static [&'static Gpu]> {
 			let mut selected = Vec::new();
 			// `multi-device = false` trains on the local device, so a wider
 			// selection never connects to, allocates on, or executes on another.
-			let names = device_names(&selection)?;
-			for name in names.iter().map(String::as_str).take(if local_only { 1 } else { usize::MAX }) {
-				let local_name = name.strip_prefix(&format!("{host}:")).unwrap_or(name);
-				let gpu = if local_name == "cpu" {
-					device(Some("cpu"))?
+			let mut names = device_names(&selection)?;
+			names.truncate(if local_only { 1 } else { usize::MAX });
+			let processor = |name: &str| name.strip_prefix(&format!("{host}:")).unwrap_or(name) == "cpu";
+			let dies = names.iter().filter(|name| processor(name)).count() as u32;
+			for name in names.iter().map(String::as_str) {
+				let gpu = if processor(name) {
+					// Named more than once, the processor plays that many dies.
+					if dies > 1 { &*Box::leak(Box::new(cpu_device(dies)?)) } else { device(Some("cpu"))? }
 				} else {
 					match devices()?.iter().copied().find(|gpu| gpu.name == name || format!("{host}:{}", gpu.name) == name) {
 						Some(gpu) => gpu,
@@ -29760,6 +29938,7 @@ fn connect_remote(host: &str, device_name: &str, canonical: &str) -> Result<&'st
 		driver: Driver::Remote(Remote { channel: Mutex::new(channel), wave, worker_threads }),
 		memory,
 		shared_limit,
+		dies: 1,
 		dispatch: Mutex::new(()),
 	}));
 	remotes.push(gpu);
@@ -30113,7 +30292,7 @@ impl NativeProgram {
 		let (backend, forward, epoch, model_load) = match &gpu.driver {
 			Driver::Cpu => {
 				let cpu = load_native_cpu(&artifact)?;
-				let geometry = Geometry { groups: cpu_worker_threads()?, block: 1 };
+				let geometry = Geometry { groups: gpu.worker_threads()?, block: 1 };
 				let forward = Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, NATIVE_FORWARD_LAYOUT), geometry };
 				let epoch = artifact.training.then_some(Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, artifact.precision.epoch_layout), geometry });
 				let model_load = (!artifact.storage.is_empty()).then_some(Dispatch { kernel: Kernel::remote(0, artifact.precision.model.bytes() as u8, NATIVE_MODEL_LOAD_LAYOUT), geometry });
@@ -30471,7 +30650,7 @@ fn load_amd_gpu(runtime: &std::sync::Arc<Library>, info: HsaInfo, cpu_agent: u64
 			vgprs_per_simd,
 			vgpr_granule,
 		};
-		Ok(Gpu { name: format!("amd{index}"), backend: Backend::Amd, native_target, driver: Driver::Hsa(hsa), memory: memory as u64, shared_limit: lds, dispatch: Mutex::new(()) })
+		Ok(Gpu { name: format!("amd{index}"), backend: Backend::Amd, native_target, driver: Driver::Hsa(hsa), memory: memory as u64, shared_limit: lds, dies: 1, dispatch: Mutex::new(()) })
 	}
 }
 fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
@@ -30583,6 +30762,7 @@ fn load_nvidia(_selection: Option<&[String]>) -> Result<Vec<Gpu>> {
 				driver: Driver::Cuda(cuda),
 				memory: memory as u64,
 				shared_limit,
+				dies: 1,
 				dispatch: Mutex::new(()),
 			})
 		};

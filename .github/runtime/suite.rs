@@ -208,6 +208,136 @@ fn write_stepper_checkpoint(path: &Path, positions: u32, attention_key: f32, att
 	std::fs::write(path, out).expect("cannot write the stepper checkpoint");
 }
 
+/// A model with a feed-forward and an output head large enough for a tensor
+/// split to cut both: the feed-forward's sum and the head's rows then cross
+/// between the dies.
+const SPLIT_WIDTH: usize = 512;
+const SPLIT_HIDDEN: usize = 5632;
+const SPLIT_VOCABULARY: usize = 32768;
+const SPLIT_PROMPT: [u32; 5] = [1, 7, 42, 300, 9000];
+const SPLIT_STEPS: usize = 12;
+/// More than the 128 positions of one window.
+const SPLIT_POSITIONS: usize = 160;
+
+/// Writes that model in Q8_0: blocks of one fp16 scale, the power of two near
+/// one over the root of a row's length, and 32 seeded codes.
+fn write_split_checkpoint(path: &Path) {
+	let tensors = [
+		("token_embd.weight", SPLIT_WIDTH, SPLIT_VOCABULARY, 6u16),
+		("blk.0.attn_q.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
+		("blk.0.attn_k.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
+		("blk.0.attn_v.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
+		("blk.0.attn_output.weight", SPLIT_WIDTH, SPLIT_WIDTH, 11),
+		("blk.0.ffn_gate.weight", SPLIT_WIDTH, SPLIT_HIDDEN, 11),
+		("blk.0.ffn_up.weight", SPLIT_WIDTH, SPLIT_HIDDEN, 11),
+		("blk.0.ffn_down.weight", SPLIT_HIDDEN, SPLIT_WIDTH, 12),
+		("output.weight", SPLIT_WIDTH, SPLIT_VOCABULARY, 11),
+	];
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+	out.extend_from_slice(&1u64.to_le_bytes());
+	gguf_text(&mut out, "general.architecture");
+	out.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut out, "llama");
+	let mut data = Vec::new();
+	let mut state = SEED as u64;
+	for (name, columns, rows, shift) in tensors {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&2u32.to_le_bytes());
+		out.extend_from_slice(&(columns as u64).to_le_bytes());
+		out.extend_from_slice(&(rows as u64).to_le_bytes());
+		out.extend_from_slice(&8u32.to_le_bytes());
+		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		for _ in 0..columns * rows / 32 {
+			data.extend_from_slice(&((15 - shift) << 10).to_le_bytes());
+			for _ in 0..4 {
+				state ^= state << 13;
+				state ^= state >> 7;
+				state ^= state << 17;
+				data.extend(state.to_le_bytes().map(|code| (code as i8).max(-127) as u8));
+			}
+		}
+		while data.len() % 32 != 0 { data.push(0); }
+	}
+	while out.len() % 32 != 0 { out.push(0); }
+	out.extend(data);
+	std::fs::write(path, out).expect("cannot write the split checkpoint");
+}
+
+/// Decodes the split model greedily on the selected dies, its head bare or
+/// under a soft cap, writes every step's logits, and prints the ids and the
+/// bytes one token moves between the dies.
+fn decode_split(work: &Path, capped: bool) {
+	let file = Gguf::open(&work.join("split.gguf")).expect("cannot open the split checkpoint");
+	let gate = layer(SPLIT_HIDDEN).fp(32).silu().fp(32);
+	let up = layer(SPLIT_HIDDEN).fp(32);
+	let model = recipe.model().no(bias).embed(SPLIT_VOCABULARY, SPLIT_WIDTH).fp(32).res([attn(1).fp(32)]).fp(32)
+		.res([(gate * up).fp(32), layer(SPLIT_WIDTH).fp(32)]).fp(32).layer(SPLIT_VOCABULARY).fp(32);
+	let model = if capped { model.scale(1.0 / 30.0).tanh().scale(30.0) } else { model };
+	let placed = file.place(&model, SPLIT_PROMPT.len() + SPLIT_STEPS, &[]);
+	let mut ids = SPLIT_PROMPT.to_vec();
+	let mut logits = placed.prefill(&ids);
+	let mut bytes = Vec::new();
+	for _ in 0..SPLIT_STEPS {
+		bytes.extend(logits.iter().flat_map(|logit| logit.to_le_bytes()));
+		let next = (0..logits.len()).max_by(|left, right| logits[*left].total_cmp(&logits[*right])).expect("the split model has no logits") as u32;
+		ids.push(next);
+		logits = placed.step(next);
+	}
+	std::fs::write(work.join(format!("split-{}.bin", placed.resident_bytes().len())), bytes).expect("cannot write the split logits");
+	if !capped {
+		// The exact graph keeps every position, and its output buffer holds one window of them.
+		let tensor = |name: &str| file.tensor(name).expect("the split checkpoint lacks a tensor");
+		let plan = file.plan().table(tensor("token_embd.weight"))
+			.node(&[tensor("blk.0.attn_q.weight").clone(), tensor("blk.0.attn_k.weight").clone(), tensor("blk.0.attn_v.weight").clone()])
+			.node(&[tensor("blk.0.attn_output.weight").clone()]).node(&[tensor("blk.0.ffn_gate.weight").clone()]).node(&[tensor("blk.0.ffn_up.weight").clone()])
+			.node(&[tensor("blk.0.ffn_down.weight").clone()]).node(&[tensor("output.weight").clone()]);
+		let input = (0..SPLIT_POSITIONS).map(|position| ((position * 7919) % SPLIT_VOCABULARY) as f64).collect::<Vec<_>>();
+		let every = file.place_bound(&model, &plan, SPLIT_POSITIONS, &[]).infer(&input);
+		std::fs::write(work.join(format!("split-every-{}.bin", placed.resident_bytes().len())), every.iter().flat_map(|logit| logit.to_le_bytes()).collect::<Vec<_>>()).expect("cannot write the split positions");
+	}
+	println!("{ids:?} {}", placed.moved_bytes());
+}
+
+/// One, two and four dies of the processor decode the same ids. For one token
+/// each die writes its part of the feed-forward's sum and reads the parts of
+/// all. The head's rows cross no exchange: the machine alone reads them.
+fn check_split(report: &mut Report, work: &Path) {
+	write_split_checkpoint(&work.join("split.gguf"));
+	let decode = |dies: usize, head: &str| {
+		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).args(["--split", head])
+			.env("RECIPE_DEVICE", vec!["cpu"; dies].join(".")).output().expect("cannot execute the split decode");
+		assert!(output.status.success(), "the decode on {dies} dies failed: {}", String::from_utf8_lossy(&output.stderr));
+		let text = String::from_utf8_lossy(&output.stdout).into_owned();
+		let (ids, moved) = text.lines().last().and_then(|line| line.rsplit_once(' ')).expect("the split decode printed no ids");
+		let logits = std::fs::read(work.join(format!("split-{dies}.bin"))).expect("cannot read the split logits");
+		let logits = logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
+		(ids.to_owned(), moved.parse::<usize>().expect("the split decode printed no byte count"), logits)
+	};
+	for (head, names) in [("bare", ["split_two_dies", "split_four_dies"]), ("capped", ["split_two_dies_capped", "split_four_dies_capped"])] {
+		let (ids, _, whole) = decode(1, head);
+		let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
+		for (name, dies) in names.into_iter().zip([2, 4]) {
+			let (split_ids, moved, logits) = decode(dies, head);
+			let expected = dies * (1 + dies) * SPLIT_WIDTH * 4;
+			let worst = worst_absolute(&logits, &whole);
+			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
+				format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
+		}
+	}
+	let every = |dies: usize| std::fs::read(work.join(format!("split-every-{dies}.bin"))).expect("cannot read the split positions")
+		.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
+	let whole = every(1);
+	let largest = |position: usize| (0..SPLIT_VOCABULARY).map(|channel| whole[channel * SPLIT_POSITIONS + position].abs()).fold(0.0_f64, f64::max);
+	let filled = (0..SPLIT_POSITIONS).all(|position| largest(position) > 0.0);
+	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
+	for (name, dies) in [("split_two_dies_every_position", 2), ("split_four_dies_every_position", 4)] {
+		let worst = worst_absolute(&every(dies), &whole);
+		report.record(name, filled && whole.len() == SPLIT_VOCABULARY * SPLIT_POSITIONS && worst < range * 1e-3, format!("positions={SPLIT_POSITIONS} filled={filled} worst_abs_err={worst:.9} logit_range={range:.6}"));
+	}
+}
+
 fn script_dependencies(work: &Path, report: &mut Report) {
 	let binary = environment("RECIPE_BINARY");
 	let source = work.join("dependencies.rs");
@@ -318,8 +448,9 @@ fn rotary_base(work: &Path, report: &mut Report) {
 	assert!(worst < 0.03, "fp16 storage changed the rotary base: relative error {worst}");
 }
 
-/// A qwen35 model of two blocks, a delta rule and an attention, with a draft head
-/// behind them, and beside it a head on its own that shares the model's table.
+/// A model of two blocks, a delta rule and an attention, with a draft head behind
+/// them, and beside it a head on its own that shares the model's table. One lane
+/// makes a qwen35 model; more make a qwen4exp model with gated lanes and experts.
 ///
 /// Ids are one-hot over 32 channels, and the output scores id `i` by channel
 /// `i - 1`, so the model counts up through 0..30 wherever its blocks add less than
@@ -327,15 +458,16 @@ fn rotary_base(work: &Path, report: &mut Report) {
 /// the stream that gave the last id peaks one below it, so the first head expects
 /// the count to go on. The other scores 30 and 31 by the sum of the stream and its
 /// negative, one of which always wins, and the model has no weight for either.
-fn write_draft_checkpoints(path: &Path, refused: &Path) {
+fn write_draft_checkpoints(path: &Path, refused: &Path, lanes: usize) {
 	const WIDTH: usize = 32;
+	let stream = lanes * WIDTH;
 	let mut seed = 17u32;
-	let mut noise = |shape: [usize; 2], scale: f32| {
-		let values = (0..shape[0] * shape[1]).map(|_| {
+	let mut noise = |shape: &[usize], scale: f32| {
+		let values = (0..shape.iter().product::<usize>()).map(|_| {
 			seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
 			((seed >> 16) as f32 / 32768.0 - 1.0) * scale
 		}).collect::<Vec<_>>();
-		(shape.map(|extent| extent as u64).to_vec(), values)
+		(shape.iter().map(|extent| *extent as u64).collect::<Vec<_>>(), values)
 	};
 	let filled = |shape: &[usize], value: f32| (shape.iter().map(|extent| *extent as u64).collect::<Vec<_>>(), vec![value; shape.iter().product()]);
 	let placed = |shape: [usize; 2], one: &dyn Fn(usize, usize) -> f32| {
@@ -347,31 +479,52 @@ fn write_draft_checkpoints(path: &Path, refused: &Path) {
 	for block in 0..3 {
 		let draft = block == 2;
 		let out = if draft { 0.0 } else { 0.1 };
-		let mut tensors = vec![
-			("attn_norm.weight", filled(&[WIDTH], 1.0)),
-			("post_attention_norm.weight", filled(&[WIDTH], 1.0)),
-			("ffn_gate.weight", noise([WIDTH, 64], 0.3)),
-			("ffn_up.weight", noise([WIDTH, 64], 0.3)),
-			("ffn_down.weight", noise([64, WIDTH], out)),
-		];
+		let mut tensors = if lanes == 1 {
+			vec![
+				("attn_norm.weight", filled(&[WIDTH], 1.0)),
+				("post_attention_norm.weight", filled(&[WIDTH], 1.0)),
+				("ffn_gate.weight", noise(&[WIDTH, 64], 0.3)),
+				("ffn_up.weight", noise(&[WIDTH, 64], 0.3)),
+				("ffn_down.weight", noise(&[64, WIDTH], out)),
+			]
+		} else {
+			vec![
+				("hc_attn_norm.weight", filled(&[stream], 1.0)),
+				("hc_attn_down.weight", noise(&[stream, 4], 0.3)),
+				("hc_attn_up.weight", noise(&[4, stream], 0.3)),
+				("hc_attn_inject.weight", noise(&[stream, lanes], 0.1)),
+				("hc_ffn_norm.weight", filled(&[stream], 1.0)),
+				("hc_ffn_down.weight", noise(&[stream, 4], 0.3)),
+				("hc_ffn_up.weight", noise(&[4, stream], 0.3)),
+				("hc_ffn_inject.weight", noise(&[stream, lanes], 0.1)),
+				("ffn_gate_inp.weight", noise(&[WIDTH, 4], 0.3)),
+				("ffn_gate_exps.weight", noise(&[WIDTH, 32, 4], 0.3)),
+				("ffn_up_exps.weight", noise(&[WIDTH, 32, 4], 0.3)),
+				("ffn_down_exps.weight", noise(&[32, WIDTH, 4], out)),
+				("ffn_gate_inp_shexp.weight", noise(&[WIDTH], 0.3)),
+				("ffn_gate_shexp.weight", noise(&[WIDTH, 32], 0.3)),
+				("ffn_up_shexp.weight", noise(&[WIDTH, 32], 0.3)),
+				("ffn_down_shexp.weight", noise(&[32, WIDTH], out)),
+			]
+		};
 		if block == 0 {
 			tensors.extend([
-				("ssm_alpha.weight", noise([WIDTH, 4], 0.3)),
-				("ssm_beta.weight", noise([WIDTH, 4], 0.3)),
+				("ssm_alpha.weight", noise(&[WIDTH, 4], 0.3)),
+				("ssm_beta.weight", noise(&[WIDTH, 4], 0.3)),
 				("ssm_dt.bias", filled(&[4], 0.0)),
 				("ssm_a", filled(&[4], -0.5)),
-				("attn_qkv.weight", noise([WIDTH, 96], 0.3)),
-				("ssm_conv1d.weight", noise([4, 96], 0.5)),
+				("attn_qkv.weight", noise(&[WIDTH, 96], 0.3)),
+				("ssm_conv1d.weight", noise(&[4, 96], 0.5)),
 				("ssm_norm.weight", filled(&[8], 1.0)),
-				("attn_gate.weight", noise([WIDTH, WIDTH], 0.3)),
-				("ssm_out.weight", noise([WIDTH, WIDTH], out)),
+				("attn_gate.weight", noise(&[WIDTH, WIDTH], 0.3)),
+				("ssm_out.weight", noise(&[WIDTH, WIDTH], out)),
 			]);
 		} else {
 			tensors.extend([
-				("attn_q.weight", noise([WIDTH, 64], 0.3)),
-				("attn_k.weight", noise([WIDTH, 16], 0.3)),
-				("attn_v.weight", noise([WIDTH, 16], 0.3)),
-				("attn_output.weight", noise([WIDTH, WIDTH], out)),
+				("attn_q.weight", noise(&[WIDTH, 64], 0.3)),
+				("attn_k.weight", noise(&[WIDTH, 16], 0.3)),
+				("attn_v.weight", noise(&[WIDTH, 16], 0.3)),
+				("attn_output.weight", noise(&[WIDTH, WIDTH], out)),
 				("attn_q_norm.weight", filled(&[8], 1.0)),
 				("attn_k_norm.weight", filled(&[8], 1.0)),
 			]);
@@ -379,10 +532,18 @@ fn write_draft_checkpoints(path: &Path, refused: &Path) {
 		if draft {
 			tensors.extend([
 				("nextn.enorm.weight", filled(&[WIDTH], 1.0)),
-				("nextn.hnorm.weight", filled(&[WIDTH], 1.0)),
+				("nextn.hnorm.weight", filled(&[stream], 1.0)),
 				("nextn.eh_proj.weight", placed([2 * WIDTH, WIDTH], &|row, input| same(input, WIDTH + (row + WIDTH - 1) % WIDTH))),
-				("nextn.shared_head_norm.weight", filled(&[WIDTH], 1.0)),
 			]);
+			if lanes == 1 {
+				tensors.push(("nextn.shared_head_norm.weight", filled(&[WIDTH], 1.0)));
+			} else {
+				tensors.extend([
+					("nextn.hc_head_norm.weight", filled(&[stream], 1.0)),
+					("nextn.hc_head_down.weight", noise(&[stream, 4], 0.3)),
+					("nextn.hc_head_up.weight", filled(&[4, stream], 0.0)),
+				]);
+			}
 		}
 		for (name, (shape, values)) in tensors {
 			let named = (format!("blk.{block}.{name}"), shape, values);
@@ -390,32 +551,44 @@ fn write_draft_checkpoints(path: &Path, refused: &Path) {
 			model.push(named);
 		}
 	}
-	for (name, (shape, values)) in [
+	let mut ends = vec![
 		("token_embd.weight", placed([WIDTH, WIDTH], &same)),
-		("output_norm.weight", filled(&[WIDTH], 1.0)),
 		("output.weight", placed([WIDTH, WIDTH], &|id, channel| if id < 30 { same(channel, (id + 29) % 30) } else { 0.0 })),
-	] {
+	];
+	if lanes == 1 {
+		ends.push(("output_norm.weight", filled(&[WIDTH], 1.0)));
+	} else {
+		ends.extend([("output_hc_norm.weight", filled(&[stream], 1.0)), ("output_hc_down.weight", noise(&[stream, 4], 0.3)), ("output_hc_up.weight", filled(&[4, stream], 0.0))]);
+	}
+	for (name, (shape, values)) in ends {
 		model.push((name.to_owned(), shape, values));
 	}
 	let (shape, values) = placed([WIDTH, WIDTH], &|id, _| match id { 30 => 1.0, 31 => -1.0, _ => 0.0 });
 	head.push(("blk.2.nextn.shared_head_head.weight".to_owned(), shape, values));
-	let numbers = [
+	let mut numbers = vec![
 		("block_count", 3.0), ("nextn_predict_layers", 1.0), ("context_length", 256.0), ("embedding_length", 32.0), ("feed_forward_length", 64.0),
 		("attention.head_count", 4.0), ("attention.head_count_kv", 2.0), ("attention.key_length", 8.0), ("attention.value_length", 8.0), ("attention.layer_norm_rms_epsilon", 1e-6),
 		("rope.dimension_count", 8.0), ("rope.freq_base", 10000.5), ("full_attention_interval", 2.0),
 		("ssm.conv_kernel", 4.0), ("ssm.state_size", 8.0), ("ssm.group_count", 4.0), ("ssm.time_step_rank", 4.0), ("ssm.inner_size", 32.0),
 	];
-	write_checkpoint(path, "qwen35", &numbers, model);
-	write_checkpoint(refused, "qwen35", &numbers, head);
+	if lanes != 1 {
+		numbers.extend([
+			("hyper_connection.count", lanes as f64), ("hyper_connection.low_rank", 4.0), ("expert_count", 4.0), ("expert_used_count", 2.0),
+			("expert_feed_forward_length", 32.0), ("expert_shared_feed_forward_length", 32.0), ("expert_gating_func", 1.0),
+		]);
+	}
+	let architecture = if lanes == 1 { "qwen35" } else { "qwen4exp" };
+	write_checkpoint(path, architecture, &numbers, model);
+	write_checkpoint(refused, architecture, &numbers, head);
 }
 
 /// Drafts change how many windows a reply takes and nothing else: with a head that
 /// is partly right and with one that is always refused, every id and logit is the
 /// one the model gives alone.
-fn draft_head(work: &Path, report: &mut Report) {
+fn draft_head(work: &Path, report: &mut Report, lanes: usize) {
 	const POSITIONS: usize = 256;
-	let (path, refused) = (work.join("draft.gguf"), work.join("draft-refused.gguf"));
-	write_draft_checkpoints(&path, &refused);
+	let (path, refused) = (work.join(format!("draft-{lanes}.gguf")), work.join(format!("draft-{lanes}-refused.gguf")));
+	write_draft_checkpoints(&path, &refused, lanes);
 	let data = recipe.data(path.to_str().expect("draft path is not UTF-8"));
 	let bound = recipe.gguf(&path).model();
 	let first = (0..150).map(|position| position * 7 % 30).collect::<Vec<u32>>();
@@ -503,6 +676,40 @@ fn check_layer_norm(report: &mut Report, work: &Path) {
 	}
 }
 
+/// A short convolution under the generated whole-row projection: 18 channels of
+/// 13 positions feed 234 terms to one output. The lanes of a GPU workgroup share
+/// those terms and exchange four partial sums, so the first loss changes as soon
+/// as one of them runs apart from the others.
+fn check_short_projection(report: &mut Report, work: &Path) {
+	const ROWS: usize = 8;
+	const FEATURES: usize = 20;
+	let feature = |row: usize, column: usize| ((row * 7 + column * 3) % 11) as f64 / 11.0 - 0.4;
+	let mut table = (0..FEATURES).map(|column| format!("f{column},")).collect::<String>() + "target\n";
+	for row in 0..ROWS {
+		let target = (0..FEATURES).map(|column| feature(row, column) * (column % 3) as f64).sum::<f64>() / FEATURES as f64;
+		table.push_str(&(0..FEATURES).map(|column| format!("{},", feature(row, column))).collect::<String>());
+		table.push_str(&format!("{target}\n"));
+	}
+	let source = work.join("projection.csv");
+	std::fs::write(&source, table).expect("cannot write the projection rows");
+	let data = recipe.data(source.to_str().expect("projection path is not UTF-8")).target("target");
+	let model = recipe.model().conv(18, 8).fp(PRECISION_BITS).loss(mse);
+	let bundle = work.join("projection.ogdl");
+	let runs = (0..4).map(|_| recipe.train().seed(SEED).lr(0.0005).epochs(16).save(&bundle).run(&model, &data)).collect::<Vec<_>>();
+	let bits = runs.iter().map(|run| (run.initial_loss().to_bits(), run.final_loss().to_bits(), prediction_bits(run.predictions()))).collect::<Vec<_>>();
+	let repeats = bits.windows(2).all(|pair| pair[0] == pair[1]);
+	let falls = runs[0].initial_loss().is_finite() && runs[0].final_loss() < runs[0].initial_loss();
+	let trained = runs[0].predictions();
+	assert_eq!(trained.len(), ROWS, "the projection did not produce one prediction per row");
+	let reopened = (0..ROWS).map(|row| recipe.predict(&bundle, &(0..FEATURES).map(|column| feature(row, column)).collect::<Vec<_>>())[0]);
+	let worst = worst_absolute(&sorted(reopened), &sorted(trained.iter().copied()));
+	report.record(
+		"short_projection",
+		repeats && falls && worst < 1e-6,
+		format!("runs={} equal={repeats} initial_loss={:.9} final_loss={:.9} reopened_worst_abs_err={worst:.9}", runs.len(), runs[0].initial_loss(), runs[0].final_loss()),
+	);
+}
+
 /// Compare a public GPT-2 GGUF with teacher-forced CPU logits from llama.cpp b10705.
 /// The reference stores GPTNORM1, four u32 counts (prompt, sequence, vocabulary,
 /// steps), sequence u32 token IDs, then step-major fp32 logits, all little-endian.
@@ -570,6 +777,73 @@ fn check_gpt2_layer_norm(report: &mut Report) {
 		format!("steps={steps} logits={} worst_error_of_range={worst:.9} tensors={} defaulted={:?} unread={unread:?}", steps * vocabulary, used.len(), plan.defaulted()));
 }
 
+/// Scores `ids` while `variable` names a reference file.
+fn score_with(variable: &str, path: &Path, ids: &[u32], model: &Model, data: &Data) -> TextScore {
+	// No Recipe worker runs between two scoring passes, so nothing reads the environment here.
+	unsafe { std::env::set_var(variable, path); }
+	let score = recipe.infer().score_ids(ids).run(model, data).score.expect("scoring returned no score");
+	unsafe { std::env::remove_var(variable); }
+	score
+}
+
+/// Writes a reference in the documented layout, as another program would.
+fn write_reference(path: &Path, rows: &[[f64; 2]]) {
+	let mut bytes = b"RCPREF01".to_vec();
+	bytes.extend(1u32.to_le_bytes());
+	bytes.extend(2u32.to_le_bytes());
+	bytes.extend((rows.len() as u64).to_le_bytes());
+	for (index, row) in rows.iter().enumerate() {
+		bytes.extend((index as u64).to_le_bytes());
+		bytes.extend(u32::from(row[1] > row[0]).to_le_bytes());
+		row.iter().for_each(|value| bytes.extend(value.to_le_bytes()));
+	}
+	std::fs::write(path, bytes).expect("cannot write the reference");
+}
+
+/// A scored text spans several windows of positions. Every recorded row must hold the bits a
+/// decode reaches step by step, and the comparison must report distances known in closed form.
+fn check_logit_comparison(report: &mut Report, work: &Path, data: &Data, stepped: &Model, ids: &[u32], steps: &[Vec<f64>]) {
+	let recorded = work.join("scored.bin");
+	let first = score_with("RECIPE_REFERENCE_WRITE", &recorded, ids, stepped, data);
+	let bytes = std::fs::read(&recorded).expect("the scoring pass recorded no reference");
+	let rows = bytes[24..].chunks_exact(28).map(|row| row[12..].chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().expect("eight bytes"))).collect::<Vec<_>>()).collect::<Vec<_>>();
+	let apart = rows.iter().zip(steps).filter(|(row, step)| prediction_bits(row) != prediction_bits(step)).count();
+	let worst = rows.iter().zip(steps).map(|(row, step)| worst_absolute(row, step)).fold(0.0_f64, f64::max);
+	report.record("score_windows_match_steps", rows.len() == steps.len() && apart == 0 && first.comparison.is_none(),
+		format!("positions={} steps={} apart={apart} worst_abs_err={worst:.3e}", rows.len(), steps.len()));
+
+	let second = score_with("RECIPE_REFERENCE", &recorded, ids, stepped, data);
+	let compared = second.comparison.as_ref().expect("the scoring pass compared nothing");
+	let identical = compared.positions.len() == steps.len() && compared.kl.max == 0.0 && compared.pearson.min == 1.0 && compared.spearman.min == 1.0
+		&& compared.top1 == 1.0 && compared.top5 == 1.0 && compared.relative_max == 0.0 && compared.relative_p99 == 0.0 && compared.growth == 0.0
+		&& compared.logprob == compared.reference_logprob && compared.logprob == second.logprob && compared.ok();
+	report.record("logit_comparison_identical", identical, format!("kl={} pearson={} relative={} logprob={}", compared.kl.max, compared.pearson.min, compared.relative_max, compared.logprob));
+
+	// The logits are half the embedded value x and its negative. A reference scaled by
+	// 1 / (1 - 2q) puts each logit off by the share q of the reference's range.
+	let model = recipe.model().no(bias).embed(2, 1).fp(64).layer(2).fp(64).scale(0.5).fp(64);
+	let ids = (0..1101).map(|index| index % 2).collect::<Vec<u32>>();
+	let last = (ids.len() - 2) as f64;
+	for (name, low, high, bounded, flat) in [("logit_comparison_offset", 0.08, 0.08, true, true), ("logit_comparison_growth", 0.02, 0.08, true, false), ("logit_comparison_bound", 0.12, 0.12, false, true)] {
+		let share = |position: usize| low + (high - low) * position as f64 / last;
+		let half = |position: usize| f64::from(ids[position] + 1) / 2.0;
+		let rows = (0..ids.len() - 1).map(|position| { let value = half(position) / (1.0 - 2.0 * share(position)); [value, -value] }).collect::<Vec<_>>();
+		let path = work.join(format!("{name}.bin"));
+		write_reference(&path, &rows);
+		let score = score_with("RECIPE_REFERENCE", &path, &ids, &model, data);
+		let compared = score.comparison.expect("the scoring pass compared nothing");
+		let worst = compared.positions.iter().enumerate().map(|(position, delta)| {
+			let (reference, run) = (1.0 / (1.0 + (-2.0 * rows[position][0]).exp()), 1.0 / (1.0 + (-2.0 * half(position)).exp()));
+			let kl = reference * (reference / run).ln() + (1.0 - reference) * ((1.0 - reference) / (1.0 - run)).ln();
+			(delta.kl - kl).abs().max((delta.max_relative - share(position)).abs())
+		}).fold(0.0_f64, f64::max);
+		let missed = [!bounded, !flat].into_iter().filter(|missed| *missed).count();
+		let exact = worst < 1e-12 && (compared.growth - (high - low)).abs() < 1e-9 && compared.top1 == 1.0 && 1.0 - compared.pearson.min < 1e-12;
+		report.record(name, exact && compared.failures.len() == missed && compared.ok() == (missed == 0),
+			format!("positions={} worst_abs_err={worst:.3e} growth={:.9} failures={:?}", compared.positions.len(), compared.growth, compared.failures));
+	}
+}
+
 fn main() {
 	let root = PathBuf::from(environment("RECIPE_SUITE_ROOT"));
 	let work = PathBuf::from(environment("RECIPE_SUITE_WORK"));
@@ -592,14 +866,16 @@ fn main() {
 		println!("LAYER NORM PASS executed={}", report.checks.len());
 		return;
 	}
-	if std::env::args().len() == 1 {
-		std::process::Command::new("bash").arg(".github/run/measure.sh").status().expect("cannot start the measurement");
+	if std::env::args().any(|argument| argument == "--split") {
+		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
+		return;
 	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
-	if std::env::args().any(|argument| argument == "--draft-head") { return draft_head(&work, &mut report); }
+	if std::env::args().any(|argument| argument == "--draft-head") { return draft_head(&work, &mut report, 1); }
+	if std::env::args().any(|argument| argument == "--draft-lanes") { return draft_head(&work, &mut report, 2); }
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
 		let rescaling = attention_mode == "--attention-rescale";
 		let positions = if rescaling { 2 } else { 4096 };
@@ -640,6 +916,7 @@ fn main() {
 		("--rotary-base", None, "rotary_chain_fp16_base"),
 		("--rotary-base", Some("check64"), "rotary_direct_fp16_base"),
 		("--draft-head", None, "draft_head"),
+		("--draft-lanes", None, "draft_head_lanes"),
 	] {
 		let mut attention_command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
 		attention_command.arg(mode);
@@ -702,6 +979,7 @@ fn main() {
 			second_tile,
 		),
 	);
+	check_short_projection(&mut report, &work);
 
 	// 5. Persistence: a resumed run starts from the state training saved, and
 	//    inference reads the bundle without rewriting it.
@@ -836,6 +1114,9 @@ fn main() {
 		splits_match &= prediction_bits(&logits) == prediction_bits(&whole);
 	}
 	report.record("ple_prefill_steps_match_whole", splits_match && whole.iter().all(|value| value.is_finite()), format!("positions=160 logits={}", whole.len()));
+	let mut steps = vec![placed.prefill(&ids[..1])];
+	steps.extend(ids[1..159].iter().map(|id| placed.step(*id)));
+	check_logit_comparison(&mut report, &work, &score_data, &stepped_model, &ids, &steps);
 
 
 	// 9. A gated delta model trains at each precision: it is not refused, its loss is finite and falls,
@@ -851,6 +1132,7 @@ fn main() {
 
 	check_layer_norm(&mut report, &work);
 	check_gpt2_layer_norm(&mut report);
+	if device.ends_with(":cpu") { check_split(&mut report, &work); }
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
