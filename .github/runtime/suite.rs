@@ -263,14 +263,16 @@ fn write_split_checkpoint(path: &Path) {
 	std::fs::write(path, out).expect("cannot write the split checkpoint");
 }
 
-/// Decodes the split model greedily on the selected dies, writes every step's
-/// logits, and prints the ids and the bytes one token moves between the dies.
-fn decode_split(work: &Path) {
+/// Decodes the split model greedily on the selected dies, its head bare or
+/// under a soft cap, writes every step's logits, and prints the ids and the
+/// bytes one token moves between the dies.
+fn decode_split(work: &Path, capped: bool) {
 	let file = Gguf::open(&work.join("split.gguf")).expect("cannot open the split checkpoint");
 	let gate = layer(SPLIT_HIDDEN).fp(32).silu().fp(32);
 	let up = layer(SPLIT_HIDDEN).fp(32);
 	let model = recipe.model().no(bias).embed(SPLIT_VOCABULARY, SPLIT_WIDTH).fp(32).res([attn(1).fp(32)]).fp(32)
 		.res([(gate * up).fp(32), layer(SPLIT_WIDTH).fp(32)]).fp(32).layer(SPLIT_VOCABULARY).fp(32);
+	let model = if capped { model.scale(1.0 / 30.0).tanh().scale(30.0) } else { model };
 	let placed = file.place(&model, SPLIT_PROMPT.len() + SPLIT_STEPS, &[]);
 	let mut ids = SPLIT_PROMPT.to_vec();
 	let mut logits = placed.prefill(&ids);
@@ -286,13 +288,12 @@ fn decode_split(work: &Path) {
 }
 
 /// One, two and four dies of the processor decode the same ids. For one token
-/// each die writes its part of an exchange and reads the parts of all: for the
-/// feed-forward's sum every part is a whole plane, for the head the parts are
-/// rows of one plane.
+/// each die writes its part of the feed-forward's sum and reads the parts of
+/// all. The head's rows cross no exchange: the machine alone reads them.
 fn check_split(report: &mut Report, work: &Path) {
 	write_split_checkpoint(&work.join("split.gguf"));
-	let decode = |dies: usize| {
-		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--split")
+	let decode = |dies: usize, head: &str| {
+		let output = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).args(["--split", head])
 			.env("RECIPE_DEVICE", vec!["cpu"; dies].join(".")).output().expect("cannot execute the split decode");
 		assert!(output.status.success(), "the decode on {dies} dies failed: {}", String::from_utf8_lossy(&output.stderr));
 		let text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -301,14 +302,16 @@ fn check_split(report: &mut Report, work: &Path) {
 		let logits = logits.chunks_exact(8).map(|value| f64::from_le_bytes(value.try_into().unwrap())).collect::<Vec<_>>();
 		(ids.to_owned(), moved.parse::<usize>().expect("the split decode printed no byte count"), logits)
 	};
-	let (ids, _, whole) = decode(1);
-	let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
-	for (name, dies) in [("split_two_dies", 2), ("split_four_dies", 4)] {
-		let (split_ids, moved, logits) = decode(dies);
-		let expected = (1 + dies) * (dies * SPLIT_WIDTH + SPLIT_VOCABULARY) * 4;
-		let worst = worst_absolute(&logits, &whole);
-		report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
-			format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
+	for (head, names) in [("bare", ["split_two_dies", "split_four_dies"]), ("capped", ["split_two_dies_capped", "split_four_dies_capped"])] {
+		let (ids, _, whole) = decode(1, head);
+		let range = whole.iter().copied().fold(f64::MIN, f64::max) - whole.iter().copied().fold(f64::MAX, f64::min);
+		for (name, dies) in names.into_iter().zip([2, 4]) {
+			let (split_ids, moved, logits) = decode(dies, head);
+			let expected = dies * (1 + dies) * SPLIT_WIDTH * 4;
+			let worst = worst_absolute(&logits, &whole);
+			report.record(name, split_ids == ids && worst < range * 1e-3 && moved == expected,
+				format!("ids_equal={} worst_abs_err={worst:.9} logit_range={range:.6} moved_bytes={moved} expected_bytes={expected} ids={split_ids}", split_ids == ids));
+		}
 	}
 }
 
@@ -557,7 +560,7 @@ fn main() {
 		return;
 	}
 	if std::env::args().any(|argument| argument == "--split") {
-		decode_split(&work);
+		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
 		return;
 	}
 	script_dependencies(&work, &mut report);

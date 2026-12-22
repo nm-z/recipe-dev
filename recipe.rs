@@ -20916,6 +20916,23 @@ fn place_tensor(graph: &Graph, devices: &'static [&'static Gpu], precision: Comp
 	let resident = tapes.iter().map(|tape| tape.resident_bytes() + buffer.resident_bytes(tape.program.gpu)).collect();
 	Ok((tapes, buffer, resident, movement))
 }
+/// The whole output of a tensor split over `tapes`, in channel order: `read`
+/// takes each die's rows of it, until the dies read make it whole.
+fn die_output(tapes: &[NativeTape], read: impl Fn(&NativeTape, std::ops::Range<usize>) -> Result<Vec<f64>>) -> Result<Vec<f64>> {
+	let channels = tapes.first().ok_or_else(|| RecipeError::new("placement has no die"))?.output.channels;
+	let (mut values, mut end) = (Vec::new(), 0);
+	for tape in tapes {
+		let rows = tape.output_rows();
+		if rows.is_empty() || end == channels {
+			continue;
+		}
+		require(rows.start == end, format!("a die's output rows start at {}, the dies before it end at {end}", rows.start))?;
+		end = rows.end;
+		values.extend(read(tape, rows)?);
+	}
+	require(end == channels, format!("the dies hold {end} of {channels} output rows"))?;
+	Ok(values)
+}
 /// The saved statistics a batch normalization carries into inference, as the
 /// node index and the values it holds, out of what every node declares.
 fn saved_statistics(nodes: &[Node], rows: usize) -> Result<Vec<(usize, usize)>> {
@@ -21349,6 +21366,24 @@ fn lone_split(graph: &Graph, index: usize, dies: usize) -> Option<(usize, usize)
 		_ => None,
 	}
 }
+/// For each node, whether the output alone reads it, through nothing but ops
+/// that keep channels apart: a die's share of its rows is then that share of
+/// the output's rows, and no other die needs it.
+fn output_apart(graph: &Graph) -> Vec<bool> {
+	let mut apart = vec![None; graph.nodes.len()];
+	if let Some(last) = apart.last_mut() {
+		*last = Some(true);
+	}
+	for (index, node) in graph.nodes.iter().enumerate().rev() {
+		let keeps = apart[index] == Some(true) && node.op == Primitive::Elementwise;
+		for operand in [node.source, node.second] {
+			if let Ok(operand) = usize::try_from(operand) && operand < index {
+				apart[operand] = Some(apart[operand].unwrap_or(true) && keeps && graph.nodes[operand].output == node.output);
+			}
+		}
+	}
+	apart.into_iter().map(|apart| apart == Some(true)).collect()
+}
 /// Every item a split over `dies` cuts, as its key, its units and its stored
 /// bytes: each region not kept `whole`, then each large node outside them.
 fn split_items(graph: &Graph, dies: usize, whole: &std::collections::BTreeSet<usize>) -> Result<Vec<(usize, usize, usize)>> {
@@ -21406,8 +21441,9 @@ fn apportion(count: usize, exact: &[f64]) -> Vec<usize> {
 /// `plan` gives it of every split item. Each split region runs apart: its first sums keep this die's share
 /// of their rows, the ops after them keep channels apart, and the last sum adds
 /// this die's share of its inputs, which one exchange then sums over the dies.
-/// A large sum outside any region keeps a share of its rows, gathered after it;
-/// every other node runs whole on every die.
+/// A large sum outside any region keeps a share of its rows, gathered after it,
+/// unless the machine alone reads them: then each die keeps its rows up to the
+/// output. Every other node runs whole on every die.
 fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: &std::collections::BTreeSet<usize>) -> Result<Graph> {
 	// Die `die`'s first unit and unit count of the item keyed `key`.
 	let part = |key: usize| {
@@ -21430,6 +21466,14 @@ fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: 
 		}
 		plans[region.end] = Some((Shard { rows: Run::default(), terms: run }, Some(1.0)));
 	}
+	// The one large node whose rows reach the output alone. Two of them would
+	// give a die different rows of each.
+	let apart = output_apart(graph);
+	let mut heads = (0..graph.nodes.len()).filter(|index| apart[*index] && plans[*index].is_none() && plan.contains_key(index) && lone_split(graph, *index, dies).is_some_and(|(_, period)| period == 0));
+	let head = heads.next().filter(|_| heads.next().is_none());
+	if tracing() && die == 0 && let Some(head) = head {
+		trace(&format!("split output node {head} rows per die {:?}", plan[&head]))?;
+	}
 	let (mut nodes, mut stored, mut requantize, mut remap) = (Vec::new(), Vec::new(), Vec::new(), Vec::with_capacity(graph.nodes.len()));
 	let map = |index: i32, remap: &[i32]| if index >= 0 { remap[index as usize] } else { index };
 	for (index, original) in graph.nodes.iter().enumerate() {
@@ -21451,7 +21495,8 @@ fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: 
 			}
 			None => None,
 		};
-		let plan = plans[index].or(alone.map(|run| (Shard { rows: run, terms: Run::default() }, Some(0.0))));
+		let gather = (head != Some(index)).then_some(0.0);
+		let plan = plans[index].or(alone.map(|run| (Shard { rows: run, terms: Run::default() }, gather)));
 		let Some((shard, exchange)) = plan else {
 			nodes.push(node);
 			stored.push(graph.stored[index].clone());
@@ -21496,6 +21541,13 @@ fn shard_graph(graph: &Graph, die: usize, dies: usize, plan: &SplitPlan, whole: 
 			requantize.push(None);
 		}
 		remap.push(nodes.len() as i32 - 1);
+	}
+	// The machine asks the last node which rows of the output this die holds.
+	if let Some(head) = head {
+		let rows = nodes[remap[head] as usize].shard.rows;
+		if let Some(last) = nodes.last_mut() {
+			last.shard.rows = rows;
+		}
 	}
 	Ok(Graph { source: map(graph.source, &remap), nodes, stored, requantize, state: TrainingState::default(), bound: None, bound_values: Vec::new(), ..graph.clone() })
 }
@@ -21863,7 +21915,6 @@ impl Placed {
 	/// A window through every die of a tensor split at once: each takes the
 	/// whole input and launches its step, and the dies meet at their exchanges.
 	fn forward_dies(&self, tapes: &[NativeTape], samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, last_only: bool) -> Result<Vec<f64>> {
-		let last = tapes.last().ok_or_else(|| RecipeError::new("placement has no die"))?;
 		let token_window = samples.get(begin as usize..end as usize).ok_or_else(|| RecipeError::new("token window is outside the model input"))?;
 		for tape in tapes {
 			if begin == 0 {
@@ -21891,7 +21942,7 @@ impl Placed {
 				.collect::<Vec<_>>();
 			runs.into_iter().try_for_each(|run| run.join().map_err(|_| RecipeError::new("a die's window panicked"))?)
 		})?;
-		if last_only { last.last_column() } else { last.predictions() }
+		die_output(tapes, |tape, rows| if last_only { tape.last_column_rows(rows) } else { tape.output(rows.start * tape.output.length, rows.len() * tape.output.length) })
 	}
 	fn output_shape(&self) -> Result<Shape> {
 		let tape = self.tapes.last().and_then(|ranges| ranges.last()).ok_or_else(|| RecipeError::new("placement has no output range"))?;
@@ -25727,6 +25778,15 @@ impl NativeTape {
 	fn predictions(&self) -> Result<Vec<f64>> {
 		self.output(0, self.rows as usize * self.output.elements())
 	}
+	/// The output channels this tape computes: all of them, or the rows a tensor
+	/// split leaves on this die.
+	fn output_rows(&self) -> std::ops::Range<usize> {
+		match self.nodes.last() {
+			// An exchange leaves every die the rows of all.
+			Some(node) if node.op != Primitive::Exchange && node.shard.rows.count != 0 => node.shard.rows.first..node.shard.rows.first + node.shard.rows.count,
+			_ => 0..self.output.channels,
+		}
+	}
 	/// Positions `begin..end` of every output channel, channel by channel.
 	fn output_window_values(&self, begin: u32, end: u32) -> Result<Vec<f64>> {
 		let layout = &self.program.artifact.layout;
@@ -25743,9 +25803,13 @@ impl NativeTape {
 	}
 	/// The output channels at the last position the latest forward reached.
 	fn last_column(&self) -> Result<Vec<f64>> {
+		self.last_column_rows(0..self.output.channels)
+	}
+	/// Output channels `rows` at the last position the latest forward reached.
+	fn last_column_rows(&self, rows: std::ops::Range<usize>) -> Result<Vec<f64>> {
 		let layout = &self.program.artifact.layout;
 		let column = layout.last_column.ok_or_else(|| RecipeError::new("this tape keeps no last output column"))?;
-		let values = self.contexts.download_float_bytes(column, self.output.channels, layout.output_precision)?;
+		let values = self.contexts.download_float_bytes(checked_add(column, checked_mul(rows.start, layout.output_precision.bytes(), "last column offset")?, "last column offset")?, rows.len(), layout.output_precision)?;
 		self.trace_values(&values)?;
 		Ok(values)
 	}
