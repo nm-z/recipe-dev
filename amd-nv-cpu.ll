@@ -49,6 +49,119 @@ ptr addrspace(1) %input, i64 %row.base, i32 %position, i32 %term, i32 %span, i32
 %index = add i64 %row.base, %local %ptr = getelementptr inbounds double, ptr addrspace(1) %input, i64 %index
 %value = load double, ptr addrspace(1) %ptr, align 8 ret double %value }
 
+; One filter at one sequence position. Activation groups start at the
+; window's first term. Packed weight blocks can begin in a different filter,
+; so each integer partial ends at the earlier of the two boundaries.
+define internal void @convolution_int8_body(ptr addrspace(1) %input, ptr addrspace(1) %weights, ptr addrspace(1) %output, i64 %index,
+i64 %input.elements, i32 %length, i32 %filters, i32 %positions, i32 %kernel, i32 %terms, i32 %step, i32 %decode, i1 %has.bias, i1 %relu) #1 {
+entry:
+%zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
+%one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
+%levels = call RECIPE_STATE @recipe.state.from.u32(i32 127)
+%positions.wide = zext i32 %positions to i64
+%filters.wide = zext i32 %filters to i64
+%terms.wide = zext i32 %terms to i64
+%plane = udiv i64 %index, %positions.wide
+%position.wide = urem i64 %index, %positions.wide
+%position = trunc i64 %position.wide to i32
+%row = udiv i64 %plane, %filters.wide
+%filter = urem i64 %plane, %filters.wide
+%input.base = mul i64 %row, %input.elements
+%filter.base = mul i64 %filter, %terms.wide
+br label %group
+group:
+%start = phi i32 [ 0, %entry ], [ %end, %group.done ]
+%total = phi RECIPE_STATE [ %zero, %entry ], [ %result, %group.done ]
+%more = icmp ult i32 %start, %terms
+br i1 %more, label %bounds, label %finish
+bounds:
+%remaining = sub i32 %terms, %start
+%partial = icmp ult i32 %remaining, %step
+%size = select i1 %partial, i32 %remaining, i32 %step
+%end = add i32 %start, %size
+br label %peak
+peak:
+%p = phi i32 [ %start, %bounds ], [ %p.next, %peak ]
+%maximum = phi RECIPE_STATE [ %zero, %bounds ], [ %largest, %peak ]
+%x = call double @contraction_input(ptr addrspace(1) %input, i64 %input.base, i32 %position, i32 %p, i32 %kernel, i32 %length, i1 true)
+%x.state = call RECIPE_STATE @recipe.state.from.model(double %x)
+%abs = call RECIPE_STATE @recipe.state.abs(RECIPE_STATE %x.state)
+%larger = call i1 @recipe.state.ogt(RECIPE_STATE %abs, RECIPE_STATE %maximum)
+%largest = select i1 %larger, RECIPE_STATE %abs, RECIPE_STATE %maximum
+%p.next = add i32 %p, 1
+%peak.more = icmp ult i32 %p.next, %end
+br i1 %peak.more, label %peak, label %scale
+scale:
+%nonzero = call i1 @recipe.state.ogt(RECIPE_STATE %largest, RECIPE_STATE %zero)
+%safe = select i1 %nonzero, RECIPE_STATE %largest, RECIPE_STATE %one
+%step.scale = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %largest, RECIPE_STATE %levels)
+br label %block
+block:
+%first = phi i32 [ %start, %scale ], [ %limit, %combine ]
+%sum = phi RECIPE_STATE [ %total, %scale ], [ %result, %combine ]
+%first.wide = zext i32 %first to i64
+%weight = add i64 %filter.base, %first.wide
+%record = udiv i64 %weight, 32
+%lane = urem i64 %weight, 32
+%offset = mul i64 %record, 34
+%address = getelementptr i8, ptr addrspace(1) %weights, i64 %offset
+%bits = load half, ptr addrspace(1) %address, align 2
+%weight.scale = call RECIPE_STATE @recipe.state.from.f16(half %bits)
+%codes = getelementptr i8, ptr addrspace(1) %address, i64 2
+%base = getelementptr i8, ptr addrspace(1) %codes, i64 %lane
+%used = trunc i64 %lane to i32
+%available = sub i32 32, %used
+%left = sub i32 %end, %first
+%tail = icmp ult i32 %left, %available
+%count = select i1 %tail, i32 %left, i32 %available
+%limit = add i32 %first, %count
+br label %dot
+dot:
+%term = phi i32 [ %first, %block ], [ %next, %dot ]
+%acc = phi i32 [ 0, %block ], [ %dot.next, %dot ]
+%item = call double @contraction_input(ptr addrspace(1) %input, i64 %input.base, i32 %position, i32 %term, i32 %kernel, i32 %length, i1 true)
+%value = call RECIPE_STATE @recipe.state.from.model(double %item)
+%normalized = call RECIPE_STATE @recipe.state.div(RECIPE_STATE %value, RECIPE_STATE %safe)
+%scaled = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %normalized, RECIPE_STATE %levels)
+%rounded = call RECIPE_STATE @recipe.state.roundeven(RECIPE_STATE %scaled)
+%code = call i32 @recipe.state.to.s32(RECIPE_STATE %rounded)
+%relative = sub i32 %term, %first
+%ptr = getelementptr i8, ptr addrspace(1) %base, i32 %relative
+%packed = load i8, ptr addrspace(1) %ptr, align 1
+%signed = sext i8 %packed to i32
+%product = mul i32 %code, %signed
+%dot.next = add i32 %acc, %product
+%next = add i32 %term, 1
+%continues = icmp ult i32 %next, %limit
+br i1 %continues, label %dot, label %combine
+combine:
+%wide = call RECIPE_STATE @recipe.state.from.s32(i32 %dot.next)
+%unit = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %step.scale, RECIPE_STATE %weight.scale)
+%result = call RECIPE_STATE @recipe.state.madd(RECIPE_STATE %sum, RECIPE_STATE %wide, RECIPE_STATE %unit)
+%again = icmp ult i32 %limit, %end
+br i1 %again, label %block, label %group.done
+group.done:
+br label %group
+finish:
+br i1 %has.bias, label %bias, label %activate
+bias:
+%matrix = mul i64 %filters.wide, %terms.wide
+%bias.index = add i64 %matrix, %filter
+%bias.raw = call double @recipe.model.decode(ptr addrspace(1) %weights, i64 %bias.index, i32 %decode)
+%shift = call RECIPE_STATE @recipe.state.from.model(double %bias.raw)
+%shifted = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %total, RECIPE_STATE %shift)
+br label %activate
+activate:
+%raw = phi RECIPE_STATE [ %shifted, %bias ], [ %total, %finish ]
+%positive = call i1 @recipe.state.ogt(RECIPE_STATE %raw, RECIPE_STATE %zero)
+%clipped = select i1 %positive, RECIPE_STATE %raw, RECIPE_STATE %zero
+%activated = select i1 %relu, RECIPE_STATE %clipped, RECIPE_STATE %raw
+%encoded = call double @recipe.encode(RECIPE_STATE %activated)
+%out = getelementptr double, ptr addrspace(1) %output, i64 %index
+store double %encoded, ptr addrspace(1) %out, align 8
+ret void
+}
+
 ; The backward passes read the delta in the arithmetic type: nothing on the adjoint
 ; side is ever rounded to the model type. The relu gate still reads the model output.
 define internal RECIPE_STATE @contraction_delta_state(ptr addrspace(1) %delta, ptr addrspace(1) %output, i64 %index, i1 %relu) #1 {
@@ -1258,8 +1371,9 @@ i1 %has.bias, i1 %relu, i1 %transpose, i1 %reverse, i1 %accumulate, i32 %tile.m,
 %plane.base = call i64 @recipe.model.plane.base(i32 %decode)
 %plane.kind.0 = call i32 @recipe.model.plane.kind(i32 %decode, i32 0)
 %plane.kind.1 = call i32 @recipe.model.plane.kind(i32 %decode, i32 1)
-%plane.0.q4 = icmp eq i32 %plane.kind.0, 1
-%plane.1.q4 = icmp eq i32 %plane.kind.1, 1
+; K kinds 1 and 3 share the scale/minimum layout and nibble data.
+%plane.0.q4 = trunc i32 %plane.kind.0 to i1
+%plane.1.q4 = trunc i32 %plane.kind.1 to i1
 %plane.0.q6 = icmp eq i32 %plane.kind.0, 2
 %plane.1.q6 = icmp eq i32 %plane.kind.1, 2
 %q4.selector = or i1 %plane.0.q4, %plane.1.q4
@@ -1531,9 +1645,11 @@ job.step:
 %row.local.raw = sub i32 %channel.safe, %plane.rows
 %row.local = select i1 %row.second, i32 %row.local.raw, i32 %channel.safe
 %row.local.wide = zext i32 %row.local to i64
-%row.q4 = icmp eq i32 %row.kind, 1
+%row.q4 = trunc i32 %row.kind to i1
+%row.q5 = icmp eq i32 %row.kind, 3
 %row.q6 = icmp eq i32 %row.kind, 2
-%row.stride = select i1 %row.q4, i64 144, i64 210
+%row.nibble.stride = select i1 %row.q5, i64 176, i64 144
+%row.stride = select i1 %row.q4, i64 %row.nibble.stride, i64 210
 %row.blocks = udiv i32 %terms, 256
 %row.blocks.wide = zext i32 %row.blocks to i64
 %row.bytes = mul i64 %row.blocks.wide, %row.stride
@@ -1564,7 +1680,7 @@ q4b.loop:
 br i1 %q4b.more, label %q4b.step, label %q4b.exit
 q4b.step:
 %q4b.block.wide = zext i32 %q4b.block to i64
-%q4b.block.bytes = mul i64 %q4b.block.wide, 144
+%q4b.block.bytes = mul i64 %q4b.block.wide, %row.stride
 %q4b.byte = add i64 %row.base, %q4b.block.bytes
 %q4b.q8.offset = mul i64 %q4b.block.wide, %q8.block.record
 %q4b.q8 = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q4b.q8.offset
@@ -1586,7 +1702,7 @@ q4b.slice.loop:
 %q4b.s.more = icmp ult i32 %q4b.s, 16
 br i1 %q4b.s.more, label %q4b.slice.step, label %q4b.slice.done
 q4b.slice.step:
-%q4b.ints = call i64 @recipe.q4k.ints(ptr addrspace(1) %weights, i64 %q4b.byte, ptr addrspace(3) %q4b.q8, i32 %q4b.s)
+%q4b.ints = call i64 @recipe.q4k.ints(ptr addrspace(1) %weights, i64 %q4b.byte, ptr addrspace(3) %q4b.q8, i32 %q4b.s, i1 %row.q5)
 %q4b.ints.dot.wide = ashr i64 %q4b.ints, 32
 %q4b.ints.dot = trunc i64 %q4b.ints.dot.wide to i32
 %q4b.ints.min = trunc i64 %q4b.ints to i32
@@ -1744,9 +1860,9 @@ exact.q4.step:
 %exact.q4.block = add i32 %exact.q4.block.local, %chunk.k.blocks
 %exact.q4.slice.local = urem i32 %exact.q4.slice, 16
 %exact.q4.block.wide = zext i32 %exact.q4.block to i64
-%exact.q4.block.bytes = mul i64 %exact.q4.block.wide, 144
+%exact.q4.block.bytes = mul i64 %exact.q4.block.wide, %row.stride
 %exact.q4.byte.offset = add i64 %row.base, %exact.q4.block.bytes
-%exact.q4.loaded = call RECIPE_STATE @recipe.q4k.exact(ptr addrspace(1) %weights, i64 %exact.q4.byte.offset, ptr addrspace(3) %stage.tile, i32 %exact.q4.slice, i32 %chunk.pitch, i32 %exact.q4.slice.local)
+%exact.q4.loaded = call RECIPE_STATE @recipe.q4k.exact(ptr addrspace(1) %weights, i64 %exact.q4.byte.offset, ptr addrspace(3) %stage.tile, i32 %exact.q4.slice, i32 %chunk.pitch, i32 %exact.q4.slice.local, i1 %row.q5)
 %exact.q4.value = select i1 %channel.active, RECIPE_STATE %exact.q4.loaded, RECIPE_STATE %state.zero
 %exact.q4.sum.next = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %exact.q4.sum, RECIPE_STATE %exact.q4.value)
 %exact.q4.slice.next = add i32 %exact.q4.slice, 32
@@ -1820,11 +1936,11 @@ q4.sum.step:
 %q4.block = udiv i32 %q4.slice, 16
 %q4.slice.local = urem i32 %q4.slice, 16
 %q4.block.wide = zext i32 %q4.block to i64
-%q4.block.bytes = mul i64 %q4.block.wide, 144
+%q4.block.bytes = mul i64 %q4.block.wide, %row.stride
 %q4.byte.offset = add i64 %row.base, %q4.block.bytes
 %q4.q8.offset = mul i64 %q4.block.wide, %q8.block.record
 %q4.q8.ptr = getelementptr i8, ptr addrspace(3) %q8.shared, i64 %q4.q8.offset
-%q4.loaded = call RECIPE_STATE @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %q4.byte.offset, ptr addrspace(3) %q4.q8.ptr, i32 %q4.slice.local)
+%q4.loaded = call RECIPE_STATE @recipe.q4k.slice(ptr addrspace(1) %weights, i64 %q4.byte.offset, ptr addrspace(3) %q4.q8.ptr, i32 %q4.slice.local, i1 %row.q5)
 %q4.value.active = select i1 %channel.active, RECIPE_STATE %q4.loaded, RECIPE_STATE %state.zero
 %q4.sum.next = call RECIPE_STATE @recipe.state.add(RECIPE_STATE %q4.sum, RECIPE_STATE %q4.value.active)
 %q4.slice.next = add i32 %q4.slice, %width
@@ -2771,7 +2887,11 @@ ptr addrspace(1) %split.scratch, i32 %row.first, i32 %row.period, i32 %row.share
 %split.a = and i1 %split.fewer, %split.able
 %split.b = and i1 %split.whole, %split.plain
 %split = and i1 %split.a, %split.b
-%slices = udiv i32 %groups, %row.groups
+; Extra workgroups still join the barriers, but cannot write empty slices.
+; There is scratch for at most one partial per dot unit per row.
+%slices.available = udiv i32 %groups, %row.groups
+%slices.excess = icmp ugt i32 %slices.available, %units
+%slices = select i1 %slices.excess, i32 %units, i32 %slices.available
 %split.row.group = urem i32 %group, %row.groups
 %split.slice = udiv i32 %group, %row.groups
 %split.live = icmp ult i32 %split.slice, %slices
@@ -3646,7 +3766,12 @@ store.bias.ready:
 %store.bias = phi double [ %store.bias.loaded, %store.bias.direct ], [ %store.bias.decoded, %store.bias.packed ]
 %store.sum.ptr = getelementptr [RECIPE_REGISTER_COUNT x RECIPE_STATE], ptr addrspace(5) %sums, i32 0, i32 %store.register %store.sum.wide = load RECIPE_STATE, ptr addrspace(5) %store.sum.ptr, align RECIPE_STATE_ALIGN %store.sum = call double @recipe.encode(RECIPE_STATE %store.sum.wide)
 %store.biased = call double @recipe.add(double %store.sum, double %store.bias) %store.raw = select i1 %has.bias, double %store.biased, double %store.sum %store.forward = xor i1 %reverse, true %store.activate = and i1 %relu, %store.forward %store.positive = call i1 @recipe.ogt(double %store.raw, double 0.0) %store.activated = select i1 %store.positive, double %store.raw, double 0.0 %store.result = select i1 %store.activate, double %store.activated, double %store.raw %store.prior = load double, ptr addrspace(1) %store.output.ptr, align 2 %store.accumulated = call double @recipe.add(double %store.prior, double %store.result) %store.value = select i1 %accumulate, double %store.accumulated, double %store.result store double %store.value, ptr addrspace(1) %store.output.ptr, align 8 br label %store.next
-store.next: %store.register.next = add i32 %store.register, 1 br label %store.loop job.done: %job.next = add i32 %job, %groups br label %job.loop exit: ret void }
+store.next:
+%store.register.next = add i32 %store.register, 1
+; LLVM 23.1 can turn the position remainder into one lane's value for the
+; entire masked scatter. Keep just this output address loop scalar.
+br label %store.loop, !llvm.loop !6
+job.done: %job.next = add i32 %job, %groups br label %job.loop exit: ret void }
 define internal void @pool_forward_body( ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %context,
 i64 %p, i32 %from, i32 %to, i32 %size, i32 %channels, i1 %store.index ) #1 { entry: %from.wide = zext i32 %from to i64 %to.wide = zext i32 %to to i64 %size.wide = zext i32 %size to i64 %channels.wide = zext i32 %channels to i64
 %length = udiv i64 %from.wide, %channels.wide %pooled.length = udiv i64 %to.wide, %channels.wide %row = udiv i64 %p, %to.wide %out = urem i64 %p, %to.wide
@@ -6331,14 +6456,14 @@ ret void
 ; the cache type, each key's dot in four 16-lane accumulators of fused
 ; multiply-adds folded by halves, the keys walked in position order under an
 ; online softmax whose exponentials come from the CPU's libm, the values
-; accumulated in the cache type (one fma, rounded, per key), the sum as
+; accumulated in the declared state type, independently of KV storage, the sum as
 ; fma(S, ms, vs), and the output the accumulator times one over the sum.
 define internal void @attention_online_query(ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %kv.context,
 i64 %row.stride, i64 %row.cache, i64 %output.row, i32 %head, i32 %position, i32 %heads, i32 %kv.heads, i32 %value.heads,
-i32 %width, i32 %length, i1 %unscaled, i32 %buffer.length, i32 %buffer.origin) #1 {
+i32 %width, i32 %length, i1 %unscaled, i1 %round.values, i32 %buffer.length, i32 %buffer.origin) #1 {
 entry:
 %q16 = alloca [256 x RECIPE_KV], align RECIPE_KV_ALIGN, addrspace(5)
-%v16 = alloca [256 x RECIPE_KV], align RECIPE_KV_ALIGN, addrspace(5)
+%values = alloca [256 x RECIPE_STATE], align RECIPE_STATE_ALIGN, addrspace(5)
 %lanes = alloca [64 x RECIPE_STATE], align RECIPE_STATE_ALIGN, addrspace(5)
 %state.zero = call RECIPE_STATE @recipe.state.from.u1(i1 false)
 %one = call RECIPE_STATE @recipe.state.from.u1(i1 true)
@@ -6368,7 +6493,6 @@ entry:
 %v.base = mul i64 %value.channel.wide, %length.wide
 %v.plane = add i64 %row.cache, %kv.plane.wide
 %v.row = add i64 %v.plane, %v.base
-%zero.kv = call RECIPE_KV @recipe.kv.from.state(RECIPE_STATE %state.zero)
 br label %q.loop
 q.loop:
 %q.d = phi i32 [ 0, %entry ], [ %q.d.next, %q.step ]
@@ -6387,8 +6511,8 @@ q.step:
 %q.kv = call RECIPE_KV @recipe.kv.from.state(RECIPE_STATE %q.scaled)
 %q16.ptr = getelementptr RECIPE_KV, ptr addrspace(5) %q16, i32 %q.d
 store RECIPE_KV %q.kv, ptr addrspace(5) %q16.ptr, align RECIPE_KV_ALIGN
-%v16.init.ptr = getelementptr RECIPE_KV, ptr addrspace(5) %v16, i32 %q.d
-store RECIPE_KV %zero.kv, ptr addrspace(5) %v16.init.ptr, align RECIPE_KV_ALIGN
+%values.init.ptr = getelementptr RECIPE_STATE, ptr addrspace(5) %values, i32 %q.d
+store RECIPE_STATE %state.zero, ptr addrspace(5) %values.init.ptr, align RECIPE_STATE_ALIGN
 %q.d.next = add i32 %q.d, 1
 br label %q.loop
 q.done:
@@ -6529,12 +6653,12 @@ value.loop:
 %vd.more = icmp ult i32 %vd, %width
 br i1 %vd.more, label %value.step, label %key.finish
 value.step:
-%v16.ptr = getelementptr RECIPE_KV, ptr addrspace(5) %v16, i32 %vd
-%acc.kv = load RECIPE_KV, ptr addrspace(5) %v16.ptr, align RECIPE_KV_ALIGN
-%acc = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %acc.kv)
+%values.ptr = getelementptr RECIPE_STATE, ptr addrspace(5) %values, i32 %vd
+%acc = load RECIPE_STATE, ptr addrspace(5) %values.ptr, align RECIPE_STATE_ALIGN
 %acc.scaled.raw = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %acc, RECIPE_STATE %ms)
 %acc.scaled.kv = call RECIPE_KV @recipe.kv.from.state(RECIPE_STATE %acc.scaled.raw)
-%acc.scaled = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %acc.scaled.kv)
+%acc.scaled.rounded = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %acc.scaled.kv)
+%acc.scaled = select i1 %round.values, RECIPE_STATE %acc.scaled.rounded, RECIPE_STATE %acc.scaled.raw
 %acc.base = select i1 %greater, RECIPE_STATE %acc.scaled, RECIPE_STATE %acc
 %vd.wide = zext i32 %vd to i64
 %vd.offset = mul i64 %vd.wide, %length.wide
@@ -6546,7 +6670,9 @@ value.step:
 %v.value = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %v.kv)
 %acc.next.raw = call RECIPE_STATE @recipe.state.madd(RECIPE_STATE %acc.base, RECIPE_STATE %v.value, RECIPE_STATE %vs)
 %acc.next.kv = call RECIPE_KV @recipe.kv.from.state(RECIPE_STATE %acc.next.raw)
-store RECIPE_KV %acc.next.kv, ptr addrspace(5) %v16.ptr, align RECIPE_KV_ALIGN
+%acc.next.rounded = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %acc.next.kv)
+%acc.next = select i1 %round.values, RECIPE_STATE %acc.next.rounded, RECIPE_STATE %acc.next.raw
+store RECIPE_STATE %acc.next, ptr addrspace(5) %values.ptr, align RECIPE_STATE_ALIGN
 %vd.next = add i32 %vd, 1
 br label %value.loop
 key.finish:
@@ -6561,9 +6687,8 @@ out.loop:
 %od.more = icmp ult i32 %od, %width
 br i1 %od.more, label %out.step, label %done
 out.step:
-%out.acc.ptr = getelementptr RECIPE_KV, ptr addrspace(5) %v16, i32 %od
-%out.acc.kv = load RECIPE_KV, ptr addrspace(5) %out.acc.ptr, align RECIPE_KV_ALIGN
-%out.acc = call RECIPE_STATE @recipe.kv.to.state(RECIPE_KV %out.acc.kv)
+%out.acc.ptr = getelementptr RECIPE_STATE, ptr addrspace(5) %values, i32 %od
+%out.acc = load RECIPE_STATE, ptr addrspace(5) %out.acc.ptr, align RECIPE_STATE_ALIGN
 %out.value = call RECIPE_STATE @recipe.state.mul(RECIPE_STATE %out.acc, RECIPE_STATE %inverse)
 %od.wide = zext i32 %od to i64
 %out.offset = mul i64 %od.wide, %length.wide
@@ -6586,7 +6711,7 @@ ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly 
 ptr addrspace(1) nocapture writeonly %output, ptr addrspace(1) %context, ptr addrspace(1) %kv.context, i1 %carry,
 i32 %rows, i32 %from, i32 %heads, i32 %channels, i32 %query.begin, i32 %query.span, i32 %tile.m, i32 %tile.n, i32 %tile.k, i32 %threads,
 i32 %kv.heads, i32 %value.heads, i32 %index.heads, i32 %index.width, i32 %select.block, double %epsilon,
-i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1 %online, i32 %buffer.length, i32 %buffer.origin ) #3 { entry:
+i32 %index.mode, i32 %index.dims, i1 %index.pooled, RECIPE_STATE %index.base, i1 %online, i1 %round.values, i32 %buffer.length, i32 %buffer.origin ) #3 { entry:
 %lid = call i32 @recipe.local.id.x()
 %group = call i32 @recipe.group.id.x()
 %block = call i32 @recipe.workgroup.size.x()
@@ -6713,7 +6838,7 @@ online.query.step:
 %oq.output.row = mul i64 %oq.row.wide, %from.global
 call void @attention_online_query(ptr addrspace(1) %input, ptr addrspace(1) %output, ptr addrspace(1) %kv.context,
 i64 %oq.row.stride, i64 %oq.row.cache, i64 %oq.output.row, i32 %oq.head, i32 %oq.position, i32 %heads, i32 %kv.heads, i32 %value.heads,
-i32 %head.width, i32 %length, i1 %unscaled, i32 %buffer.length, i32 %buffer.origin)
+i32 %head.width, i32 %length, i1 %unscaled, i1 %round.values, i32 %buffer.length, i32 %buffer.origin)
 %oq.next = add i32 %oq, %threads
 br label %online.query.loop
 job.loop:
@@ -6864,29 +6989,28 @@ key.source.load:
 %value.input.index.phys = call i64 @recipe.window.index(i64 %value.input.index, i32 %length, i32 %buffer.length, i32 %buffer.origin)
 %value.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i64 %value.input.index.phys
 %value.source.value = load double, ptr addrspace(1) %value.input.ptr, align 8
+; Cache storage is optional, but both training and inference use the
+; declared key and value precision when computing attention.
+%key.store.kv = call RECIPE_KV @recipe.kv.encode(double %key.source.value)
+%value.store.kv = call RECIPE_KV @recipe.kv.encode(double %value.source.value)
 br i1 %carry, label %key.cache.store, label %key.loaded.source
 key.cache.store:
 %key.store.row = mul i64 %row.wide, %kv.planes.global
 %key.store.index = add i64 %key.store.row, %key.input.local
 %key.store.ptr = getelementptr inbounds RECIPE_KV, ptr addrspace(1) %kv.context, i64 %key.store.index
-%key.store.kv = call RECIPE_KV @recipe.kv.encode(double %key.source.value)
 store RECIPE_KV %key.store.kv, ptr addrspace(1) %key.store.ptr, align RECIPE_KV_ALIGN
 %value.store.index = add i64 %key.store.row, %kv.plane.global
 %value.store.index.final = add i64 %value.store.index, %value.input.local
 %value.store.ptr = getelementptr inbounds RECIPE_KV, ptr addrspace(1) %kv.context, i64 %value.store.index.final
-%value.store.kv = call RECIPE_KV @recipe.kv.encode(double %value.source.value)
 store RECIPE_KV %value.store.kv, ptr addrspace(1) %value.store.ptr, align RECIPE_KV_ALIGN
-; A carried key is read back the way the cache holds it, so the window's
-; own keys meet the same rounding as the past ones and a prefill gives
-; the same bits however it is windowed.
+br label %key.loaded.source
+key.loaded.source:
 %key.store.value = call double @recipe.kv.decode(RECIPE_KV %key.store.kv)
 %value.store.value = call double @recipe.kv.decode(RECIPE_KV %value.store.kv)
 br label %key.loaded
-key.loaded.source:
-br label %key.loaded
 key.loaded:
-%key.value = phi double [ %key.cache.value, %key.cache.load ], [ %key.source.value, %key.loaded.source ], [ %key.store.value, %key.cache.store ]
-%value.value = phi double [ %value.cache.value, %key.cache.load ], [ %value.source.value, %key.loaded.source ], [ %value.store.value, %key.cache.store ]
+%key.value = phi double [ %key.cache.value, %key.cache.load ], [ %key.store.value, %key.loaded.source ]
+%value.value = phi double [ %value.cache.value, %key.cache.load ], [ %value.store.value, %key.loaded.source ]
 %key.shared.index = add i32 %key.base.shared, %key.p
 %key.shared.ptr = getelementptr [0 x double], ptr addrspace(3) @contraction_tile, i32 0, i32 %key.shared.index
 store double %key.value, ptr addrspace(3) %key.shared.ptr, align 8
@@ -7759,6 +7883,15 @@ br label %attention.matrix.job.loop
 attention.matrix.exit:
 ret void
 }
+; Replay the forward operands without rounding the accumulated gradients.
+define internal RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %address) #1 {
+entry:
+%raw = load double, ptr addrspace(1) %address, align 8
+%stored = call RECIPE_KV @recipe.kv.encode(double %raw)
+%rounded = call double @recipe.kv.decode(RECIPE_KV %stored)
+%wide = call RECIPE_STATE @recipe.decode(double %rounded)
+ret RECIPE_STATE %wide
+}
 define internal void @attention_reverse_body(
 ptr addrspace(1) nocapture readonly %input, ptr addrspace(1) nocapture readonly %output, ptr addrspace(1) %context,
 ptr addrspace(1) nocapture readonly %delta, ptr addrspace(1) nocapture writeonly %previous,
@@ -7943,8 +8076,7 @@ dq.key.stage.step:
 %dq.key.plane = add i32 %dq.input.row, %from
 %dq.key.input.index = add i32 %dq.key.plane, %dq.key.input.local
 %dq.key.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i32 %dq.key.input.index
-%dq.key.value.model = load double, ptr addrspace(1) %dq.key.input.ptr, align 8
-%dq.key.value = call RECIPE_STATE @recipe.decode(double %dq.key.value.model)
+%dq.key.value = call RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %dq.key.input.ptr)
 %dq.key.shared.index = add i32 %dq.key.base.shared, %dq.key.p
 %dq.key.shared.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 %dq.key.shared.index
 store RECIPE_STATE %dq.key.value, ptr addrspace(3) %dq.key.shared.ptr, align RECIPE_STATE_ALIGN
@@ -7954,8 +8086,7 @@ store RECIPE_STATE %dq.key.value, ptr addrspace(3) %dq.key.shared.ptr, align REC
 %dq.value.input.local = add i32 %dq.value.channel.base, %dq.key.position
 %dq.value.input.index = add i32 %dq.value.row, %dq.value.input.local
 %dq.value.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i32 %dq.value.input.index
-%dq.value.value.model = load double, ptr addrspace(1) %dq.value.input.ptr, align 8
-%dq.value.value = call RECIPE_STATE @recipe.decode(double %dq.value.value.model)
+%dq.value.value = call RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %dq.value.input.ptr)
 %dq.value.shared.index = add i32 %dq.value.base.shared, %dq.key.p
 %dq.value.shared.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 %dq.value.shared.index
 store RECIPE_STATE %dq.value.value, ptr addrspace(3) %dq.value.shared.ptr, align RECIPE_STATE_ALIGN
@@ -8139,8 +8270,7 @@ dkv.key.stage.step:
 %dkv.key.plane = add i32 %dkv.input.row, %from
 %dkv.key.input.index = add i32 %dkv.key.plane, %dkv.local
 %dkv.key.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i32 %dkv.key.input.index
-%dkv.key.value.model = load double, ptr addrspace(1) %dkv.key.input.ptr, align 8
-%dkv.key.value = call RECIPE_STATE @recipe.decode(double %dkv.key.value.model)
+%dkv.key.value = call RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %dkv.key.input.ptr)
 %dkv.key.shared.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 %dkv.key.p
 store RECIPE_STATE %dkv.key.value, ptr addrspace(3) %dkv.key.shared.ptr, align RECIPE_STATE_ALIGN
 %dkv.value.channel = add i32 %dkv.head.value.start, %dkv.channel.local
@@ -8149,8 +8279,7 @@ store RECIPE_STATE %dkv.key.value, ptr addrspace(3) %dkv.key.shared.ptr, align R
 %dkv.value.row = add i32 %dkv.input.row, %value.plane.base
 %dkv.value.input.index = add i32 %dkv.value.row, %dkv.value.local
 %dkv.value.input.ptr = getelementptr inbounds double, ptr addrspace(1) %input, i32 %dkv.value.input.index
-%dkv.value.value.model = load double, ptr addrspace(1) %dkv.value.input.ptr, align 8
-%dkv.value.value = call RECIPE_STATE @recipe.decode(double %dkv.value.value.model)
+%dkv.value.value = call RECIPE_STATE @attention_reverse_operand(ptr addrspace(1) %dkv.value.input.ptr)
 %dkv.value.shared.index = add i32 %dkv.value.base.shared, %dkv.key.p
 %dkv.value.shared.ptr = getelementptr RECIPE_STATE, ptr addrspace(3) @contraction_tile, i32 %dkv.value.shared.index
 store RECIPE_STATE %dkv.value.value, ptr addrspace(3) %dkv.value.shared.ptr, align RECIPE_STATE_ALIGN
@@ -9070,3 +9199,5 @@ invalid: call void @llvm.trap() br label %exit exit: ret void } attributes #0 = 
 !3 = distinct !{!3, !1}
 !4 = distinct !{!4, !1}
 !5 = distinct !{!5, !1}
+!6 = distinct !{!6, !7}
+!7 = !{!"llvm.loop.vectorize.width", i32 1}
