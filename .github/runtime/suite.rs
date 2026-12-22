@@ -436,6 +436,65 @@ fn rotary_base(work: &Path, report: &mut Report) {
 	assert!(worst < 0.03, "fp16 storage changed the rotary base: relative error {worst}");
 }
 
+/// Attention over the TurboQuant cache of a `kv-turboquant` build against the exact sum in fp64.
+/// Two query heads of 96 coordinates, no power of two, share one head of keys and values.
+fn check_turboquant_cache(report: &mut Report, work: &Path) {
+	const VOCABULARY: usize = 16;
+	const WIDTH: usize = 64;
+	const HEAD: usize = 96;
+	const HEADS: usize = 2;
+	const POSITIONS: usize = 200;
+	const PREFILL: usize = 150;
+	let mut state = SEED as u32;
+	let mut random = |inputs: usize, outputs: usize, scale: f32| {
+		(0..inputs * outputs).map(|_| {
+			state ^= state << 13;
+			state ^= state >> 17;
+			state ^= state << 5;
+			(state as f32 / u32::MAX as f32 * 2.0 - 1.0) * scale
+		}).collect::<Vec<_>>()
+	};
+	let (embedding, unembedding) = (random(WIDTH, VOCABULARY, 1.0), random(WIDTH, VOCABULARY, 0.3));
+	let (query, key, value, output) = (random(WIDTH, HEADS * HEAD, 0.3), random(WIDTH, HEAD, 0.3), random(WIDTH, HEAD, 0.3), random(HEADS * HEAD, WIDTH, 0.3));
+	let shape = |inputs: usize, outputs: usize| vec![inputs as u64, outputs as u64];
+	let path = work.join("turboquant.gguf");
+	write_dense_checkpoint(&path, vec![
+		("token_embd.weight", shape(WIDTH, VOCABULARY), embedding.clone()),
+		("blk.0.attn_q.weight", shape(WIDTH, HEADS * HEAD), query.clone()),
+		("blk.0.attn_k.weight", shape(WIDTH, HEAD), key.clone()),
+		("blk.0.attn_v.weight", shape(WIDTH, HEAD), value.clone()),
+		("blk.0.attn_output.weight", shape(HEADS * HEAD, WIDTH), output.clone()),
+		("output.weight", shape(WIDTH, VOCABULARY), unembedding.clone()),
+	]);
+	let apply = |weights: &[f32], input: &[f64]| weights.chunks_exact(input.len()).map(|row| row.iter().zip(input).map(|(weight, value)| f64::from(*weight) * value).sum::<f64>()).collect::<Vec<_>>();
+	let vectors = |weights: &[f32]| embedding.chunks_exact(WIDTH).map(|row| apply(weights, &row.iter().map(|value| f64::from(*value)).collect::<Vec<_>>())).collect::<Vec<_>>();
+	let (queries, keys, values, direct) = (vectors(&query), vectors(&key), vectors(&value), vectors(&unembedding));
+	let ids = (0..POSITIONS).map(|position| ((position * position + 3 * position) % 31 % VOCABULARY) as u32).collect::<Vec<_>>();
+
+	let file = Gguf::open(&path).expect("cannot open the TurboQuant checkpoint");
+	let model = recipe.model().no(bias).embed(VOCABULARY, WIDTH).fp(32).res([attn(HEADS).kv(1).width(HEAD).fp(32)]).fp(32).layer(VOCABULARY).fp(32);
+	let placed = file.place(&model, POSITIONS, &[]);
+	let mut rows = vec![placed.prefill(&ids[..PREFILL])];
+	rows.extend(ids[PREFILL..].iter().map(|id| placed.step(*id)));
+	let (mut error, mut size) = (0.0, 0.0);
+	for (row, last) in rows.iter().zip(PREFILL - 1..) {
+		let heads = (0..HEADS).flat_map(|head| {
+			let asked = &queries[ids[last] as usize][head * HEAD..(head + 1) * HEAD];
+			let shares = ids[..=last].iter().map(|id| (asked.iter().zip(&keys[*id as usize]).map(|(left, right)| left * right).sum::<f64>() / (HEAD as f64).sqrt()).exp()).collect::<Vec<_>>();
+			let total = shares.iter().sum::<f64>();
+			(0..HEAD).map(|channel| ids[..=last].iter().zip(&shares).map(|(id, share)| share / total * values[*id as usize][channel]).sum::<f64>()).collect::<Vec<_>>()
+		}).collect::<Vec<_>>();
+		for ((got, attended), direct) in row.iter().zip(apply(&unembedding, &apply(&output, &heads))).zip(&direct[ids[last] as usize]) {
+			error += (got - direct - attended).powi(2);
+			size += attended.powi(2);
+		}
+	}
+	let share = (error / size).sqrt();
+	// The same keys and values take four bytes a coordinate pair in the fp16 cache.
+	let (contexts, half) = (placed.memory()[0].contexts, 4 * HEAD * POSITIONS);
+	report.record("turboquant_attention", share > 1e-3 && share < 0.35 && contexts < half / 2, format!("rms_error_of_attention={share:.6} steps={} context_bytes={contexts} fp16_cache_bytes={half}", rows.len()));
+}
+
 fn check_layer_norm(report: &mut Report, work: &Path) {
 	for (name, scale, shift) in [
 		("layer_norm_affine", true, true),
@@ -685,6 +744,15 @@ fn main() {
 	}
 	if std::env::args().any(|argument| argument == "--split") {
 		decode_split(&work, std::env::args().any(|argument| argument == "capped"));
+		return;
+	}
+	// A `kv-turboquant` build holds no other cache, so it runs its own check in place of the others.
+	if std::env::var("RECIPE_SUITE_GROUP").is_ok_and(|group| group == "kv-turboquant") {
+		check_turboquant_cache(&mut report, &work);
+		let failed = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect::<Vec<_>>();
+		write_document(&evidence, &format!("{{\"schema\":\"recipe-kv-turboquant/1\",\"executed\":{},\"failed\":{}}}", report.checks.len(), failed.len()));
+		assert!(failed.is_empty(), "TurboQuant checks failed: {failed:?}");
+		println!("KV TURBOQUANT PASS executed={}", report.checks.len());
 		return;
 	}
 	script_dependencies(&work, &mut report);
