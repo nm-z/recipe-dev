@@ -45,6 +45,22 @@ const CONVERGED_LOSS: f64 = 0.1;
 const NARROW_SCALE: f64 = 1.0 / 1024.0;
 /// Worst error, in units of `y`, a narrow format may leave on `small.csv`.
 const NARROW_TOLERANCE: f64 = 1.0;
+/// `large.csv` holds `y = 3x + 7` over the inputs of `linear.csv` scaled by this factor.
+/// Its first weight gradient is 8.4e6, and the largest fp16 number is 65504. The intercept
+/// stays 7, because AdamW decays a bias of 7 * 256 faster than its steps can raise it.
+const LARGE_SCALE: f64 = 256.0;
+/// Worst relative error of a tensor's narrow gradient. bf16 rounds each factor by up
+/// to 0.4%, and a derivative that a narrow format flushed is wrong by 100%.
+const GRADIENT_TOLERANCE: f64 = 0.05;
+/// The lowest loss of a narrow run, as a share of its initial loss, may be this many
+/// times that of the fp32 run, or the share below which the 8 significant bits of bf16
+/// decide. The last loss is no measure: at a constant rate it jumps in every format.
+const REMAINING_FACTOR: f64 = 4.0;
+const REMAINING_FLOOR: f64 = 0.01;
+/// Worst change of a prediction, in units of the target spread, through a bundle that
+/// stores int8 blocks. One int8 step is 0.8% of a block's largest weight.
+const SUFFIX_DRIFT: f64 = 0.02;
+const REFERENCE_STEPS: usize = 4;
 
 struct Check {
 	name: &'static str,
@@ -68,6 +84,7 @@ fn escape(value: &str) -> String {
 		'"' => vec!['\\', '"'],
 		'\\' => vec!['\\', '\\'],
 		'\n' => vec!['\\', 'n'],
+		other if other.is_control() => vec![' '],
 		other => vec![other],
 	}).collect()
 }
@@ -80,9 +97,10 @@ fn prediction_bits(values: &[f64]) -> Vec<u64> { values.iter().map(|value| value
 
 fn nonzero_tile(extent: [u32; 3]) -> bool { extent.iter().all(|value| *value != 0) }
 
+/// The largest difference. A value that is not a number is infinitely wrong.
 fn worst_absolute(got: &[f64], want: &[f64]) -> f64 {
 	assert_eq!(got.len(), want.len(), "prediction count does not match the dataset");
-	got.iter().zip(want).map(|(left, right)| (left - right).abs()).fold(0.0_f64, f64::max)
+	got.iter().zip(want).map(|(left, right)| (left - right).abs()).map(|error| if error.is_nan() { f64::INFINITY } else { error }).fold(0.0_f64, f64::max)
 }
 
 /// Predictions come back in the trainer's row order, so both sides are sorted
@@ -112,36 +130,62 @@ fn multi_targets() -> Vec<f64> {
 }
 
 
-fn small_targets() -> Vec<f64> {
-	linear_targets().into_iter().map(|value| value * NARROW_SCALE).collect()
-}
-
 fn gguf_text(out: &mut Vec<u8>, value: &str) {
 	out.extend_from_slice(&(value.len() as u64).to_le_bytes());
 	out.extend_from_slice(value.as_bytes());
 }
 
+fn fp32_bytes(values: &[f32]) -> Vec<u8> { values.iter().flat_map(|value| value.to_le_bytes()).collect() }
+
+/// Writes a GGUF file from `entries` encoded metadata pairs and tensors of name, shape, type code and bytes.
+fn write_gguf(path: &Path, entries: u64, metadata: &[u8], tensors: &[(&str, Vec<u64>, u32, Vec<u8>)]) {
+	let mut out = b"GGUF".to_vec();
+	out.extend_from_slice(&3u32.to_le_bytes());
+	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+	out.extend_from_slice(&entries.to_le_bytes());
+	out.extend_from_slice(metadata);
+	let mut data = Vec::new();
+	for (name, shape, kind, bytes) in tensors {
+		gguf_text(&mut out, name);
+		out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+		for dimension in shape { out.extend_from_slice(&dimension.to_le_bytes()); }
+		out.extend_from_slice(&kind.to_le_bytes());
+		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+		data.extend_from_slice(bytes);
+		data.resize(data.len().next_multiple_of(32), 0);
+	}
+	out.resize(out.len().next_multiple_of(32), 0);
+	out.extend(data);
+	std::fs::write(path, out).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+}
+
 /// Writes a synthetic checkpoint: a native Q8_0 n-gram row table, a three-tap
 /// convolution dilated by the order-3 n-gram, and dense tensors for the stream
-/// around one per-layer embedding block.
+/// around one per-layer embedding block. The tokenizer suppresses id 0.
 fn write_stepper_checkpoint(path: &Path, positions: u32, attention_key: f32, attention_value: f32) {
-	let tensors: Vec<(&str, Vec<f32>)> = vec![
-		("token_embd.weight", vec![1.0, 2.0]),
-		("blk.0.attn_q.weight", vec![attention_key]),
-		("blk.0.attn_k.weight", vec![attention_key]),
-		("blk.0.attn_v.weight", vec![attention_value]),
-		("blk.0.attn_output.weight", vec![attention_value]),
-		("blk.0.ffn_gate.weight", vec![2.0]),
-		("blk.0.ffn_up.weight", vec![3.0]),
-		("blk.0.ffn_down.weight", vec![1.0]),
-		("output.weight", vec![1.0, -1.0]),
-		("ngram.table", Vec::new()),
-		("blk.0.ple_key.weight", vec![0.01; 64]),
-		("blk.0.ple_norm_key.weight", vec![1.0]),
-		("blk.0.ple_norm_query.weight", vec![1.0]),
-		("blk.0.ple_value.weight", vec![0.02; 64]),
-		("blk.0.ple_norm_conv.weight", vec![1.0]),
-		("blk.0.ple_conv1d.weight", vec![0.6, -0.2, 0.1]),
+	let dense = |name: &'static str, columns: u64, values: &[f32]| (name, vec![columns, values.len() as u64 / columns], 0, fp32_bytes(values));
+	let mut table = Vec::new();
+	for code in [32i8, 96, -80, 48] {
+		table.extend_from_slice(&0x2400u16.to_le_bytes());
+		table.extend_from_slice(&[code as u8; 32]);
+	}
+	let tensors = [
+		dense("token_embd.weight", 1, &[1.0, 2.0]),
+		dense("blk.0.attn_q.weight", 1, &[attention_key]),
+		dense("blk.0.attn_k.weight", 1, &[attention_key]),
+		dense("blk.0.attn_v.weight", 1, &[attention_value]),
+		dense("blk.0.attn_output.weight", 1, &[attention_value]),
+		dense("blk.0.ffn_gate.weight", 1, &[2.0]),
+		dense("blk.0.ffn_up.weight", 1, &[3.0]),
+		dense("blk.0.ffn_down.weight", 1, &[1.0]),
+		dense("output.weight", 1, &[1.0, -1.0]),
+		("ngram.table", vec![32, 4], 8, table),
+		dense("blk.0.ple_key.weight", 64, &[0.01; 64]),
+		dense("blk.0.ple_norm_key.weight", 1, &[1.0]),
+		dense("blk.0.ple_norm_query.weight", 1, &[1.0]),
+		dense("blk.0.ple_value.weight", 64, &[0.02; 64]),
+		dense("blk.0.ple_norm_conv.weight", 1, &[1.0]),
+		dense("blk.0.ple_conv1d.weight", 3, &[0.6, -0.2, 0.1]),
 	];
 	let mut metadata = Vec::new();
 	for (name, value) in [("general.architecture", "llama"), ("tokenizer.ggml.model", "gpt2"), ("tokenizer.ggml.pre", "gpt-2")] {
@@ -166,46 +210,12 @@ fn write_stepper_checkpoint(path: &Path, positions: u32, attention_key: f32, att
 			gguf_text(&mut metadata, value);
 		}
 	}
-	let mut out = b"GGUF".to_vec();
-	out.extend_from_slice(&3u32.to_le_bytes());
-	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
-	out.extend_from_slice(&12u64.to_le_bytes());
-	out.extend(metadata);
-	let mut data = Vec::new();
-	for (name, values) in &tensors {
-		gguf_text(&mut out, name);
-		out.extend_from_slice(&2u32.to_le_bytes());
-		let table = *name == "ngram.table";
-		let columns: u64 = match *name {
-			"ngram.table" => 32,
-			"blk.0.ple_key.weight" | "blk.0.ple_value.weight" => 64,
-			"blk.0.ple_conv1d.weight" => 3,
-			_ => 1,
-		};
-		let rows: u64 = if table { 4 } else { values.len() as u64 / columns };
-		out.extend_from_slice(&columns.to_le_bytes());
-		out.extend_from_slice(&rows.to_le_bytes());
-		out.extend_from_slice(&(if table { 8u32 } else { 0 }).to_le_bytes());
-		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
-		if table {
-			for code in [32i8, 96, -80, 48] {
-				data.extend_from_slice(&0x2400u16.to_le_bytes());
-				data.extend_from_slice(&[code as u8; 32]);
-			}
-		} else {
-			for value in values {
-				data.extend_from_slice(&value.to_le_bytes());
-			}
-		}
-		while data.len() % 32 != 0 {
-			data.push(0);
-		}
-	}
-	while out.len() % 32 != 0 {
-		out.push(0);
-	}
-	out.extend(data);
-	std::fs::write(path, out).expect("cannot write the stepper checkpoint");
+	gguf_text(&mut metadata, "tokenizer.ggml.suppress_tokens");
+	metadata.extend_from_slice(&9u32.to_le_bytes());
+	metadata.extend_from_slice(&4u32.to_le_bytes());
+	metadata.extend_from_slice(&1u64.to_le_bytes());
+	metadata.extend_from_slice(&0u32.to_le_bytes());
+	write_gguf(path, 13, &metadata, &tensors);
 }
 
 /// A model with a feed-forward and an output head large enough for a tensor
@@ -235,36 +245,21 @@ fn write_split_checkpoint(path: &Path, width: usize, hidden: usize, vocabulary: 
 		("blk.0.ffn_down.weight", hidden, width, shift(hidden)),
 		("output.weight", width, vocabulary, shift(width)),
 	];
-	let mut out = b"GGUF".to_vec();
-	out.extend_from_slice(&3u32.to_le_bytes());
-	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
-	out.extend_from_slice(&1u64.to_le_bytes());
-	gguf_text(&mut out, "general.architecture");
-	out.extend_from_slice(&8u32.to_le_bytes());
-	gguf_text(&mut out, "llama");
-	let mut data = Vec::new();
 	let mut state = SEED as u64;
-	for (name, columns, rows, shift) in tensors {
-		gguf_text(&mut out, name);
-		out.extend_from_slice(&2u32.to_le_bytes());
-		out.extend_from_slice(&(columns as u64).to_le_bytes());
-		out.extend_from_slice(&(rows as u64).to_le_bytes());
-		out.extend_from_slice(&8u32.to_le_bytes());
-		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+	let tensors = tensors.map(|(name, columns, rows, shift)| {
+		let mut blocks = Vec::with_capacity(columns * rows / 32 * 34);
 		for _ in 0..columns * rows / 32 {
-			data.extend_from_slice(&((15 - shift) << 10).to_le_bytes());
+			blocks.extend_from_slice(&((15 - shift) << 10).to_le_bytes());
 			for _ in 0..4 {
 				state ^= state << 13;
 				state ^= state >> 7;
 				state ^= state << 17;
-				data.extend(state.to_le_bytes().map(|code| (code as i8).max(-127) as u8));
+				blocks.extend(state.to_le_bytes().map(|code| (code as i8).max(-127) as u8));
 			}
 		}
-		while data.len() % 32 != 0 { data.push(0); }
-	}
-	while out.len() % 32 != 0 { out.push(0); }
-	out.extend(data);
-	std::fs::write(path, out).expect("cannot write the split checkpoint");
+		(name, vec![columns as u64, rows as u64], 8, blocks)
+	});
+	write_gguf(path, 1, &llama_metadata(), &tensors);
 }
 
 /// Decodes the split model greedily on the selected dies, its head bare or
@@ -677,6 +672,15 @@ fn check_dies(report: &mut Report, root: &Path, work: &Path) {
 		format!("exit_code={:?} nodes={:?} shares=[{}] sent={sent} received={received} {}", output.status.code(), tables.each_ref().map(|table| table.lines().count().saturating_sub(1)), shares.join(" "), stopped(&output)));
 }
 
+/// Metadata that names the llama tensor conventions.
+fn llama_metadata() -> Vec<u8> {
+	let mut metadata = Vec::new();
+	gguf_text(&mut metadata, "general.architecture");
+	metadata.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut metadata, "llama");
+	metadata
+}
+
 /// A three-channel identity projection makes the affine normalization's output directly observable.
 fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 	let mut tensors = vec![
@@ -690,29 +694,11 @@ fn write_layer_norm_checkpoint(path: &Path, scale: bool, shift: bool) {
 
 /// Writes fp32 tensors, each with its GGUF dimensions, as a llama checkpoint.
 fn write_dense_checkpoint(path: &Path, tensors: Vec<(&str, Vec<u64>, Vec<f32>)>) {
-	let mut out = b"GGUF".to_vec();
-	out.extend_from_slice(&3u32.to_le_bytes());
-	out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
-	out.extend_from_slice(&2u64.to_le_bytes());
-	gguf_text(&mut out, "general.architecture");
-	out.extend_from_slice(&8u32.to_le_bytes());
-	gguf_text(&mut out, "llama");
-	gguf_text(&mut out, "llama.attention.layer_norm_epsilon");
-	out.extend_from_slice(&12u32.to_le_bytes());
-	out.extend_from_slice(&0.25f64.to_le_bytes());
-	let mut data = Vec::new();
-	for (name, shape, values) in tensors {
-		gguf_text(&mut out, name);
-		out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
-		for dimension in shape { out.extend_from_slice(&dimension.to_le_bytes()); }
-		out.extend_from_slice(&0u32.to_le_bytes());
-		out.extend_from_slice(&(data.len() as u64).to_le_bytes());
-		for value in values { data.extend_from_slice(&value.to_le_bytes()); }
-		while data.len() % 32 != 0 { data.push(0); }
-	}
-	while out.len() % 32 != 0 { out.push(0); }
-	out.extend(data);
-	std::fs::write(path, out).expect("cannot write the dense checkpoint");
+	let mut metadata = llama_metadata();
+	gguf_text(&mut metadata, "llama.attention.layer_norm_epsilon");
+	metadata.extend_from_slice(&12u32.to_le_bytes());
+	metadata.extend_from_slice(&0.25f64.to_le_bytes());
+	write_gguf(path, 2, &metadata, &tensors.into_iter().map(|(name, shape, values)| (name, shape, 0, fp32_bytes(&values))).collect::<Vec<_>>());
 }
 
 /// Four value heads over two key heads. A GGUF repeats its key heads as a whole,
@@ -876,6 +862,40 @@ fn check_short_projection(report: &mut Report, work: &Path) {
 	);
 }
 
+/// Uniform scores make a sliding layer the mean of the values its window holds, so every logit is arithmetic.
+/// With `train` the same layer is trained over a longer sequence, which the reverse pass refuses.
+fn check_attention_window(report: &mut Report, work: &Path, train: bool) {
+	let path = work.join("attention-window.gguf");
+	write_stepper_checkpoint(&path, 8, 0.0, 1.0);
+	let path = path.to_str().expect("the window checkpoint path is not UTF-8");
+	let model = |window| recipe.model().no(bias).embed(2, 1).fp(32).res([attn(1).fp(32).kv(1).fp(16).window(window)]).fp(32).layer(2).fp(32);
+	if train {
+		let table = work.join("attention-window.csv");
+		std::fs::write(&table, "token_0,token_1,token_2,next_0,next_1\n0,1,0,1,0\n1,0,1,0,1\n").expect("cannot write the window dataset");
+		let data = recipe.data([path, table.to_str().expect("the window dataset path is not UTF-8")]).target(["next_0", "next_1"]);
+		recipe.train().seed(SEED).lr(RATE).epochs(1).run(&model(2).last().loss(mse), &data);
+		return;
+	}
+	let file = recipe.gguf(path);
+	let ids = [1_u32, 1, 1, 0, 0, 1, 0, 1];
+	for window in [0_usize, 1, 3, 8] {
+		let placed = file.place(&model(window), ids.len(), &[]);
+		// The residual adds the last value to the mean. A result that is no number orders above every error.
+		let error = |got: Vec<f64>, count: usize| {
+			let seen = &ids[if window == 0 { 0 } else { count.saturating_sub(window) }..count];
+			let output = seen.iter().map(|id| f64::from(*id) + 1.0).sum::<f64>() / seen.len() as f64 + f64::from(ids[count - 1]) + 1.0;
+			assert_eq!(got.len(), 2, "the window model has two logits");
+			[(got[0] - output).abs(), (got[1] + output).abs()].into_iter().max_by(f64::total_cmp).unwrap()
+		};
+		let mut errors = (1..=ids.len()).map(|count| error(placed.prefill(&ids[..count]), count)).collect::<Vec<_>>();
+		placed.prefill(&ids[..1]);
+		errors.extend((2..=ids.len()).map(|count| error(placed.step(ids[count - 1]), count)));
+		let worst = errors.into_iter().max_by(f64::total_cmp).unwrap();
+		report.record("attention_window", worst < 1e-6, format!("window={window} positions={} worst_abs_err={worst:.9} tolerance=0.000001", ids.len()));
+		assert!(worst < 1e-6, "a window of {window} positions gave another mean: {worst}");
+	}
+}
+
 /// Compare a public GPT-2 GGUF with teacher-forced CPU logits from llama.cpp b10705.
 /// The reference stores GPTNORM1, four u32 counts (prompt, sequence, vocabulary,
 /// steps), sequence u32 token IDs, then step-major fp32 logits, all little-endian.
@@ -1010,6 +1030,384 @@ fn check_logit_comparison(report: &mut Report, work: &Path, data: &Data, stepped
 	}
 }
 
+/// Opens a CSV file whose last column is the target.
+fn dataset(path: &Path) -> Data {
+	recipe.data(path.to_str().expect("dataset path is not UTF-8")).target("target")
+}
+
+/// Writes `rows` rows of `columns` inputs, each with the target its inputs give.
+fn write_dataset(path: &Path, rows: usize, columns: usize, value: impl Fn(usize, usize) -> f64, target: impl Fn(&[f64]) -> f64) {
+	let mut csv = (0..columns).map(|column| format!("x{column},")).collect::<String>() + "target\n";
+	for row in 0..rows {
+		let inputs = (0..columns).map(|column| value(row, column)).collect::<Vec<_>>();
+		csv.extend(inputs.iter().map(|input| format!("{input},")));
+		csv.push_str(&format!("{}\n", target(&inputs)));
+	}
+	std::fs::write(path, csv).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+}
+
+/// `features.csv`: the target is the mean of one whole integer block of inputs.
+const FEATURES: usize = 32;
+const FEATURE_ROWS: usize = 64;
+fn feature(row: usize, column: usize) -> f64 { ((row * (column * 2 + 1) + column) % 31) as f64 / 32.0 - 0.5 }
+fn mean(values: &[f64]) -> f64 { values.iter().sum::<f64>() / values.len() as f64 }
+/// The distance between the largest and the smallest target of `features.csv`.
+fn feature_spread() -> f64 {
+	let targets = sorted((0..FEATURE_ROWS).map(|row| mean(&(0..FEATURES).map(|column| feature(row, column)).collect::<Vec<_>>())));
+	targets[FEATURE_ROWS - 1] - targets[0]
+}
+
+/// The values of every line a saved bundle names `field`.
+fn bundle_field(bundle: &Path, field: &str) -> Vec<String> {
+	let document = std::fs::read_to_string(bundle).unwrap_or_else(|error| panic!("cannot read {}: {error}", bundle.display()));
+	document.lines().filter_map(|line| line.trim().strip_prefix(field)?.strip_prefix(' ')).map(str::to_owned).collect()
+}
+
+/// Trains one epoch into a new bundle. An existing bundle would stay when its loss is lower.
+fn save_first_epoch(model: &Model, data: &Data, bundle: &Path) -> TrainingReport {
+	if bundle.exists() { std::fs::remove_file(bundle).expect("cannot remove an earlier bundle"); }
+	recipe.train().seed(SEED).epochs(1).save(bundle).run(model, data)
+}
+
+/// The gradient of a bundle saved after one epoch, tensor by tensor. The optimizer's
+/// first moment is then the gradient times one constant, in the accumulator's precision.
+fn saved_gradient(bundle: &Path) -> Vec<Vec<f64>> {
+	let mut moments = bundle_field(bundle, "moments").iter().flat_map(|line| line.split_whitespace()).map(|value| value.parse::<f64>().expect("a saved moment is not a number")).collect::<Vec<_>>();
+	let gradient = bundle_field(bundle, "tensor").iter().map(|tensor| {
+		let count = tensor.split(' ').nth(1).and_then(|count| count.parse::<usize>().ok()).expect("a saved tensor names no count");
+		moments.drain(..count).collect::<Vec<_>>()
+	}).collect::<Vec<_>>();
+	assert!(moments.is_empty(), "the saved moments do not cover the saved tensors");
+	gradient
+}
+
+/// The largest relative error among the tensors of a gradient. An absent or non-finite gradient is infinitely wrong.
+fn gradient_error(got: &[Vec<f64>], want: &[Vec<f64>]) -> f64 {
+	assert_eq!(got.len(), want.len(), "the gradients do not cover the same tensors");
+	let length = |values: &mut dyn Iterator<Item = f64>| values.map(|value| value * value).sum::<f64>().sqrt();
+	got.iter().zip(want).map(|(got, want)| {
+		let error = length(&mut got.iter().zip(want).map(|(got, want)| got - want)) / length(&mut want.iter().copied());
+		if error.is_finite() { error } else { f64::INFINITY }
+	}).fold(0.0, f64::max)
+}
+
+/// Runs one contract in a process of its own, because a precision table, a device
+/// selection, a recorded reference and a refusal each hold for a whole process.
+fn run_contract(name: &str, environment: &[(&str, &str)]) -> std::process::Output {
+	std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"))
+		.args(["--contract", name]).envs(environment.iter().copied()).output().expect("cannot execute a contract")
+}
+
+/// Records whether a contract was refused for `reason`.
+fn check_refusal(report: &mut Report, name: &'static str, contract: &str, environment: &[(&str, &str)], reason: &str) {
+	let output = run_contract(contract, environment);
+	let stderr = String::from_utf8_lossy(&output.stderr);
+	let line = stderr.lines().find(|line| line.contains(reason));
+	report.record(name, !output.status.success() && line.is_some(), format!("{} {}", output.status, line.unwrap_or_else(|| stderr.trim())));
+}
+
+/// Every precision suffix of an attention block, with the suffix `changed` names in another format.
+fn suffix_model(changed: &str) -> Model {
+	let bits = |suffix: &str, saved: u8, other: u8| if suffix == changed { other } else { saved };
+	let attention = recipe.model().layer(FEATURES).fp(32).attn(1).int(bits("attn", 8, 16)).kv(1);
+	let attention = if changed == "kv" { attention.fp(16) } else { attention.bf(16) };
+	attention.qk(rms).fp(bits("qk", 16, 32)).rope(neox, FEATURES, 10000.0).fp(bits("rope", 32, 16)).last().layer(1).fp(32).loss(mse)
+}
+
+/// The two-token model whose logits the scoring and reference checks read.
+fn score_model() -> Model { recipe.model().no(bias).embed(2, 1).fp(64).layer(2).fp(64).scale(100.0).fp(64) }
+
+fn train_integer(bits: u8, data: &Data, bundle: &Path) -> TrainingReport {
+	recipe.train().seed(SEED).lr(0.01).stop(0.0).epochs(100).save(bundle).run(&recipe.model().no(bias).layer(1).int(bits).loss(mse), data)
+}
+
+/// The body of one `run_contract` process.
+fn contract(name: &str, root: &Path, work: &Path) {
+	let linear = || dataset(&root.join("data/linear.csv"));
+	let features = || dataset(&work.join("features.csv"));
+	match name {
+		"narrow" => {
+			let work = work.join("narrow");
+			std::fs::create_dir_all(&work).expect("cannot create the contract's work directory");
+			let mut report = Report { checks: Vec::new() };
+			check_narrow(&mut report, root, &work);
+			assert!(report.checks.iter().all(|check| check.passed), "a narrow check failed");
+		}
+		"fp8" => { recipe.train().epochs(1).run(&recipe.model().layer(1).fp(8).loss(mse), &linear()); }
+		"profile" => { recipe.train().seed(SEED).epochs(1).resume(work.join("linear.ogdl")).run(&recipe.model().layer(1).fp(PRECISION_BITS).loss(mse), &linear()); }
+		"train" => println!("final_loss={}", train_integer(16, &features(), &work.join("train.ogdl")).final_loss()),
+		"reference" => {
+			let file = Gguf::open(&work.join("stepper.gguf")).expect("cannot open the stepper checkpoint");
+			file.place(&score_model(), 8, &[]).decode(&[0], &mut recipe.sampler().temperature(0.0), &[], REFERENCE_STEPS);
+		}
+		"sharded-fp16" | "sharded-bf16" => {
+			let at = |model: Model| if name.ends_with("bf16") { model.bf(16) } else { model.fp(16) };
+			let model = at(at(recipe.model().no(bias).layer(SHARD_WIDTH)).layer(1)).loss(mse);
+			let trained = save_first_epoch(&model, &features(), &shard_bundle(work, name, selected_devices().len()));
+			println!("trained on {}", trained.memory.iter().filter(|line| !line.contains("memory: input 0 bytes")).count());
+		}
+		_ => {
+			let changed = name.strip_prefix("suffix-").unwrap_or_else(|| panic!("unknown contract {name}"));
+			recipe.train().seed(SEED).epochs(1).resume(work.join("attention-suffix.ogdl")).run(&suffix_model(changed), &features());
+		}
+	}
+}
+
+/// Trains `y = 3x + 7` in fp16 and bf16 over `small.csv`, whose gradients sit near the
+/// bottom of the fp16 range, and over inputs scaled by `LARGE_SCALE`, whose gradients
+/// pass its top. Each fit must reach the closed form, and its bundle must
+/// resume from the loss the run reported. `stop(0.0)` saves once, after the last epoch.
+fn check_narrow(report: &mut Report, root: &Path, work: &Path) {
+	let large = work.join("large.csv");
+	write_dataset(&large, LINEAR_ROWS, 1, |row, _| (row as f64 - 64.0) / 8.0 * LARGE_SCALE, |inputs| LINEAR_SLOPE * inputs[0] + LINEAR_INTERCEPT);
+	let (small, large) = (dataset(&root.join("data/small.csv")), dataset(&large));
+	let small_targets = linear_targets().into_iter().map(|value| value * NARROW_SCALE).collect::<Vec<_>>();
+	let large_targets = linear_targets().into_iter().map(|value| (value - LINEAR_INTERCEPT) * LARGE_SCALE + LINEAR_INTERCEPT).collect::<Vec<_>>();
+	for (name, model, data, targets, scale) in [
+		("narrow_fp16", recipe.model().layer(1).fp(16), &small, &small_targets, NARROW_SCALE),
+		("narrow_bf16", recipe.model().layer(1).bf(16), &small, &small_targets, NARROW_SCALE),
+		("large_fp16", recipe.model().layer(1).fp(16), &large, &large_targets, LARGE_SCALE),
+		("large_bf16", recipe.model().layer(1).bf(16), &large, &large_targets, LARGE_SCALE),
+	] {
+		let (model, saved) = (model.loss(mse), work.join(format!("{name}.ogdl")));
+		let run = recipe.train().seed(SEED).lr(RATE).stop(0.0).epochs(EPOCHS).save(&saved).run(&model, data);
+		let worst = worst_absolute(&sorted(run.predictions().iter().copied()), targets) / scale;
+		let resumed = recipe.train().seed(SEED).lr(RATE).epochs(1).resume(&saved).run(&model, data);
+		let resumes = (resumed.initial_loss() - run.final_loss()).abs() <= 1e-6 * run.final_loss();
+		let double = run.formats.iter().any(|line| line.contains("accumulator fp64"));
+		report.record(name, worst <= NARROW_TOLERANCE && resumes, format!("worst_abs_err_in_y={worst:.9} tolerance={NARROW_TOLERANCE} resumes={resumes} fp64_accumulator={double} final_loss={:.9e} resume_initial_loss={:.9e}", run.final_loss(), resumed.initial_loss()));
+	}
+}
+
+/// Repeats the narrow checks with the fp64 accumulator of `check64`. Each fit must
+/// also end no worse than twice the loss the fp32 accumulator reached.
+fn check_double_accumulator(report: &mut Report) {
+	let output = run_contract("narrow", &[("RECIPE_CONFIG", "check64")]);
+	let stdout = String::from_utf8_lossy(&output.stdout);
+	let loss = |detail: &str| detail.split_whitespace().find_map(|field| field.strip_prefix("final_loss=")?.parse::<f64>().ok());
+	let compared = report.checks.iter().filter(|check| check.name.starts_with("narrow_") || check.name.starts_with("large_")).map(|check| {
+		let double = stdout.lines().find(|line| line.starts_with(&format!("check {} PASS ", check.name)) && line.contains("fp64_accumulator=true")).and_then(loss);
+		(check.name, double, loss(&check.detail))
+	}).collect::<Vec<_>>();
+	let holds = compared.len() == 4 && compared.iter().all(|(_, double, single)| double.zip(*single).is_some_and(|(double, single)| double <= 2.0 * single));
+	report.record("double_accumulator", output.status.success() && holds, format!("{} fp64_and_fp32_accumulator_losses={compared:?}", output.status));
+}
+
+/// One model family in one format. The final scale runs in fp32 and leaves every
+/// sample's derivative below the smallest fp16 number.
+fn sequence_model(family: &str, format: &str) -> Model {
+	let at = |block: Block| match format { "bf16" => block.bf(16), "fp16" => block.fp(16), _ => block.fp(32) };
+	let model = match family {
+		"attention" => recipe.model().block(at(layer(4))).block(at(res([at(at(at(attn_heads(1)).kv(1)) * at(at(layer(4)).sigmoid()))]))).last(),
+		"rnn" => recipe.model().block(at(rnn(4))).last(),
+		"gru" => recipe.model().block(at(gru(4))).last(),
+		"lstm" => recipe.model().block(at(lstm(4))).last(),
+		"normalization" => recipe.model().block(at(at(layer(32)).norm(rms))),
+		_ => panic!("unknown model family {family}"),
+	};
+	model.block(at(layer(1))).scale(NARROW_SCALE).fp(32).loss(mse)
+}
+
+/// The backward passes of attention with a gate, of recurrences with 1, 3 and 4 gates,
+/// and of normalization: the first gradient of every tensor follows the fp32 gradient,
+/// and training reaches a lowest loss near that of the fp32 run.
+fn check_narrow_backward(report: &mut Report, work: &Path) {
+	let path = work.join("sequence.csv");
+	write_dataset(&path, 256, 4, |row, column| (row >> (2 * column) & 3) as f64 / 2.0 - 0.75, |inputs| inputs.iter().sum::<f64>() * NARROW_SCALE);
+	let data = dataset(&path);
+	for (family, checks) in [
+		("attention", &[("attention_backward_fp16", "fp16"), ("attention_backward_bf16", "bf16")][..]),
+		("rnn", &[("one_gate_backward_fp16", "fp16"), ("one_gate_backward_bf16", "bf16")][..]),
+		("gru", &[("three_gate_backward_fp16", "fp16"), ("three_gate_backward_bf16", "bf16")][..]),
+		("lstm", &[("four_gate_backward_fp16", "fp16"), ("four_gate_backward_bf16", "bf16")][..]),
+		("normalization", &[("normalization_backward_fp16", "fp16")][..]),
+	] {
+		let measure = |format: &str| {
+			let (model, bundle) = (sequence_model(family, format), work.join(format!("{family}-{format}.ogdl")));
+			save_first_epoch(&model, &data, &bundle);
+			let trained = recipe.train().seed(SEED).lr(0.02).stop(0.0).epochs(400).run(&model, &data);
+			assert!(trained.final_loss().is_finite(), "{family} training in {format} ends without a finite loss");
+			let lowest = trained.loss.iter().flatten().copied().fold(trained.final_loss(), f64::min);
+			(saved_gradient(&bundle), lowest / trained.initial_loss())
+		};
+		let (gradient, remaining) = measure("fp32");
+		for &(name, format) in checks {
+			let (narrow_gradient, narrow_remaining) = measure(format);
+			let error = gradient_error(&narrow_gradient, &gradient);
+			let bound = (REMAINING_FACTOR * remaining).max(REMAINING_FLOOR);
+			report.record(name, error <= GRADIENT_TOLERANCE && remaining <= 0.5 && narrow_remaining <= bound,
+				format!("gradient_error={error:.9} tolerance={GRADIENT_TOLERANCE} remaining_loss={narrow_remaining:.9} bound={bound:.9} fp32_remaining_loss={remaining:.9}"));
+		}
+	}
+}
+
+/// Integer layers train, are saved in the one block layout of their width, and
+/// predict from it. A table without `train` trains them in fp32.
+fn check_integer_storage(report: &mut Report, work: &Path, int4: bool) {
+	let data = dataset(&work.join("features.csv"));
+	let bound = 0.1 * feature_spread();
+	for (name, bits, bytes) in [("integer_storage_int4", 4, 20), ("integer_storage_int8", 8, 34), ("integer_storage_int16", 16, 34), ("integer_storage_int32", 32, 34)] {
+		if bits == 4 && !int4 {
+			println!("check {name} SKIP this device has no int4 instruction");
+			continue;
+		}
+		let bundle = work.join(format!("{name}.ogdl"));
+		let run = train_integer(bits, &data, &bundle);
+		let stored = bundle_field(&bundle, "tensor").iter().map(|tensor| tensor.rsplit(' ').next().map_or(0, str::len) / 2).collect::<Vec<_>>();
+		let rows = (0..4).map(|row| (0..FEATURES).map(|column| feature(row, column)).collect::<Vec<_>>()).collect::<Vec<_>>();
+		let worst = worst_absolute(&rows.iter().map(|row| recipe.predict(&bundle, row)[0]).collect::<Vec<_>>(), &rows.iter().map(|row| mean(row)).collect::<Vec<_>>());
+		report.record(name, run.final_loss() < run.initial_loss() && stored == [bytes] && worst <= bound,
+			format!("stored_bytes={stored:?} expected_bytes={bytes} worst_abs_err={worst:.9} bound={bound:.9} initial_loss={:.9e} final_loss={:.9e}", run.initial_loss(), run.final_loss()));
+		if bits == 16 {
+			let output = run_contract("train", &[("RECIPE_CONFIG", "stored")]);
+			let stdout = String::from_utf8_lossy(&output.stdout);
+			let default = stdout.lines().find_map(|line| line.strip_prefix("final_loss=")?.parse::<f64>().ok());
+			report.record("integer_training_defaults_to_fp32", output.status.success() && default == Some(run.final_loss()), format!("{} final_loss={default:?} with_train_fp32={}", output.status, run.final_loss()));
+		}
+	}
+}
+
+/// A q4_0 tensor bound to an int4 layer: both layouts hold the weights exactly, and the
+/// inputs are whole steps of an int8 activation, so the dot product has one value.
+fn check_quantized_source(report: &mut Report, work: &Path) {
+	let path = work.join("quantized.gguf");
+	// Half a unit for each code. Byte `i` holds weight `i` low and weight `i + 16` high.
+	let mut block = 0x3800u16.to_le_bytes().to_vec();
+	block.extend((0u8..16).map(|index| index | (15 - index) << 4));
+	write_gguf(&path, 1, &llama_metadata(), &[("source.weight", vec![32, 1], 2, block)]);
+	let weight = |index: usize| {
+		let code = if index < 16 { index as f64 } else { 31.0 - index as f64 };
+		(code - 8.0) * 0.5
+	};
+	let inputs = (0..32).map(|index| 127.0 - 8.0 * index as f64).collect::<Vec<_>>();
+	let want = inputs.iter().enumerate().map(|(index, input)| input * weight(index)).sum::<f64>();
+	let file = Gguf::open(&path).expect("cannot open the quantized checkpoint");
+	let got = file.infer(&recipe.model().no(bias).layer(1).int(4), &file.plan().named(&file, "source.weight"), &inputs, 32);
+	let worst = worst_absolute(&got, &[want]);
+	report.record("quantized_source_conversion", worst <= 1e-5, format!("produced={got:?} expected={want} tolerance=0.00001"));
+}
+
+/// Two positions of one attention head behind identity projections. The llama layout
+/// turns neighbouring channels: base 4 gives the two pairs 1 and 1/2 radian for each
+/// position, and the stored factors 1 and 2 divide those.
+fn check_rope_factors(report: &mut Report, work: &Path) {
+	let path = work.join("rope-factors.gguf");
+	let (first, last) = ([2.0f32, 1.0, -1.0, 1.0], [1.0f32, 2.0, 1.0, -1.0]);
+	let rows = [first, last, [0.0; 4], [0.0; 4]].concat();
+	let identity = (0..16).map(|index| if index % 5 == 0 { 1.0 } else { 0.0 }).collect::<Vec<f32>>();
+	write_dense_checkpoint(&path, vec![
+		("token_embd.weight", vec![4, 4], rows),
+		("blk.0.attn_q.weight", vec![4, 4], identity.clone()),
+		("blk.0.attn_k.weight", vec![4, 4], identity.clone()),
+		("blk.0.attn_v.weight", vec![4, 4], identity.clone()),
+		("blk.0.attn_output.weight", vec![4, 4], identity.clone()),
+		("output.weight", vec![4, 4], identity),
+		("rope_freqs.weight", vec![2], vec![1.0, 2.0]),
+	]);
+	let attention = attn(1).fp(32).kv(1).fp(32).rope(neox, 4, 4.0).fp(32);
+	let model = recipe.model().no(bias).embed(4, 4).fp(32).res([attention]).fp(32).layer(4).fp(32);
+	let got = Gguf::open(&path).expect("cannot open the rotary checkpoint").place(&model, 2, &[]).infer(&[0.0, 1.0]);
+	let (first, last) = (first.map(f64::from), last.map(f64::from));
+	let expected = |angles: [f64; 2]| {
+		let mut query = last;
+		for (pair, angle) in angles.into_iter().enumerate() {
+			let (left, right) = (last[2 * pair], last[2 * pair + 1]);
+			(query[2 * pair], query[2 * pair + 1]) = (left * angle.cos() - right * angle.sin(), right * angle.cos() + left * angle.sin());
+		}
+		// The first position is not turned, and the last key turns with the query.
+		let score = |key: [f64; 4]| query.iter().zip(key).map(|(query, key)| query * key).sum::<f64>() / 2.0;
+		let share = 1.0 / (1.0 + (score(query) - score(first)).exp());
+		(0..4).map(|channel| last[channel] + share * first[channel] + (1.0 - share) * last[channel]).collect::<Vec<_>>()
+	};
+	let want = expected([1.0, 0.25]);
+	let worst = worst_absolute(&got, &want);
+	report.record("proportional_rope_factors", worst <= 1e-5, format!("worst_abs_err={worst:.9} tolerance=0.00001 without_factors={:.9}", worst_absolute(&expected([1.0, 0.5]), &want)));
+}
+
+/// A bundle keeps the precision of every attention suffix: it resumes under the same
+/// suffixes, and a model that differs in one of them does not overwrite it.
+fn check_attention_suffixes(report: &mut Report, work: &Path) {
+	let (data, bundle, spread) = (dataset(&work.join("features.csv")), work.join("attention-suffix.ogdl"), feature_spread());
+	let trained = recipe.train().seed(SEED).lr(0.01).stop(0.0).epochs(60).save(&bundle).run(&suffix_model(""), &data);
+	let resumed = recipe.train().seed(SEED).epochs(1).resume(&bundle).run(&suffix_model(""), &data);
+	let moved = worst_absolute(trained.initial_predictions(), trained.predictions()) / spread;
+	let drift = worst_absolute(resumed.initial_predictions(), trained.predictions()) / spread;
+	report.record("attention_suffix_resume", trained.final_loss() < trained.initial_loss() && moved >= 5.0 * SUFFIX_DRIFT && drift <= SUFFIX_DRIFT,
+		format!("drift_of_spread={drift:.9} tolerance={SUFFIX_DRIFT} trained_change_of_spread={moved:.9} final_loss={:.9e} resume_initial_loss={:.9e}", trained.final_loss(), resumed.initial_loss()));
+	for (name, changed) in [("attention_suffix_attn_refused", "suffix-attn"), ("attention_suffix_kv_refused", "suffix-kv"), ("attention_suffix_qk_refused", "suffix-qk"), ("attention_suffix_rope_refused", "suffix-rope")] {
+		check_refusal(report, name, changed, &[], "model mismatch not overwritten");
+	}
+}
+
+/// The table's tolerance decides a comparison with a recorded decode: a shift inside it
+/// passes, one outside it fails the run, and an exact profile on the processor accepts none.
+fn check_reference_policy(report: &mut Report, work: &Path, cpu: bool) {
+	let (recorded, shifted) = (work.join("recorded.bin"), work.join("shifted.bin"));
+	let text = |path: &PathBuf| path.to_str().expect("reference path is not UTF-8").to_owned();
+	for (name, table, shift, refusal) in [
+		("reference_repeats", "recipe", 0.0, None),
+		("reference_inside_tolerance", "recipe", 0.0005, None),
+		("reference_outside_tolerance", "recipe", 0.01, Some("exceeds tolerance")),
+		("reference_exact_profile", "llamacpp", 0.0005, cpu.then_some("(exact profile)")),
+	] {
+		let recording = run_contract("reference", &[("RECIPE_CONFIG", table), ("RECIPE_REFERENCE_WRITE", text(&recorded).as_str())]);
+		assert!(recording.status.success(), "cannot record a reference: {}", String::from_utf8_lossy(&recording.stderr));
+		let mut bytes = std::fs::read(&recorded).expect("the recorded reference is absent");
+		// 24 bytes of header and 12 of step label precede the logits. Id 0 is suppressed, so id 1 stays the winner.
+		let logit = 24 + 12 + 8..24 + 12 + 16;
+		let value = f64::from_le_bytes(bytes[logit.clone()].try_into().unwrap()) + shift;
+		bytes[logit].copy_from_slice(&value.to_le_bytes());
+		std::fs::write(&shifted, bytes).expect("cannot write the shifted reference");
+		let output = run_contract("reference", &[("RECIPE_CONFIG", table), ("RECIPE_REFERENCE", text(&shifted).as_str())]);
+		let stderr = String::from_utf8_lossy(&output.stderr);
+		let compared = stderr.contains(&format!("{REFERENCE_STEPS} steps compared"));
+		let passed = match refusal {
+			Some(reason) => !output.status.success() && stderr.contains(reason) && stderr.contains("reference logits comparison failed"),
+			None => output.status.success(),
+		};
+		report.record(name, compared && passed, format!("table={table} shift={shift} {} {}", output.status, stderr.lines().filter(|line| line.starts_with("reference: ")).collect::<Vec<_>>().join("; ")));
+	}
+}
+
+fn selected_devices() -> Vec<String> {
+	std::env::var("RECIPE_DEVICE").map_or_else(|_| Vec::new(), |selection| device_names(&selection).expect("invalid device selection"))
+}
+
+fn shard_bundle(work: &Path, name: &str, devices: usize) -> PathBuf { work.join(format!("{name}-{devices}.ogdl")) }
+
+/// Wide enough that the automatic placement expects a gain from a second device.
+const SHARD_WIDTH: usize = 2048;
+
+/// Two devices that share the rows compute the gradient one device computes over all of
+/// them. The processor plays both when the selection names no other device.
+fn check_sharded_training(report: &mut Report, work: &Path) {
+	let mut devices = selected_devices();
+	if devices.len() < 2 && devices.iter().all(|device| device.ends_with("cpu")) { devices = vec!["cpu".to_owned(); 2]; }
+	let selection = devices.join(".");
+	write_features(work);
+	for (name, sharded) in [("sharded_fp16", "sharded-fp16"), ("sharded_bf16", "sharded-bf16")] {
+		if devices.len() < 2 {
+			println!("check {name} SKIP one selected device");
+			continue;
+		}
+		let runs = [run_contract(sharded, &[("RECIPE_DEVICE", devices[0].as_str())]), run_contract(sharded, &[("RECIPE_DEVICE", selection.as_str())])];
+		if let Some(failed) = runs.iter().find(|run| !run.status.success()) {
+			report.record(name, false, format!("{} {}", failed.status, String::from_utf8_lossy(&failed.stderr).trim()));
+			continue;
+		}
+		let trained = String::from_utf8_lossy(&runs[1].stdout).trim().to_owned();
+		if trained != format!("trained on {}", devices.len()) {
+			println!("check {name} SKIP the automatic placement {trained} of {} devices; build with multi-device = true", devices.len());
+			continue;
+		}
+		let [single, shared] = [1, devices.len()].map(|count| saved_gradient(&shard_bundle(work, sharded, count)));
+		let error = gradient_error(&shared, &single);
+		report.record(name, error <= 2e-5, format!("devices={selection} {trained} gradient_values={} gradient_error={error:.9} tolerance=0.00002", single.iter().map(Vec::len).sum::<usize>()));
+	}
+}
+
+fn write_features(work: &Path) { write_dataset(&work.join("features.csv"), FEATURE_ROWS, FEATURES, feature, mean); }
+
 fn main() {
 	let root = PathBuf::from(environment("RECIPE_SUITE_ROOT"));
 	let work = PathBuf::from(environment("RECIPE_SUITE_WORK"));
@@ -1033,19 +1431,24 @@ fn main() {
 		println!("DECODE STATE PASS executed={}", report.checks.len());
 		return;
 	}
+	if let Some(name) = std::env::args().skip_while(|argument| argument != "--contract").nth(1) { return contract(&name, &root, &work); }
 	let linear_source = root.join("data/linear.csv");
 	let multi_source = root.join("data/multi.csv");
 	let mut report = Report { checks: Vec::new() };
 	if std::env::var("RECIPE_SUITE_GROUP").as_deref() == Ok("decode-dies") { return decode_dies(&work); }
 	// Select the LayerNorm group while keeping the checks on the public API.
-	if let Ok(group) = std::env::var("RECIPE_SUITE_GROUP") && matches!(group.as_str(), "layer-norm" | "gpt2") {
-		if group == "layer-norm" { check_layer_norm(&mut report, &work); }
-		else { assert!(std::env::var_os("RECIPE_LAYER_NORM_GGUF").is_some(), "the GPT-2 group requires RECIPE_LAYER_NORM_GGUF"); }
+	if let Ok(group) = std::env::var("RECIPE_SUITE_GROUP") && matches!(group.as_str(), "layer-norm" | "gpt2" | "sharded") {
+		match group.as_str() {
+			"layer-norm" => check_layer_norm(&mut report, &work),
+			"sharded" => check_sharded_training(&mut report, &work),
+			_ => assert!(std::env::var_os("RECIPE_LAYER_NORM_GGUF").is_some(), "the GPT-2 group requires RECIPE_LAYER_NORM_GGUF"),
+		}
 		check_gpt2_layer_norm(&mut report);
 		let failed = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect::<Vec<_>>();
-		write_document(&evidence, &format!("{{\"schema\":\"recipe-layer-norm/1\",\"executed\":{},\"failed\":{}}}", report.checks.len(), failed.len()));
-		assert!(failed.is_empty(), "layer normalization checks failed: {failed:?}");
-		println!("LAYER NORM PASS executed={}", report.checks.len());
+		write_document(&evidence, &format!("{{\"schema\":\"recipe-{group}/1\",\"executed\":{},\"failed\":{}}}", report.checks.len(), failed.len()));
+		assert!(failed.is_empty(), "{group} checks failed: {failed:?}");
+		assert!(!report.checks.is_empty(), "no {group} check ran");
+		println!("{group} PASS executed={}", report.checks.len());
 		return;
 	}
 	if std::env::args().any(|argument| argument == "--split") {
@@ -1064,7 +1467,10 @@ fn main() {
 		println!("DIES PASS executed={}", report.checks.len());
 		return;
 	}
-	script_dependencies(&work, &mut report);
+	if let Some(mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention-window" | "--attention-window-train")) {
+		check_attention_window(&mut report, &work, mode == "--attention-window-train");
+		return;
+	}
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
@@ -1101,7 +1507,14 @@ fn main() {
 		}
 		return;
 	}
+	script_dependencies(&work, &mut report);
+	let refused = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--attention-window-train").output().expect("cannot execute the window training check");
+	let refusal = String::from_utf8_lossy(&refused.stderr);
+	let reason = refusal.lines().find(|line| line.contains("attention sliding window is 2, but this graph has 3 positions; the reverse pass has no sliding mask"));
+	report.record("attention_window_training_refused", !refused.status.success() && reason.is_some(), reason.unwrap_or(&refusal).trim().to_owned());
 	for (mode, config, name) in [
+		("--attention-window", None, "attention_window"),
+		("--attention-window", Some("llamacpp"), "attention_online_window"),
 		("--attention", None, "attention_fp16_kv_wide_sum"),
 		("--attention-rescale", None, "attention_fp16_kv_wide_rescale"),
 		("--attention", Some("llamacpp"), "attention_online_fp16_kv_wide_sum"),
@@ -1218,29 +1631,16 @@ fn main() {
 	report.record("inference_closed_form", inference_worst <= CLOSED_FORM_TOLERANCE, format!("worst_abs_err={inference_worst:.9} tolerance={CLOSED_FORM_TOLERANCE}"));
 	report.record("inference_is_read_only", after == resumed_bytes, format!("bundle_bytes_before={} bundle_bytes_after={}", resumed_bytes.len(), after.len()));
 
-	// 7. Narrow precisions: gradients near the bottom of the fp16 range must
-	//    survive, and a saved bundle must resume from exactly the state it left,
-	//    at every precision family the bundle stores.
-	let small_source = root.join("data/small.csv");
-	let small = recipe.data(small_source.to_str().expect("small path is not UTF-8")).target("target");
-	let narrow = [
-		("narrow_fp16", recipe.model().layer(1).fp(16).loss(mse)),
-		("narrow_bf16", recipe.model().layer(1).bf(16).loss(mse)),
-	];
-	for (name, narrow_model) in &narrow {
-		let saved = work.join(format!("{name}.ogdl"));
-		let run = recipe.train().seed(SEED).lr(RATE).epochs(EPOCHS).save(&saved).run(narrow_model, &small);
-		let worst = worst_absolute(&sorted(run.predictions().iter().copied()), &sorted(small_targets())) / NARROW_SCALE;
-		let resumed = recipe.train().seed(SEED).lr(RATE).epochs(10).resume(&saved).save(&saved).run(narrow_model, &small);
-		let resumes = resumed.initial_loss().is_finite() && resumed.initial_loss() <= 2.0 * run.final_loss();
-		report.record(*name, worst <= NARROW_TOLERANCE && resumes, format!("worst_abs_err_in_y={worst:.9} tolerance={NARROW_TOLERANCE} resumes={resumes} final_loss={:.9e} resume_initial_loss={:.9e}", run.final_loss(), resumed.initial_loss()));
-	}
+	// 7. Narrow precisions: gradients near both ends of the fp16 range must survive
+	//    under either accumulator, at every precision family the bundle stores.
+	check_narrow(&mut report, &root, &work);
+	check_double_accumulator(&mut report);
 
 	// 8. A per-layer embedding stepper: a whole sequence, a prefill, and a
 	//    prefill followed by single steps must produce the same logits bits.
 	let stepper = work.join("stepper.gguf");
 	write_stepper_checkpoint(&stepper, 160, 0.5, 0.25);
-	let score_model = recipe.model().no(bias).embed(2, 1).fp(64).layer(2).fp(64).scale(100.0).fp(64);
+	let score_model = score_model();
 	let score_data = recipe.data(stepper.to_str().expect("score path is not UTF-8"));
 	let scored = recipe.infer().score_ids([0, 1, 0, 1]).run(&score_model, &score_data);
 	let score = scored.score.as_ref().expect("scoring returned no score");
@@ -1281,6 +1681,10 @@ fn main() {
 	let mut steps = vec![placed.prefill(&ids[..1])];
 	steps.extend(ids[1..159].iter().map(|id| placed.step(*id)));
 	check_logit_comparison(&mut report, &work, &score_data, &stepped_model, &ids, &steps);
+	// The checkpoint suppresses id 0, whose logit is the highest at every step.
+	let greedy = placed.decode(&[0], &mut recipe.sampler().temperature(0.0), &[], 8);
+	let unmasked = placed.prefill(&greedy.ids[..8]);
+	report.record("sampler_suppression", unmasked[0] > unmasked[1] && greedy.ids.len() == 9 && greedy.ids[1..].iter().all(|id| *id != 0), format!("suppressed=0 generated={:?} last_logits={unmasked:?}", &greedy.ids[1..]));
 
 
 	// 9. A gated delta model trains at each precision: it is not refused, its loss is finite and falls,
@@ -1302,6 +1706,19 @@ fn main() {
 		check_dies(&mut report, &root, &work);
 		check_decode_state_of_two(&mut report, &work);
 	}
+
+	// 10. Precision, storage and refusal contracts, each in the process its settings need.
+	let kind = device.rsplit(':').next().unwrap_or(device);
+	let int4 = !kind.starts_with("nv");
+	check_sharded_training(&mut report, &work);
+	check_narrow_backward(&mut report, &work);
+	check_attention_suffixes(&mut report, &work);
+	check_integer_storage(&mut report, &work, int4);
+	if int4 { check_quantized_source(&mut report, &work); } else { println!("check quantized_source_conversion SKIP this device has no int4 instruction"); }
+	check_rope_factors(&mut report, &work);
+	check_reference_policy(&mut report, &work, kind == "cpu");
+	check_refusal(&mut report, "fp8_refused", "fp8", &[], "has no fp8 instruction");
+	check_refusal(&mut report, "other_profile_refused", "profile", &[("RECIPE_CONFIG", "stored")], "saved precision profile is absent or differs");
 
 	// The shared device-clock writer must preserve full-window and step outputs.
 	let _ = recipe.infer().log([debug]);
@@ -1329,7 +1746,11 @@ fn main() {
 	let summed = nodes.iter().fold((0, 0), |sum, (_, count, spread)| (sum.0 + count, sum.1 + spread));
 	let counted = summed.0 > 0 && summed.1 >= 0 && nodes.iter().all(|(_, count, spread)| *count >= 0 && *spread >= 0) && total.first().is_some_and(|(name, count, spread)| *name == "total" && (*count, *spread) == summed);
 	report.record("traced_barrier_spread", counted, format!("nodes={} barriers={} spread={}", nodes.len(), summed.0, summed.1));
-	report.record("single_device_receives_nothing", !trace.lines().any(|line| line.starts_with("received node=")), "a placement on one die has no records of received values".to_owned());
+	if traced.split().len() == 1 {
+		report.record("single_device_receives_nothing", !trace.lines().any(|line| line.starts_with("received node=")), "a placement on one die has no records of received values".to_owned());
+	} else {
+		println!("check single_device_receives_nothing SKIP {} selected devices", traced.split().len());
+	}
 
 	let failed: Vec<&str> = report.checks.iter().filter(|check| !check.passed).map(|check| check.name).collect();
 	let body = report
