@@ -5209,6 +5209,7 @@ impl NativeModelIr {
 					let online_order = self.inference && self.graph.profile.online_softmax != AttentionOrder::Full;
 					let round_values = self.graph.profile.online_softmax == AttentionOrder::OnlineKv;
 					require(!online_order || node.output.channels <= 256 * heads.max(1) as usize, "online attention head width exceeds 256")?;
+					let sliding = attention_window(node);
 					let attention = if !compact && !online_order && matrix && node.kv_precision == node.precision && extent.m as usize == node.output.length && node.argument[0] == node.argument[1] && attention_value_heads(node) == node.argument[0] as usize { "attention_forward_matrix_body" } else { "attention_forward_body" };
 					let geometry = self.indexer_geometry(index)?;
 					let selectors = attention_selectors(node, &self.node_precision(node), geometry.mode, geometry.dims, geometry.pooled, geometry.base)?;
@@ -5275,11 +5276,11 @@ impl NativeModelIr {
 					} else {
 						(extent.m.to_string(), extent.n.to_string())
 					};
-					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}") } else { String::new() }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
+					let normal_call = format!("call void @{attention}{v}( {pointer} {source}, {pointer} {weights}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i1 {attention_carry}, i32 %rows, i32 {from}, i32 {heads}, i32 {channels}, {extended}i32 {tile_m}, i32 {tile_n}, i32 {tile_k}, i32 %threads, {selectors}{online_flag} )\n", online_flag = if attention == "attention_forward_body" { format!(", i1 {online_order}, i1 {round_values}, i32 {buffer_length}, i32 {buffer_origin}, i32 {sliding}") } else { format!(", i32 {sliding}") }, pointer = pointer_type(backend), source = pointers.source, weights = pointers.weights, value = pointers.value, context = pointers.context, attention_kv = attention_kv, attention_carry = attention_carry, tile_m = tile_m, tile_n = tile_n, tile_k = extent.k);
 					if fast_attention {
 						let prefix = format!("n{index}.attention.step");
 						let kv_heads = integer_argument(node.argument[1], "attention key-value heads")?;
-						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0 )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
+						let fast_call = format!("call void @attention_forward_step_body{v}( {pointer} {source}, {pointer} {value}, {pointer} {context}, {pointer} {attention_kv}, i32 {from}, i32 {heads}, i32 {channels}, i32 {begin}, i32 {kv_heads}, i32 %threads, i32 {buffer_length}, i32 {buffer_origin}, i32 0, i32 0, i32 {sliding} )\n", pointer = pointer_type(backend), source = pointers.source, value = pointers.value, context = pointers.context, attention_kv = attention_kv, from = from, heads = heads, channels = channels, begin = begin, kv_heads = kv_heads);
 						ir.push_str(&format!("br i1 %{prefix}.one, label %{prefix}.fast, label %{prefix}.generic\n{prefix}.fast:\n{fast_call}br label %{prefix}.done\n{prefix}.generic:\n{normal_call}br label %{prefix}.done\n{prefix}.done:\n"));
 					} else {
 						ir.push_str(&normal_call);
@@ -5661,6 +5662,8 @@ impl NativeModelIr {
 				(true, Primitive::Attention) => {
 					let extent = self.schedule.attention[index].ok_or_else(|| RecipeError::new("native attention schedule is absent"))?;
 					let attention = "attention_reverse_body";
+					let sliding = attention_window(node);
+					require(sliding == 0, format!("attention sliding window is {sliding}, but this graph has {} positions; the reverse pass has no sliding mask", node.output.length))?;
 					let geometry = self.indexer_geometry(index)?;
 					let selectors = attention_selectors(node, &self.node_precision(node), geometry.mode, geometry.dims, geometry.pooled, geometry.base)?;
 					let (heads, from, channels) = (integer_argument(node.argument[0], "attention heads")?, node.output.elements(), node.output.channels);
@@ -14046,8 +14049,7 @@ struct AttentionBlock {
 	index: Option<Indexer>,
 	/// `attn` projects back to the input width; `attn_heads` leaves the head plane for composition.
 	project: bool,
-	/// A sliding layer attends fully only up to this many positions. Longer
-	/// contexts are rejected until the attention kernel carries the mask.
+	/// Positions a query of a sliding layer reads, itself among them. Zero reads the whole prefix.
 	window: usize,
 	/// Whether the Rope node binds one proportional-frequency factor per pair.
 	factors: bool,
@@ -17748,6 +17750,7 @@ impl RopeSelector for RopePairs {
 /// its own.
 struct Architecture {
 	name: String,
+	sliding: SlidingDefaults,
 	rope: RopePairs,
 	delta_activation: Option<(Activation, Activation)>,
 	delta_gates: Option<(Activation, Activation)>,
@@ -17770,6 +17773,7 @@ enum PleGateChoice { SignedRootSigmoid }
 #[derive(Default)]
 struct ArchitectureDraft {
 	name: String,
+	sliding: SlidingDefaults,
 	rope: Option<RopePairs>,
 	convolution: Option<Activation>,
 	output: Option<Activation>,
@@ -17816,7 +17820,7 @@ impl ArchitectureDraft {
 				gate: match self.ple_gate.unwrap() { PleGateChoice::SignedRootSigmoid => PleGate::SignedRootSigmoid { floor_bits: self.ple_floor.unwrap(), width_scaled: self.ple_width_scaled.unwrap() } },
 			})
 		} else { None };
-		Ok(Architecture { name: self.name, rope, delta_activation: self.convolution.zip(self.output), delta_gates: self.delta_decay.zip(self.delta_write), delta_norms: self.qk_norm.zip(self.value_norm), ple_math, feed_forward_activation: self.feed_forward_activation, expert_activation: self.expert_activation, expert_scoring: self.expert_scoring, expert_renormalize: self.expert_renormalize, expert_scale: self.expert_scale, expert_shared: self.expert_shared, expert_shared_gate: self.expert_shared_gate, conventions: self.conventions })
+		Ok(Architecture { name: self.name, sliding: self.sliding, rope, delta_activation: self.convolution.zip(self.output), delta_gates: self.delta_decay.zip(self.delta_write), delta_norms: self.qk_norm.zip(self.value_norm), ple_math, feed_forward_activation: self.feed_forward_activation, expert_activation: self.expert_activation, expert_scoring: self.expert_scoring, expert_renormalize: self.expert_renormalize, expert_scale: self.expert_scale, expert_shared: self.expert_shared, expert_shared_gate: self.expert_shared_gate, conventions: self.conventions })
 	}
 }
 fn architecture_activation(value: &str) -> Result<Activation> {
@@ -17955,6 +17959,12 @@ fn architectures() -> Result<Vec<Architecture>> {
 		match key.trim() {
 			"rope-pairs" => current.rope = Some(match value { "halves" => RopePairs::Halves, "neighbours" => RopePairs::Neighbours, _ => return Err(RecipeError::new(format!("architecture {:?} has invalid rope pairing {value:?}", current.name))) }),
 			"delta-convolution" => current.convolution = Some(architecture_activation(value)?),
+			"global-attention-period" => current.sliding.period = Some(value.parse().map_err(|_| RecipeError::new("global attention period must be a positive integer"))?),
+			"sliding-rope-base" => {
+				let base = value.parse::<f64>().map_err(|_| RecipeError::new("invalid sliding rotary base"))?;
+				require(base.is_finite() && base > 0.0, "sliding rotary base must be positive and finite")?;
+				current.sliding.rope_base = Some(base);
+			}
 			"delta-output" => current.output = Some(architecture_activation(value)?),
 			"delta-decay" => current.delta_decay = Some(architecture_activation(value)?),
 			"delta-write" => current.delta_write = Some(architecture_activation(value)?),
@@ -18143,7 +18153,7 @@ impl<'a> Builder<'a> {
 			RecipeError::new(format!("architecture {architecture:?} is not in the table; the table knows {known}"))
 		})?;
 		let mut builder = Self { file, architecture, rope: row.rope, delta_activation: row.delta_activation, delta_gates: row.delta_gates, delta_norms: row.delta_norms, ple_math: row.ple_math, feed_forward_activation: row.feed_forward_activation, expert_activation: row.expert_activation, expert_scoring: row.expert_scoring, expert_renormalize: row.expert_renormalize, expert_scale: row.expert_scale, expert_shared: row.expert_shared, expert_shared_gate: row.expert_shared_gate, conventions: row.conventions.clone(), plan: Binding::default() };
-		let dimensions = builder.dimensions()?;
+		let dimensions = builder.dimensions(row.sliding)?;
 		let blocks = builder.integer("block_count")?;
 		let embedding = builder.tensor("token_embd.weight", "the embedding")?;
 		require(
@@ -18282,24 +18292,13 @@ impl<'a> Builder<'a> {
 			}
 		}
 	}
-	fn layer_booleans(&self, suffix: &str, default: bool, layers: usize) -> Result<Vec<bool>> {
-		match self.file.value(&self.key(suffix)) {
-			None => Ok(vec![default; layers]),
-			Some(GgufValue::Array(values)) => {
-				require(values.len() == layers, format!("{}.{} holds {} values for {layers} layers", self.architecture, suffix, values.len()))?;
-				values.iter().map(|value| match value { GgufValue::Bool(value) => Ok(*value), _ => Err(RecipeError::new(format!("{}.{} contains a non-boolean layer value", self.architecture, suffix))) }).collect()
-			}
-			Some(GgufValue::Bool(value)) => Ok(vec![*value; layers]),
-			Some(_) => Err(RecipeError::new(format!("{}.{} is not a boolean or boolean array", self.architecture, suffix))),
-		}
-	}
-	fn dimensions(&self) -> Result<Dimensions> {
+	fn dimensions(&self, sliding: SlidingDefaults) -> Result<Dimensions> {
 		let layers = self.integer("block_count")?;
 		let width = self.integer("embedding_length")?;
 		let heads = self.integer("attention.head_count")?;
 		let kv = self.layer_integers("attention.head_count_kv", heads, layers)?;
 		require(heads != 0 && width % heads == 0 || self.present("attention.key_length"), format!("{heads} heads do not partition a stream of {width}"))?;
-		let swa = self.layer_booleans("attention.sliding_window_pattern", false, layers)?;
+		let swa = sliding.pattern(self.file, self.architecture, layers)?;
 		let full_head = self.integer_or("attention.key_length", width / heads.max(1))?;
 		let full_value = self.integer_or("attention.value_length", full_head)?;
 		require(full_value == full_head, format!("attention keys are {full_head} wide and values {full_value}; the attention block takes one head width"))?;
@@ -18311,7 +18310,7 @@ impl<'a> Builder<'a> {
 		let swa_rope_dims = self.integer_or("rope.dimension_count_swa", full_rope_dims)?;
 		let rope_dims = swa.iter().map(|swa| if *swa { swa_rope_dims } else { full_rope_dims }).collect::<Vec<_>>();
 		let full_rope_base = if self.present("rope.freq_base") { self.file.float_at(&self.key("rope.freq_base"))? } else { 10000.0 };
-		let swa_rope_base = if self.present("rope.freq_base_swa") { self.file.float_at(&self.key("rope.freq_base_swa"))? } else { full_rope_base };
+		let swa_rope_base = sliding.base(self.file, self.architecture, full_rope_base)?;
 		let rope_base = swa.iter().map(|swa| if *swa { swa_rope_base } else { full_rope_base }).collect::<Vec<_>>();
 		let window = self.integer_or("attention.sliding_window", 0)?;
 		let shortconv = self.file.value(&self.key("shortconv.l_cache")).map(|_| self.integer("shortconv.l_cache")).transpose()?;
@@ -18881,7 +18880,38 @@ pub struct PleKeys {
 	pub eos_token_id: usize,
 	pub image_token_id: usize,
 }
+/// What an architecture fixes for sliding layers where the file is silent: the period of its full layers and the rotary base of the others.
+#[derive(Clone, Copy, Default)]
+struct SlidingDefaults {
+	period: Option<std::num::NonZeroUsize>,
+	rope_base: Option<f64>,
+}
+impl SlidingDefaults {
+	/// The sliding layers. A number in the file is a period, as in llama.cpp; the architecture's period needs a window in the file.
+	fn pattern(self, file: &Gguf, prefix: &str, layers: usize) -> Result<Vec<bool>> {
+		let key = format!("{prefix}.attention.sliding_window_pattern");
+		let every = |period: usize| (1..=layers).map(|layer| period == 0 || layer % period != 0).collect::<Vec<_>>();
+		match file.value(&key) {
+			None => {
+				let windowed = file.value(&format!("{prefix}.attention.sliding_window")).and_then(|value| value.integer()).is_some_and(|window| window > 0);
+				Ok(self.period.filter(|_| windowed).map_or_else(|| vec![false; layers], |period| every(period.get())))
+			}
+			Some(GgufValue::Array(values)) => {
+				require(values.len() == layers, format!("{key} holds {} values for {layers} layers", values.len()))?;
+				values.iter().map(|value| match value { GgufValue::Bool(value) => Ok(*value), _ => Err(RecipeError::new(format!("{key} contains a non-boolean layer value"))) }).collect()
+			}
+			Some(GgufValue::Bool(value)) => Ok(vec![*value; layers]),
+			Some(value) => value.integer().and_then(|period| usize::try_from(period).ok()).map(every).ok_or_else(|| RecipeError::new(format!("{key} is not a period, a boolean or a boolean array"))),
+		}
+	}
+	fn base(self, file: &Gguf, prefix: &str, global_base: f64) -> Result<f64> {
+		let key = format!("{prefix}.rope.freq_base_swa");
+		if file.value(&key).is_some() { file.float_at(&key) } else { Ok(self.rope_base.unwrap_or(global_base)) }
+	}
+}
 pub struct AttentionKeys {
+	/// True for each layer that uses sliding attention, in model order.
+	pub sliding_window_pattern: Vec<bool>,
 	pub compress_ratios: Vec<usize>,
 	pub indexer: IndexerKeys,
 	pub head_count: usize,
@@ -18889,6 +18919,8 @@ pub struct AttentionKeys {
 	pub key_length: usize,
 	pub value_length: usize,
 	pub layer_norm_rms_epsilon: f64,
+	/// Positions a sliding layer attends over, or zero where the file names none.
+	pub sliding_window: usize,
 }
 pub struct IndexerKeys {
 	pub head_count: usize,
@@ -18908,6 +18940,8 @@ pub struct SsmKeys {
 }
 pub struct RopeKeys {
 	pub freq_base: f64,
+	/// Sliding rotary base from the file, architecture defaults or full attention.
+	pub freq_base_swa: f64,
 	pub dimension_count: usize,
 	pub scaling: RopeScalingKeys,
 }
@@ -18930,6 +18964,7 @@ impl ArchitectureKeys {
 			_ => panic!("attention.compress_ratios must be an array"),
 		};
 		let policy = architectures().unwrap_or_else(|error| panic!("{error}")).into_iter().find(|row| row.name == prefix);
+		let sliding = policy.as_ref().map_or_else(SlidingDefaults::default, |row| row.sliding);
 		let expert_count = count("expert_count");
 		let expert_gating_func = match file.value(&format!("{prefix}.expert_gating_func")) {
 			Some(value) => value.integer().and_then(|value| usize::try_from(value).ok()).expect("expert_gating_func is invalid"),
@@ -18978,9 +19013,12 @@ impl ArchitectureKeys {
 				key_length,
 				value_length: or(count("attention.value_length"), key_length),
 				layer_norm_rms_epsilon: real("attention.layer_norm_rms_epsilon", 0.0),
+				sliding_window: count("attention.sliding_window"),
+				sliding_window_pattern: sliding.pattern(file, prefix, count("block_count")).unwrap_or_else(|error| panic!("{error}")),
 			},
 			rope: RopeKeys {
 				freq_base: real("rope.freq_base", 10000.0),
+				freq_base_swa: sliding.base(file, prefix, real("rope.freq_base", 10000.0)).unwrap_or_else(|error| panic!("{error}")),
 				dimension_count: or(count("rope.dimension_count"), key_length),
 				scaling: RopeScalingKeys {
 					factor: real("rope.scaling.factor", 1.0),
@@ -24051,7 +24089,6 @@ fn lower_delta(graph: &mut Graph, delta: DeltaBlock, config: Config) -> Result<(
 fn lower_attention(graph: &mut Graph, attention: AttentionBlock, qk: Option<BlockNormalization>) -> Result<()> {
 	let AttentionBlock { mut heads, width, mut keys, mut values, rope, yarn, index, project, window, factors, unscaled, attn_factor } = attention;
 	let ordinary_precision = graph.block_precision;
-	require(window == 0 || graph.output.length <= window, format!("attention sliding window is {window}, but this graph has {} positions; contexts beyond the window need the sliding mask", graph.output.length))?;
 	require(window == 0 || index.is_none(), "sliding attention and sparse indexing cannot share one block")?;
 	require(!unscaled || index.is_none(), "unscaled attention and sparse indexing cannot share one block")?;
 	require(heads != 0, "attention head partition is invalid")?;
@@ -24215,6 +24252,12 @@ fn lower_normalize_parameters(graph: &mut Graph, normalization: BlockNormalizati
 fn attention_blocks(node: &Node) -> usize {
 	let block = if node.argument[3] > 0.0 { node.argument[3] as usize } else { 0 };
 	if block == 0 { 0 } else { node.output.length.div_ceil(block) }
+}
+/// Positions a query of this node reads, itself among them. Zero where the block
+/// names no window or no query of this graph reaches past it.
+fn attention_window(node: &Node) -> usize {
+	let window = if node.argument[3] < 0.0 { -node.argument[3] as usize } else { 0 };
+	if window < node.output.length { window } else { 0 }
 }
 /// The indexer carries raw keys, one causal representative for each position,
 /// and one filled count for each block. Scores precede these retained regions.

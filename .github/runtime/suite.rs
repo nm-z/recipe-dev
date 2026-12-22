@@ -790,6 +790,40 @@ fn check_short_projection(report: &mut Report, work: &Path) {
 	);
 }
 
+/// Uniform scores make a sliding layer the mean of the values its window holds, so every logit is arithmetic.
+/// With `train` the same layer is trained over a longer sequence, which the reverse pass refuses.
+fn check_attention_window(report: &mut Report, work: &Path, train: bool) {
+	let path = work.join("attention-window.gguf");
+	write_stepper_checkpoint(&path, 8, 0.0, 1.0);
+	let path = path.to_str().expect("the window checkpoint path is not UTF-8");
+	let model = |window| recipe.model().no(bias).embed(2, 1).fp(32).res([attn(1).fp(32).kv(1).fp(16).window(window)]).fp(32).layer(2).fp(32);
+	if train {
+		let table = work.join("attention-window.csv");
+		std::fs::write(&table, "token_0,token_1,token_2,next_0,next_1\n0,1,0,1,0\n1,0,1,0,1\n").expect("cannot write the window dataset");
+		let data = recipe.data([path, table.to_str().expect("the window dataset path is not UTF-8")]).target(["next_0", "next_1"]);
+		recipe.train().seed(SEED).lr(RATE).epochs(1).run(&model(2).last().loss(mse), &data);
+		return;
+	}
+	let file = recipe.gguf(path);
+	let ids = [1_u32, 1, 1, 0, 0, 1, 0, 1];
+	for window in [0_usize, 1, 3, 8] {
+		let placed = file.place(&model(window), ids.len(), &[]);
+		// The residual adds the last value to the mean. A result that is no number orders above every error.
+		let error = |got: Vec<f64>, count: usize| {
+			let seen = &ids[if window == 0 { 0 } else { count.saturating_sub(window) }..count];
+			let output = seen.iter().map(|id| f64::from(*id) + 1.0).sum::<f64>() / seen.len() as f64 + f64::from(ids[count - 1]) + 1.0;
+			assert_eq!(got.len(), 2, "the window model has two logits");
+			[(got[0] - output).abs(), (got[1] + output).abs()].into_iter().max_by(f64::total_cmp).unwrap()
+		};
+		let mut errors = (1..=ids.len()).map(|count| error(placed.prefill(&ids[..count]), count)).collect::<Vec<_>>();
+		placed.prefill(&ids[..1]);
+		errors.extend((2..=ids.len()).map(|count| error(placed.step(ids[count - 1]), count)));
+		let worst = errors.into_iter().max_by(f64::total_cmp).unwrap();
+		report.record("attention_window", worst < 1e-6, format!("window={window} positions={} worst_abs_err={worst:.9} tolerance=0.000001", ids.len()));
+		assert!(worst < 1e-6, "a window of {window} positions gave another mean: {worst}");
+	}
+}
+
 /// Compare a public GPT-2 GGUF with teacher-forced CPU logits from llama.cpp b10705.
 /// The reference stores GPTNORM1, four u32 counts (prompt, sequence, vocabulary,
 /// steps), sequence u32 token IDs, then step-major fp32 logits, all little-endian.
@@ -963,6 +997,10 @@ fn main() {
 		println!("DIES PASS executed={}", report.checks.len());
 		return;
 	}
+	if let Some(mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention-window" | "--attention-window-train")) {
+		check_attention_window(&mut report, &work, mode == "--attention-window-train");
+		return;
+	}
 	script_dependencies(&work, &mut report);
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
@@ -1000,7 +1038,13 @@ fn main() {
 		}
 		return;
 	}
+	let refused = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite")).arg("--attention-window-train").output().expect("cannot execute the window training check");
+	let refusal = String::from_utf8_lossy(&refused.stderr);
+	let reason = refusal.lines().find(|line| line.contains("attention sliding window is 2, but this graph has 3 positions; the reverse pass has no sliding mask"));
+	report.record("attention_window_training_refused", !refused.status.success() && reason.is_some(), reason.unwrap_or(&refusal).trim().to_owned());
 	for (mode, config, name) in [
+		("--attention-window", None, "attention_window"),
+		("--attention-window", Some("llamacpp"), "attention_online_window"),
 		("--attention", None, "attention_fp16_kv_wide_sum"),
 		("--attention-rescale", None, "attention_fp16_kv_wide_rescale"),
 		("--attention", Some("llamacpp"), "attention_online_fp16_kv_wide_sum"),
