@@ -10,7 +10,12 @@ recipe run train.rs --cfg recipe --device amd0.cpu.archy:nv7.nv8 --ctx 4096 -p "
 
 ```bash
 recipe run rnj-1.rs --device cpu.cpu --ctx 128 "Hello"  // the processor as two dies, each with its share of the threads
+recipe rnj-1.rs --device archy:nv6.nv7 export           // rnj-1.die0.nv6.(ll|ptx|tsv), rnj-1.die1.nv7.(ll|ptx|tsv)
 ```
+
+`export` runs the script up to its placement and writes every die's program:
+its LLVM IR, the object its device loads (`so`, `hsaco`, `ptx` or `cubin`), and the table
+of its nodes in execution order.
 
 The AMD backend supports discrete GPUs only and requires gfx8 or newer. AMD APUs and integrated GPUs are unsupported.
 
@@ -154,6 +159,7 @@ let model = recipe.model()
 			.width(d)
 			.head(width)
 			.kv(heads).fp(...)
+			.window(positions)
 			.qk(rms|l2)
 			.rope(neox|sections([...])|interleaved([...]), dims, base)
 			.yarn(factor, og_ctx, b_fast, b_slow)
@@ -432,7 +438,7 @@ recipe keys model.gguf
 recipe conventions model.gguf
 ```
 
-GGUF tensor pairing, feed-forward and expert activations, expert routing, delta math, and per-layer embedding math come from the named `[architecture.<name>]` section in `Cargo.toml`. A new architecture needs an explicit `rope-pairs` value (`halves` or `neighbours`). Models with feed-forward or expert blocks name `feed-forward-activation` or `expert-activation`. An expert model also names `expert-scoring` (`softmax` or `sigmoid`) and `expert-renormalize`; declared GGUF metadata overrides those two manifest choices. Gated-delta models name `delta-convolution`, `delta-output`, `delta-qk-norm`, and `delta-value-norm`; per-layer embedding models name their three `ple-*-norm` fields, convolution activation, gate, floor, and width scaling. Unknown names fail instead of taking another architecture's defaults.
+GGUF tensor pairing, feed-forward and expert activations, expert routing, delta math, and per-layer embedding math come from the named `[architecture.<name>]` section in `Cargo.toml`. A new architecture needs an explicit `rope-pairs` value (`halves` or `neighbours`). Models with feed-forward or expert blocks name `feed-forward-activation` or `expert-activation`. An expert model also names `expert-scoring` (`softmax` or `sigmoid`) and `expert-renormalize`; declared GGUF metadata overrides those two manifest choices. Gated-delta models name `delta-convolution`, `delta-output`, `delta-qk-norm`, and `delta-value-norm`; per-layer embedding models name their three `ple-*-norm` fields, convolution activation, gate, floor, and width scaling. Sliding-window models whose files omit them name `global-attention-period` and `sliding-rope-base`. Unknown names fail instead of taking another architecture's defaults.
 
 Each row declares its tensor layout with `attention-gate`, `attention-projection`, `ffn-projection`, `qk-norm`, `rope-factors`, `attention-bias`, `values-from-keys`, `attn-pre-norm`, `attn-post-norm`, `ffn-pre-norm`, `ffn-post-norm`, `layer-output-scale`, `output`, `output-norm`, `selection-bias`, `decay-bias` and `indexer-score-norm`. A dash means the architecture lacks that block. Only `rope-factors`, `layer-output-scale` and `output` allow `optional`. Run `recipe conventions model.gguf` to compare the declarations with the file header. The command exits 1 on disagreement. Model construction requires every declared tensor and checks its shape.
 
