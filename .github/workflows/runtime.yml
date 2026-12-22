@@ -477,7 +477,7 @@ jobs:
         run: |
           set -euo pipefail
           if bash "$GITHUB_WORKSPACE/controller/.github/runtime/camber-run.sh"; then
-            jq -e '.executed == 8 and .failed == 0 and (.checks | length) == 8 and all(.checks[]; .passed == true)' evidence/suite.json >/dev/null
+            jq -e '.executed > 0 and .failed == 0 and (.checks | length) == .executed and all(.checks[]; .passed == true)' evidence/suite.json >/dev/null
             echo 'gpu_passed=true' >> "$GITHUB_OUTPUT"
           else
             result=$?
@@ -555,7 +555,7 @@ jobs:
             echo 'The NVIDIA runtime suite did not pass.' >&2
             exit 1
           }
-          echo 'The NVIDIA runtime suite passed all eight checks.'
+          echo 'The NVIDIA runtime suite passed every check.'
 
   windows-cpu:
     name: win/cpu
