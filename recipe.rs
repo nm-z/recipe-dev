@@ -10551,7 +10551,11 @@ mod gguf {
 			for _ in 0..tensor_count {
 				let name = reader.string()?;
 				let dimensions = reader.u32()?;
-				let shape = (0..dimensions).map(|_| reader.u64()).collect::<Result<Vec<_>>>()?;
+				let mut shape = (0..dimensions).map(|_| reader.u64()).collect::<Result<Vec<_>>>()?;
+				// llama.cpp writes all four dimensions of a tensor; its earlier files end at the last one above 1.
+				while dimensions == 4 && shape.len() > 1 && shape.last() == Some(&1) {
+					shape.pop();
+				}
 				let (kind, offset) = (reader.u32()?, reader.u64()?);
 				let (_, block, stride, _) = layout(kind)?;
 				let elements = shape.iter().try_fold(1_u64, |product, dimension| product.checked_mul(*dimension)).ok_or_else(|| RecipeError::new(format!("tensor {name} shape overflows")))?;

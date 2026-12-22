@@ -612,7 +612,8 @@ fn write_dense_checkpoint(path: &Path, tensors: Vec<(&str, Vec<u64>, Vec<f32>)>)
 	gguf_text(&mut metadata, "llama.attention.layer_norm_epsilon");
 	metadata.extend_from_slice(&12u32.to_le_bytes());
 	metadata.extend_from_slice(&0.25f64.to_le_bytes());
-	write_gguf(path, 2, &metadata, &tensors.into_iter().map(|(name, shape, values)| (name, shape, 0, fp32_bytes(&values))).collect::<Vec<_>>());
+	// All four dimensions, as llama.cpp writes them; the other fixtures end at the last one above 1.
+	write_gguf(path, 2, &metadata, &tensors.into_iter().map(|(name, shape, values)| (name, shape.into_iter().chain(std::iter::repeat(1)).take(4).collect::<Vec<_>>(), 0, fp32_bytes(&values))).collect::<Vec<_>>());
 }
 
 /// Four value heads over two key heads. A GGUF repeats its key heads as a whole,
