@@ -685,6 +685,195 @@ fn rotary_base(work: &Path, report: &mut Report) {
 	assert!(worst < 0.03, "fp16 storage changed the rotary base: relative error {worst}");
 }
 
+/// A model of two blocks, a delta rule and an attention, with a draft head behind
+/// them, and beside it a head on its own that shares the model's table. One lane
+/// makes a qwen35 model; more make a qwen4exp model with gated lanes and experts.
+///
+/// Ids are one-hot over 32 channels, and the output scores id `i` by channel
+/// `i - 1`, so the model counts up through 0..30 wherever its blocks add less than
+/// the id itself. The heads read the hidden stream alone, moved up one channel:
+/// the stream that gave the last id peaks one below it, so the first head expects
+/// the count to go on. The other scores 30 and 31 by the sum of the stream and its
+/// negative, one of which always wins, and the model has no weight for either.
+fn write_draft_checkpoints(path: &Path, refused: &Path, lanes: usize) {
+	const WIDTH: usize = 32;
+	let stream = lanes * WIDTH;
+	let mut seed = 17u32;
+	let mut noise = |shape: &[usize], scale: f32| {
+		let values = (0..shape.iter().product::<usize>()).map(|_| {
+			seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+			((seed >> 16) as f32 / 32768.0 - 1.0) * scale
+		}).collect::<Vec<_>>();
+		(shape.iter().map(|extent| *extent as u64).collect::<Vec<_>>(), values)
+	};
+	let filled = |shape: &[usize], value: f32| (shape.iter().map(|extent| *extent as u64).collect::<Vec<_>>(), vec![value; shape.iter().product()]);
+	let placed = |shape: [usize; 2], one: &dyn Fn(usize, usize) -> f32| {
+		(shape.map(|extent| extent as u64).to_vec(), (0..shape[0] * shape[1]).map(|cell| one(cell / shape[0], cell % shape[0])).collect::<Vec<_>>())
+	};
+	let same = |left: usize, right: usize| if left == right { 1.0 } else { 0.0 };
+	let mut model = Vec::new();
+	let mut head = Vec::new();
+	for block in 0..3 {
+		let draft = block == 2;
+		let out = if draft { 0.0 } else { 0.1 };
+		let mut tensors = if lanes == 1 {
+			vec![
+				("attn_norm.weight", filled(&[WIDTH], 1.0)),
+				("post_attention_norm.weight", filled(&[WIDTH], 1.0)),
+				("ffn_gate.weight", noise(&[WIDTH, 64], 0.3)),
+				("ffn_up.weight", noise(&[WIDTH, 64], 0.3)),
+				("ffn_down.weight", noise(&[64, WIDTH], out)),
+			]
+		} else {
+			vec![
+				("hc_attn_norm.weight", filled(&[stream], 1.0)),
+				("hc_attn_down.weight", noise(&[stream, 4], 0.3)),
+				("hc_attn_up.weight", noise(&[4, stream], 0.3)),
+				("hc_attn_inject.weight", noise(&[stream, lanes], 0.1)),
+				("hc_ffn_norm.weight", filled(&[stream], 1.0)),
+				("hc_ffn_down.weight", noise(&[stream, 4], 0.3)),
+				("hc_ffn_up.weight", noise(&[4, stream], 0.3)),
+				("hc_ffn_inject.weight", noise(&[stream, lanes], 0.1)),
+				("ffn_gate_inp.weight", noise(&[WIDTH, 4], 0.3)),
+				("ffn_gate_exps.weight", noise(&[WIDTH, 32, 4], 0.3)),
+				("ffn_up_exps.weight", noise(&[WIDTH, 32, 4], 0.3)),
+				("ffn_down_exps.weight", noise(&[32, WIDTH, 4], out)),
+				("ffn_gate_inp_shexp.weight", noise(&[WIDTH], 0.3)),
+				("ffn_gate_shexp.weight", noise(&[WIDTH, 32], 0.3)),
+				("ffn_up_shexp.weight", noise(&[WIDTH, 32], 0.3)),
+				("ffn_down_shexp.weight", noise(&[32, WIDTH], out)),
+			]
+		};
+		if block == 0 {
+			tensors.extend([
+				("ssm_alpha.weight", noise(&[WIDTH, 4], 0.3)),
+				("ssm_beta.weight", noise(&[WIDTH, 4], 0.3)),
+				("ssm_dt.bias", filled(&[4], 0.0)),
+				("ssm_a", filled(&[4], -0.5)),
+				("attn_qkv.weight", noise(&[WIDTH, 96], 0.3)),
+				("ssm_conv1d.weight", noise(&[4, 96], 0.5)),
+				("ssm_norm.weight", filled(&[8], 1.0)),
+				("attn_gate.weight", noise(&[WIDTH, WIDTH], 0.3)),
+				("ssm_out.weight", noise(&[WIDTH, WIDTH], out)),
+			]);
+		} else {
+			tensors.extend([
+				("attn_q.weight", noise(&[WIDTH, 64], 0.3)),
+				("attn_k.weight", noise(&[WIDTH, 16], 0.3)),
+				("attn_v.weight", noise(&[WIDTH, 16], 0.3)),
+				("attn_output.weight", noise(&[WIDTH, WIDTH], out)),
+				("attn_q_norm.weight", filled(&[8], 1.0)),
+				("attn_k_norm.weight", filled(&[8], 1.0)),
+			]);
+		}
+		if draft {
+			tensors.extend([
+				("nextn.enorm.weight", filled(&[WIDTH], 1.0)),
+				("nextn.hnorm.weight", filled(&[stream], 1.0)),
+				("nextn.eh_proj.weight", placed([2 * WIDTH, WIDTH], &|row, input| same(input, WIDTH + (row + WIDTH - 1) % WIDTH))),
+			]);
+			if lanes == 1 {
+				tensors.push(("nextn.shared_head_norm.weight", filled(&[WIDTH], 1.0)));
+			} else {
+				tensors.extend([
+					("nextn.hc_head_norm.weight", filled(&[stream], 1.0)),
+					("nextn.hc_head_down.weight", noise(&[stream, 4], 0.3)),
+					("nextn.hc_head_up.weight", filled(&[4, stream], 0.0)),
+				]);
+			}
+		}
+		for (name, (shape, values)) in tensors {
+			let named = (format!("blk.{block}.{name}"), shape, values);
+			if draft { head.push(named.clone()); }
+			model.push(named);
+		}
+	}
+	let mut ends = vec![
+		("token_embd.weight", placed([WIDTH, WIDTH], &same)),
+		("output.weight", placed([WIDTH, WIDTH], &|id, channel| if id < 30 { same(channel, (id + 29) % 30) } else { 0.0 })),
+	];
+	if lanes == 1 {
+		ends.push(("output_norm.weight", filled(&[WIDTH], 1.0)));
+	} else {
+		ends.extend([("output_hc_norm.weight", filled(&[stream], 1.0)), ("output_hc_down.weight", noise(&[stream, 4], 0.3)), ("output_hc_up.weight", filled(&[4, stream], 0.0))]);
+	}
+	for (name, (shape, values)) in ends {
+		model.push((name.to_owned(), shape, values));
+	}
+	let (shape, values) = placed([WIDTH, WIDTH], &|id, _| match id { 30 => 1.0, 31 => -1.0, _ => 0.0 });
+	head.push(("blk.2.nextn.shared_head_head.weight".to_owned(), shape, values));
+	let mut numbers = vec![
+		("block_count", 3.0), ("nextn_predict_layers", 1.0), ("context_length", 256.0), ("embedding_length", 32.0), ("feed_forward_length", 64.0),
+		("attention.head_count", 4.0), ("attention.head_count_kv", 2.0), ("attention.key_length", 8.0), ("attention.value_length", 8.0), ("attention.layer_norm_rms_epsilon", 1e-6),
+		("rope.dimension_count", 8.0), ("rope.freq_base", 10000.5), ("full_attention_interval", 2.0),
+		("ssm.conv_kernel", 4.0), ("ssm.state_size", 8.0), ("ssm.group_count", 4.0), ("ssm.time_step_rank", 4.0), ("ssm.inner_size", 32.0),
+	];
+	if lanes != 1 {
+		numbers.extend([
+			("hyper_connection.count", lanes as f64), ("hyper_connection.low_rank", 4.0), ("expert_count", 4.0), ("expert_used_count", 2.0),
+			("expert_feed_forward_length", 32.0), ("expert_shared_feed_forward_length", 32.0), ("expert_gating_func", 1.0),
+		]);
+	}
+	let architecture = if lanes == 1 { "qwen35" } else { "qwen4exp" };
+	let mut metadata = Vec::new();
+	gguf_text(&mut metadata, "general.architecture");
+	metadata.extend_from_slice(&8u32.to_le_bytes());
+	gguf_text(&mut metadata, architecture);
+	for (key, value) in &numbers {
+		gguf_text(&mut metadata, &format!("{architecture}.{key}"));
+		// A whole number is a count, any other a float.
+		if value.fract() == 0.0 {
+			metadata.extend_from_slice(&4u32.to_le_bytes());
+			metadata.extend_from_slice(&(*value as u32).to_le_bytes());
+		} else {
+			metadata.extend_from_slice(&12u32.to_le_bytes());
+			metadata.extend_from_slice(&f64::to_le_bytes(*value));
+		}
+	}
+	for (path, tensors) in [(path, &model), (refused, &head)] {
+		let tensors = tensors.iter().map(|(name, shape, values): &(String, Vec<u64>, Vec<f32>)| (name.as_str(), shape.clone(), 0, fp32_bytes(values))).collect::<Vec<_>>();
+		write_gguf(path, numbers.len() as u64 + 1, &metadata, &tensors);
+	}
+}
+
+/// Drafts change how many windows a reply takes and nothing else: with a head that
+/// is partly right and with one that is always refused, every id and logit is the
+/// one the model gives alone.
+fn draft_head(work: &Path, report: &mut Report, lanes: usize) {
+	const POSITIONS: usize = 256;
+	let (path, refused) = (work.join(format!("draft-{lanes}.gguf")), work.join(format!("draft-{lanes}-refused.gguf")));
+	write_draft_checkpoints(&path, &refused, lanes);
+	let data = recipe.data(path.to_str().expect("draft path is not UTF-8"));
+	let bound = recipe.gguf(&path).model();
+	let first = (0..150).map(|position| position * 7 % 30).collect::<Vec<u32>>();
+	let requests = |placed: &Placed| {
+		let greedy = |prompt: &[u32]| placed.decode(prompt, &mut recipe.sampler().temperature(0.0), &[], 40);
+		// A prompt of more than one window, a message after its reply, a prompt that
+		// leaves the first one early, and a sampled reply that ends at a stop id.
+		let reply = greedy(&first);
+		let longer = greedy(&[&reply.ids[..], &[3, 1, 4]].concat());
+		let other = greedy(&[&first[..100], &[5, 9, 2]].concat());
+		let sampled = placed.decode(&first, &mut recipe.sampler().temperature(1.0).seed(5), &[11], 40);
+		[reply, longer, other, sampled]
+	};
+	let plain = requests(&recipe.infer().place(bound.model(), &data, POSITIONS, &[]));
+	for (name, head) in [("draft_accepted", &path), ("draft_refused", &refused)] {
+		let placed = recipe.infer().mtp(head).place(bound.model(), &data, POSITIONS, &[]);
+		let memory = placed.memory().iter().map(|part| part.total().expect("the placed memory overflows")).sum::<usize>();
+		let accounted = memory == placed.resident_bytes().iter().sum::<usize>();
+		let replies = requests(&placed);
+		let ids = plain.iter().zip(&replies).all(|(plain, reply)| plain.ids == reply.ids && plain.cached == reply.cached);
+		let worst = plain.iter().zip(&replies).map(|(plain, reply)| worst_absolute(&reply.logits, &plain.logits)).fold(0.0, f64::max);
+		let total = |count: fn(&MtpReport) -> usize| replies.iter().map(|reply| count(&reply.mtp)).sum::<usize>();
+		let (drafted, accepted, verifications) = (total(|mtp| mtp.drafted), total(|mtp| mtp.accepted), total(|mtp| mtp.verifications));
+		let counted = drafted != 0 && if name == "draft_refused" { accepted == 0 } else { accepted != 0 && accepted < drafted };
+		let detail = format!("ids_equal={ids} worst_abs_logit={worst:.9} drafted={drafted} accepted={accepted} verifications={verifications} memory_accounted={accounted}");
+		report.record(name, ids && worst < 1e-4 && counted && accounted, detail.clone());
+		assert!(ids && worst < 1e-4 && counted && accounted, "{name}: {detail}");
+	}
+}
+
+
 fn check_layer_norm(report: &mut Report, work: &Path) {
 	for (name, scale, shift) in [
 		("layer_norm_affine", true, true),
@@ -1373,6 +1562,8 @@ fn main() {
 
 	// Each process describes one GGUF model. Isolate these fixtures from the stepper below.
 	if std::env::args().any(|argument| argument == "--rotary-base") { return rotary_base(&work, &mut report); }
+	if std::env::args().any(|argument| argument == "--draft-head") { return draft_head(&work, &mut report, 1); }
+	if std::env::args().any(|argument| argument == "--draft-lanes") { return draft_head(&work, &mut report, 2); }
 	if std::env::args().any(|argument| argument == "--delta-key-heads") { return delta_key_heads(&work, &mut report); }
 	if let Some(attention_mode) = std::env::args().find(|argument| matches!(argument.as_str(), "--attention" | "--attention-rescale")) {
 		let rescaling = attention_mode == "--attention-rescale";
@@ -1421,6 +1612,8 @@ fn main() {
 		("--rotary-base", None, "rotary_chain_fp16_base"),
 		("--rotary-base", Some("check64"), "rotary_direct_fp16_base"),
 		("--delta-key-heads", None, "delta_key_head_order"),
+		("--draft-head", None, "draft_head"),
+		("--draft-lanes", None, "draft_head_lanes"),
 	] {
 		let mut attention_command = std::process::Command::new(std::env::current_exe().expect("cannot locate the suite"));
 		attention_command.arg(mode);
