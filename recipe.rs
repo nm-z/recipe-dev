@@ -7,6 +7,7 @@
 mod native_build;
 use native_build::{encoding, fp8};
 mod reference;
+pub use reference::{LogitBounds, LogitComparison, PositionBucket, PositionDelta, Spread};
 mod program_ir {
 	//! Compile-time lowering for the scalar, predictor, route, and normalization
 	//! pieces of a concrete model.
@@ -8338,9 +8339,9 @@ impl NativeModelIr {
 			// latency of its weight reads; 0 leaves the choice to the compiler.
 			let registers = natural("nvidia step registers", env!("RECIPE_NVIDIA_STEP_REGISTERS")).unwrap_or(0);
 			let step_attributes = match backend {
-				Backend::Amd => "{ nounwind \"amdgpu-flat-work-group-size\"=\"32,512\" }".to_owned(),
-				Backend::Nvidia if registers != 0 => format!("{{ nounwind \"nvvm.maxnreg\"=\"{registers}\" }}"),
-				_ => "{ nounwind }".to_owned(),
+				Backend::Amd => "{ convergent nounwind \"amdgpu-flat-work-group-size\"=\"32,512\" }".to_owned(),
+				Backend::Nvidia if registers != 0 => format!("{{ convergent nounwind \"nvvm.maxnreg\"=\"{registers}\" }}"),
+				_ => "{ convergent nounwind }".to_owned(),
 			};
 			ir.push_str(&format!("declare void @llvm.assume(i1)\nattributes #4 = {step_attributes}\n"));
 			let step_args = forward_args.replace("i32 %end", "i32 %step.end");
@@ -17184,9 +17185,8 @@ fn infer_ids(path: &Path, sequences: &[&[u32]], device: &'static Gpu) -> Result<
 	require(graph.vocabulary != 0, "model does not read token ids: its first block is not an embedding")?;
 	let tape = NativeTape::new(&graph, TapeInput::Ids(&ids), &[], &[], device, stored.precision, None)?;
 	tape.inject_bn_stats(&stored.bn_stats)?;
-	tape.forward(ForwardMode::Inference)?;
 	let outputs = stored.output.elements();
-	let mut predictions = tape.predictions()?;
+	let mut predictions = tape.infer(0, tape.positions)?;
 	require(predictions.len() == sequences.len() * outputs, format!("model output expected {} values, received {}", sequences.len() * outputs, predictions.len()))?;
 	if stored.target_span > 0.0 {
 		for value in &mut predictions {
@@ -17205,8 +17205,7 @@ impl Recipe {
 			let graph = materialize_saved_graph(stored, samples, device, config)?;
 			let tape = NativeTape::new(&graph, TapeInput::Values(samples), samples, &[], device, stored.precision, None)?;
 			tape.inject_bn_stats(&stored.bn_stats)?;
-			tape.forward(ForwardMode::Inference)?;
-			tape.predictions()
+			tape.infer(0, tape.positions)
 		});
 		result.unwrap_or_else(|error| panic!("{error}"))
 	}
@@ -17480,8 +17479,7 @@ fn infer_gguf(model: &Gguf, blocks: &Model, plan: &Binding, input: &[f64], chann
 	let (graph, device) = bound_graph(model, blocks, plan, input, channels)?;
 	let tape = NativeTape::new(&graph, TapeInput::Values(input), input, &[], device, Config::load()?.precision, None)?;
 	if let Some(positions) = positions { tape.set_rope_positions(positions)?; }
-	tape.forward(ForwardMode::Inference)?;
-	tape.predictions()
+	tape.infer(0, tape.positions)
 }
 /// The rotary positions of every slot of a decode: the caller's for the prompt,
 /// then each later slot at one past the largest axis of the slot before it,
@@ -17533,9 +17531,8 @@ fn decode_gguf(
 			// matmul call together (the rows past 4*(N/4) and the last row
 			// whole), so a prefill split by the contraction tile would round
 			// those rows differently on a backend with a small tile.
-			tape.forward_window(settled, reached, ForwardMode::Inference)?;
+			let predictions = tape.infer(settled, reached)?;
 			trace(&format!("decode window {settled}..{reached} of {reached}"))?;
-			let predictions = tape.predictions()?;
 			let logits = tape.last_logits(&predictions, settled, reached)?;
 			Ok((predictions, logits))
 		},
@@ -19242,13 +19239,30 @@ fn token_groups(coder: &Tokenizer, ids: &[u32]) -> Result<Vec<Vec<u32>>> {
 	Ok(if encoded == ids { groups } else { groups.into_iter().skip(1).collect() })
 }
 /// Runs `groups` once with no generation and scores every id after the first
-/// from the logits of the position before it.
+/// from the logits of the position before it. `RECIPE_REFERENCE_WRITE` records
+/// those logits and `RECIPE_REFERENCE` compares them with a recorded run's.
 fn score_groups(placed: &Placed, coder: &Tokenizer, groups: &[Vec<u32>], sequence: usize) -> Result<TextScore> {
 	let ids = groups.concat();
+	require(ids.len() >= 2, "scoring needs at least two tokens")?;
 	require(ids.len() <= sequence, format!("{} scored tokens exceed the {sequence} context positions", ids.len()))?;
-	let generation = placed.decode_observed(&ids, &mut recipe.sampler().temperature(0.0), &[], 0, None, |_| Ok(()))?;
-	let output = placed.output_shape()?;
-	TextScore::from_logits(&generation.logits, output.channels, output.length, groups, |ids| coder.decode(ids))
+	let bound = |name: &str, text: &str| text.parse::<f64>().ok().filter(|value| value.is_finite() && *value > 0.0).ok_or_else(|| RecipeError::new(format!("{name} {text} is not a positive number")));
+	let bounds = LogitBounds {
+		error: bound("logit-error-bound", env!("RECIPE_LOGIT_ERROR_BOUND"))?,
+		growth: bound("logit-error-growth", env!("RECIPE_LOGIT_ERROR_GROWTH"))?,
+		growth_positions: natural("logit-error-growth-positions", env!("RECIPE_LOGIT_ERROR_GROWTH_POSITIONS"))?,
+	};
+	let mut scored = reference::Scored::open(ids.len() - 1, bounds).map_err(RecipeError::new)?;
+	let text = |ids: &[u32]| coder.decode(ids);
+	let mut tokens = Vec::with_capacity(ids.len() - 1);
+	placed.score_rows(&ids, |position, logits| {
+		// Position p predicts the id after it, so the last id has no scored position.
+		let Some(target) = ids.get(position + 1).copied() else { return Ok(()) };
+		tokens.push(TokenScore::from_row(logits, position, target, &text)?);
+		scored.step(position, logits, target).map_err(RecipeError::new)
+	})?;
+	let mut score = TextScore::from_tokens(tokens, groups, text);
+	score.comparison = scored.finish().map_err(RecipeError::new)?;
+	Ok(score)
 }
 /// The ids a reply ends with: the end-of-sequence id, and the token the chat
 /// template closes an assistant turn with.
@@ -20085,6 +20099,8 @@ pub struct TextScore {
 	pub logprob: f64,
 	/// `exp` of the negative mean of the scored tokens' log probabilities.
 	pub perplexity: f64,
+	/// Every scored position's logits against the recorded run `RECIPE_REFERENCE` names.
+	pub comparison: Option<LogitComparison>,
 }
 /// One scored token of a text.
 pub struct TokenScore {
@@ -20104,6 +20120,16 @@ pub struct WordScore {
 	/// Sum of the word's scored token log probabilities.
 	pub logprob: f64,
 }
+impl TokenScore {
+	/// Scores `id` from the logits of the position before it.
+	fn from_row(logits: &[f64], position: usize, id: u32, text: &impl Fn(&[u32]) -> String) -> Result<Self> {
+		require(logits.iter().all(|value| value.is_finite()), format!("nonfinite logit at position {position}"))?;
+		let target = *logits.get(id as usize).ok_or_else(|| RecipeError::new(format!("token ids exceed the {} output channels", logits.len())))?;
+		let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+		let sum = logits.iter().map(|value| (value - max).exp()).sum::<f64>();
+		Ok(Self { id, piece: text(&[id]), logprob: (target - max) - sum.ln(), rank: 1 + logits.iter().filter(|value| **value > target).count() })
+	}
+}
 impl TextScore {
 	/// Scores `groups` from teacher-forced `logits`, stored channel-major with
 	/// `positions` entries per channel. Position `p` predicts the id after it.
@@ -20114,21 +20140,16 @@ impl TextScore {
 		let values = channels.checked_mul(positions).ok_or_else(|| RecipeError::new("scoring output dimensions overflow"))?;
 		require(logits.len() >= values, format!("native output has {} values, expected at least {values}", logits.len()))?;
 		require(ids.iter().all(|id| (*id as usize) < channels), format!("token ids exceed the {channels} output channels"))?;
-		let mut tokens = Vec::with_capacity(ids.len() - 1);
-		for position in 0..ids.len() - 1 {
-			let id = ids[position + 1];
-			let column = (0..channels).map(|channel| logits[channel * positions + position]).collect::<Vec<_>>();
-			require(column.iter().all(|value| value.is_finite()), format!("nonfinite logit at position {position}"))?;
-			let max = column.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-			let sum = column.iter().map(|value| (value - max).exp()).sum::<f64>();
-			let target = column[id as usize];
-			tokens.push(TokenScore {
-				id,
-				piece: text(&ids[position + 1..position + 2]),
-				logprob: (target - max) - sum.ln(),
-				rank: 1 + column.iter().filter(|value| **value > target).count(),
-			});
-		}
+		let tokens = (0..ids.len() - 1)
+			.map(|position| {
+				let row = (0..channels).map(|channel| logits[channel * positions + position]).collect::<Vec<_>>();
+				TokenScore::from_row(&row, position, ids[position + 1], &text)
+			})
+			.collect::<Result<Vec<_>>>()?;
+		Ok(Self::from_tokens(tokens, groups, text))
+	}
+	/// Sums the scored `tokens`, every id of `groups` after the first, into words and the text.
+	fn from_tokens(tokens: Vec<TokenScore>, groups: &[Vec<u32>], text: impl Fn(&[u32]) -> String) -> Self {
 		let mut words = Vec::new();
 		let mut start = 0;
 		for group in groups {
@@ -20142,7 +20163,7 @@ impl TextScore {
 		}
 		let logprob = tokens.iter().map(|token| token.logprob).sum::<f64>();
 		let perplexity = (-logprob / tokens.len() as f64).exp();
-		Ok(Self { tokens, words, logprob, perplexity })
+		Self { tokens, words, logprob, perplexity, comparison: None }
 	}
 }
 /// Measured inference state passed to the model script's live formatter.
@@ -21183,6 +21204,25 @@ fn die_output(tapes: &[NativeTape], read: impl Fn(&NativeTape, std::ops::Range<u
 	}
 	require(end == channels, format!("the dies hold {end} of {channels} output rows"))?;
 	Ok(values)
+}
+/// Puts the output positions the input window `begin..end` reached in their places
+/// in `output`, from the `tapes` that hold it. A buffer that holds one window loses
+/// them to the next, so a run over several windows reads each one as it ends.
+fn keep_window(tapes: &[NativeTape], begin: u32, end: u32, output: &mut Vec<f64>) -> Result<()> {
+	let tape = tapes.first().ok_or_else(|| RecipeError::new("placement has no output range"))?;
+	if window_shape(tape.output, tape.input.length, tape.program.artifact.layout.window_positions) == tape.output {
+		*output = if tapes.len() == 1 { tape.predictions()? } else { die_output(tapes, |tape, rows| tape.output(rows.start * tape.output.length, rows.len() * tape.output.length))? };
+		return Ok(());
+	}
+	let (begin, end) = tape.output_window(begin, end)?;
+	let width = (end - begin) as usize;
+	let values = die_output(tapes, |tape, rows| tape.output_window_values(rows, begin, end))?;
+	output.resize(tape.output.elements(), 0.0);
+	for (channel, run) in values.chunks_exact(width.max(1)).enumerate() {
+		let first = channel * tape.output.length + begin as usize;
+		output[first..first + width].copy_from_slice(run);
+	}
+	Ok(())
 }
 /// The saved statistics a batch normalization carries into inference, as the
 /// node index and the values it holds, out of what every node declares.
@@ -23057,7 +23097,7 @@ impl Placed {
 	}
 	/// A window through every die of a tensor split at once: each takes the
 	/// whole input and launches its step, and the dies send each other their values.
-	fn forward_dies(&self, links: &Links, tapes: &[NativeTape], samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, last_only: bool) -> Result<Vec<f64>> {
+	fn forward_dies(&self, links: &Links, tapes: &[NativeTape], samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, read: WindowRead) -> Result<()> {
 		let token_window = samples.get(begin as usize..end as usize).ok_or_else(|| RecipeError::new("token window is outside the model input"))?;
 		for tape in tapes {
 			if begin == 0 {
@@ -23069,7 +23109,7 @@ impl Placed {
 			}
 		}
 		run_dies(links, tapes, begin, end, &|reached| if let Some(progress) = progress { progress.prefilled(reached as usize); })?;
-		die_output(tapes, |tape, rows| if last_only { tape.last_column_rows(rows) } else { tape.output(rows.start * tape.output.length, rows.len() * tape.output.length) })
+		read(tapes, begin, end)
 	}
 	/// A tape that computes output rows: the last range, or any die of a split
 	/// that holds a share of them. A die without one ends in another node.
@@ -23096,42 +23136,76 @@ impl Placed {
 				bundle::infer_graphs(graphs, samples, |_, prepared| {
 					let ranges = self.tapes.get(graph).ok_or_else(|| RecipeError::new("saved graph has no placed ranges"))?;
 					graph += 1;
-					self.forward_window_with_tokens(ranges, prepared, samples, begin, end, if graph == graphs.len() { progress } else { None }, false)
+					let mut output = Vec::new();
+					self.forward_window(ranges, prepared, samples, begin, end, if graph == graphs.len() { progress } else { None }, &mut |tapes, begin, end| keep_window(tapes, begin, end, &mut output))?;
+					Ok(output)
 				})
 			}
-			PlacedSource::Bound(input, _) => {
-				require(samples.len() == input.elements(), format!("bound model takes {} input values, received {}", input.elements(), samples.len()))?;
-				let ranges = self.tapes.first().ok_or_else(|| RecipeError::new("bound graph has no placed ranges"))?;
-				self.forward_window(ranges, samples, begin, end, progress, last_only)
+			PlacedSource::Bound(..) => {
+				let mut output = Vec::new();
+				self.run_bound(samples, begin, end, progress, &mut |tapes, begin, end| {
+					if last_only { output = die_output(tapes, NativeTape::last_column_rows)?; return Ok(()); }
+					keep_window(tapes, begin, end, &mut output)
+				})?;
+				Ok(output)
 			}
 		}
+	}
+	fn run_bound(&self, samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, read: WindowRead) -> Result<()> {
+		let PlacedSource::Bound(input, _) = &self.source else { return Err(RecipeError::new("a saved model runs through its own graphs")) };
+		require(samples.len() == input.elements(), format!("bound model takes {} input values, received {}", input.elements(), samples.len()))?;
+		let ranges = self.tapes.first().ok_or_else(|| RecipeError::new("bound graph has no placed ranges"))?;
+		self.forward_window(ranges, samples, samples, begin, end, progress, read)
+	}
+	/// Runs `ids` once from an empty sequence and hands `row` the logits of every
+	/// position in text order. RAM holds one window of them at a time.
+	fn score_rows(&self, ids: &[u32], mut row: impl FnMut(usize, &[f64]) -> Result<()>) -> Result<()> {
+		let mut state = self.decode.lock().map_err(|_| RecipeError::new("decode state is poisoned"))?;
+		*state = DecodeState::default();
+		let sequence = self.decode_capacity()?;
+		let mut samples = vec![0.0; sequence];
+		for (slot, id) in samples.iter_mut().zip(ids) {
+			*slot = f64::from(*id);
+		}
+		let shape = self.output_shape()?;
+		require(ids.len() <= sequence.min(shape.length), format!("{} scored tokens exceed {sequence} input or {} output positions", ids.len(), shape.length))?;
+		self.run_bound(&samples, 0, narrow(ids.len(), "scored positions")? as u32, None, &mut |tapes, begin, end| {
+			let tape = tapes.first().ok_or_else(|| RecipeError::new("placement has no output range"))?;
+			let (begin, end) = tape.output_window(begin, end)?;
+			let width = (end - begin) as usize;
+			let values = die_output(tapes, |tape, rows| tape.output_window_values(rows, begin, end))?;
+			let mut logits = vec![0.0; shape.channels];
+			for position in 0..width {
+				for (logit, run) in logits.iter_mut().zip(values.chunks_exact(width)) {
+					*logit = run[position];
+				}
+				row(begin as usize + position, &logits)?;
+			}
+			Ok(())
+		})
 	}
 	/// Run the input positions `begin..end` through every range in order. A
 	/// window from position zero starts a new sequence. The window's rows of
 	/// `samples` enter the first range, each range writes the positions the
 	/// window reaches and keeps them as its state, and only the window's rows of
-	/// the stream hop to the next device. Returns the last range's output.
-	fn forward_window(&self, tapes: &[NativeTape], samples: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, last_only: bool) -> Result<Vec<f64>> {
-		self.forward_window_with_tokens(tapes, samples, samples, begin, end, progress, last_only)
-	}
+	/// the stream hop to the next device. A run longer than the ranges' buffers
+	/// goes window by window, and `read` takes the last range's output after each.
 	/// Every part receives the original token IDs, independently of transformed
 	/// numeric inputs produced by earlier graphs. Host lookups share that clock.
-	fn forward_window_with_tokens(&self, tapes: &[NativeTape], samples: &[f64], tokens: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, last_only: bool) -> Result<Vec<f64>> {
+	fn forward_window(&self, tapes: &[NativeTape], samples: &[f64], tokens: &[f64], begin: u32, end: u32, progress: Option<&InferenceLive>, read: WindowRead) -> Result<()> {
 		let (Some(first), Some(last)) = (tapes.first(), tapes.last()) else { return Err(RecipeError::new("placement has no range")) };
 		let capacity = tapes.iter().map(|tape| tape.program.artifact.layout.window_positions.min(tape.input.length)).min().unwrap_or(1).max(1) as u32;
 		if end - begin > capacity {
 			let mut cursor = begin;
-			loop {
+			while cursor < end {
 				let stop = cursor.saturating_add(capacity).min(end);
-				let values = self.forward_window_with_tokens(tapes, samples, tokens, cursor, stop, progress, last_only)?;
-				if stop == end {
-					return Ok(values);
-				}
+				self.forward_window(tapes, samples, tokens, cursor, stop, progress, read)?;
 				cursor = stop;
 			}
+			return Ok(());
 		}
 		if let Some(links) = &self.links {
-			return self.forward_dies(links, tapes, samples, begin, end, progress, last_only);
+			return self.forward_dies(links, tapes, samples, begin, end, progress, read);
 		}
 		require(begin <= end, "window begins after its end")?;
 		let token_window = tokens.get(begin as usize..end as usize).ok_or_else(|| RecipeError::new("token window is outside the model input"))?;
@@ -23170,7 +23244,7 @@ impl Placed {
 			let runs = window_runs(tape.output, begin, end);
 			if runs.len() > 1 && next.vocabulary == 0.0 {
 				// Every channel's run of the window moves in one strided copy each way.
-				next.write_window(begin, end, &tape.output_window_values(begin, end)?)?;
+				next.write_window(begin, end, &tape.output_window_values(0..tape.output.channels, begin, end)?)?;
 			} else {
 				for (start, count) in runs {
 					next.write_samples(start, &tape.output(start, count)?)?;
@@ -23180,9 +23254,12 @@ impl Placed {
 				trace(&format!("range window range={index} device={} positions={}..{} window_seconds={window_seconds:.6} hop_seconds={:.6}", tape.device_label()?, window.0, window.1, hop_started.elapsed().as_secs_f64()))?;
 			}
 		}
-		if last_only { last.last_column() } else { last.predictions() }
+		read(std::slice::from_ref(last), begin, end)
 	}
 }
+/// Takes the tapes that hold the output after each window they ran, with the input
+/// positions that window covered: the last range, or every die of a tensor split.
+type WindowRead<'a> = &'a mut dyn FnMut(&[NativeTape], u32, u32) -> Result<()>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Shape {
 	channels: usize,
@@ -23764,8 +23841,7 @@ fn range_tape(graph: &Graph, samples: &[f64], tokens: &[f64], gpu: &'static Gpu,
 /// One part of a split graph run forward on its device.
 fn forward_part(graph: &Graph, samples: &[f64], tokens: &[f64], gpu: &'static Gpu, stored: &bundle::SemanticGraph, statistics: &mut usize) -> Result<Vec<f64>> {
 	let tape = range_tape(graph, samples, tokens, gpu, stored.precision, &stored.bn_stats, statistics, None)?;
-	tape.forward(ForwardMode::Inference)?;
-	tape.predictions()
+	tape.infer(0, tape.positions)
 }
 fn append_graph(graph: &mut Graph, mut part: Graph) -> Result<i32> {
 	let source = graph.source;
@@ -24392,9 +24468,14 @@ fn lower_pool(graph: &mut Graph, size: usize) -> Result<()> {
 /// The node has no weights or context: its native forward copies the source's
 /// newest position into output position zero, so a following vocabulary
 /// projection works on one row while attention state remains sequence-wide.
+/// The copy keeps its source's precision unless the block names another one.
 fn lower_last(graph: &mut Graph) -> Result<()> {
 	require(graph.output.channels != 0 && graph.output.length != 0, "last-position selection needs a nonempty stream")?;
-	push_node(graph, Primitive::Last, Shape { channels: graph.output.channels, length: 1 }, 0, arguments(0.0, 0.0), -2)
+	let named = graph.block_precision;
+	graph.block_precision = named.or_else(|| usize::try_from(graph.source).ok().map(|source| graph.nodes[source].precision));
+	let pushed = push_node(graph, Primitive::Last, Shape { channels: graph.output.channels, length: 1 }, 0, arguments(0.0, 0.0), -2);
+	graph.block_precision = named;
+	pushed
 }
 fn lower_embed(graph: &mut Graph, vocabulary: usize, width: usize) -> Result<()> {
 	require(vocabulary != 0 && width != 0, "embedding dimensions must be positive")?;
@@ -26945,23 +27026,32 @@ impl NativeTape {
 			_ => 0..self.output.channels,
 		}
 	}
-	/// Positions `begin..end` of every output channel, channel by channel.
-	fn output_window_values(&self, begin: u32, end: u32) -> Result<Vec<f64>> {
+	/// Runs the input positions `begin..end` and returns the output of the whole
+	/// sequence, channel by channel, with every position the run reached.
+	fn infer(&self, begin: u32, end: u32) -> Result<Vec<f64>> {
+		let (mut output, mut cursor) = (Vec::new(), begin);
+		while cursor < end {
+			let stop = cursor.saturating_add(self.program.artifact.layout.window_positions as u32).min(end);
+			self.forward_window(cursor, stop, ForwardMode::Inference)?;
+			keep_window(std::slice::from_ref(self), cursor, stop, &mut output)?;
+			cursor = stop;
+		}
+		Ok(output)
+	}
+	/// Positions `begin..end` of the output channels `rows`, channel by channel.
+	fn output_window_values(&self, rows: std::ops::Range<usize>, begin: u32, end: u32) -> Result<Vec<f64>> {
 		let layout = &self.program.artifact.layout;
 		let arena = *layout.values.last().ok_or_else(|| RecipeError::new("native model has no output arena"))?;
 		let (precision, bytes) = (layout.output_precision, layout.output_precision.bytes());
 		// A buffer that holds one window keeps its first position at slot zero.
 		let length = window_shape(self.output, self.input.length, layout.window_positions).length;
 		let origin = if layout.window_positions < self.input.length { self.window_begin.load(Ordering::Relaxed) } else { 0 };
-		let offset = checked_add(arena, checked_mul((begin - origin) as usize, bytes, "window offset")?, "window offset")?;
-		let encoded = self.values.download_strided_bytes(offset, checked_mul(length, bytes, "window pitch")?, checked_mul((end - begin) as usize, bytes, "window width")?, self.output.channels)?;
+		let first = checked_add(checked_mul(rows.start, length, "window rows")?, (begin - origin) as usize, "window start")?;
+		let offset = checked_add(arena, checked_mul(first, bytes, "window offset")?, "window offset")?;
+		let encoded = self.values.download_strided_bytes(offset, checked_mul(length, bytes, "window pitch")?, checked_mul((end - begin) as usize, bytes, "window width")?, rows.len())?;
 		let values = encoded.chunks_exact(bytes).map(|chunk| { let mut bits = [0_u8; 8]; bits[..bytes].copy_from_slice(chunk); precision.unpack(u64::from_le_bytes(bits)) }).collect::<Vec<_>>();
 		self.trace_values(&values)?;
 		require(values.iter().all(|value| value.is_finite()), format!("device {} produced a nonfinite prediction", self.program.gpu.name)).map(|_| values)
-	}
-	/// The output channels at the last position the latest forward reached.
-	fn last_column(&self) -> Result<Vec<f64>> {
-		self.last_column_rows(0..self.output.channels)
 	}
 	/// Output channels `rows` at the last position the latest forward reached.
 	fn last_column_rows(&self, rows: std::ops::Range<usize>) -> Result<Vec<f64>> {
