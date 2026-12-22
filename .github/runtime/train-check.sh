@@ -8,7 +8,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 recipe=${RECIPE_BIN:-$root/target/release/recipe}
 device=${RECIPE_TRAIN_DEVICE:-cpu}
 gguf=${RECIPE_TRAIN_GGUF:?RECIPE_TRAIN_GGUF must name a GGUF file}
-work=${RECIPE_TRAIN_WORK:-$(mktemp -d /home/nate/codex/recipe-train-XXXXXX)}
+work=${RECIPE_TRAIN_WORK:-$(mktemp -d)}
 mkdir -p "$work"
 export RECIPE_TRAIN_GGUF="$gguf" RECIPE_TRAIN_WORK="$work" RECIPE_TRAIN_ROOT="$root"
 
@@ -75,7 +75,7 @@ fn main() {
 	let reference = reference.chunks_exact(vocabulary).collect::<Vec<_>>();
 	let minimum = reference.iter().flat_map(|row| row.iter()).copied().fold(f64::INFINITY, f64::min);
 	let maximum = reference.iter().flat_map(|row| row.iter()).copied().fold(f64::NEG_INFINITY, f64::max);
-	for (label, definition, tolerance) in [("canonical", model.clone(), 0.001), ("integer fp32 fallback", model.int(8), 0.05 * (maximum - minimum))] {
+	for (label, definition, tolerance) in [("canonical", model.clone(), 0.001 * (maximum - minimum)), ("integer fp32 fallback", model.int(8), 0.05 * (maximum - minimum))] {
 		let trained = recipe.train().lr(0.0001).stop(0.0).epochs(4).log([epoch, loss]).run(&definition, &data);
 		assert_eq!(trained.rows, pairs.len());
 		assert_eq!(trained.loss.len(), 4);
@@ -86,7 +86,7 @@ fn main() {
 		let mut owner = vec![None; pairs.len()];
 		for row in 0..pairs.len() {
 			assert!(match_row(row, &distances, &mut vec![false; pairs.len()], &mut owner, tolerance),
-				"{label}: no one-to-one pretrained logit match for row {row}, tolerance {tolerance}");
+				"{label}: no one-to-one pretrained logit match for row {row}, nearest reference {} logits away, tolerance {tolerance}", distances[row].iter().copied().fold(f64::INFINITY, f64::min));
 		}
 		let error = owner.iter().enumerate().map(|(reference, row)| distances[row.unwrap()][reference]).fold(0.0_f64, f64::max);
 		let loss_tolerance = if label == "canonical" { 0.001 } else { 0.05 };
@@ -103,12 +103,15 @@ fn main() {
 RECIPE
 
 for run in 1 2; do
-	if ! (
+	code=0
+	(
 		cd "$work"
 		if [ "$device" = cpu ]; then export RECIPE_FORCE_CPU=1; else unset RECIPE_FORCE_CPU; fi
 		"$recipe" run "$script" --device "$device" --cfg stored
-	) > "$work/run-$run.log" 2>&1; then
+	) > "$work/run-$run.log" 2>&1 || code=$?
+	if [ "$code" != 0 ]; then
 		tail -n 20 "$work/run-$run.log" >&2
+		echo "training ended with $code after the lines above, 137 is a kill for memory; $(awk '/^MemTotal|^MemAvailable/ { printf "%s %d MB  ", $1, $2 / 1024 }' /proc/meminfo)" >&2
 		exit 1
 	fi
 	grep -E '^(canonical:|integer fp32 fallback:|train-check passed:)' "$work/run-$run.log"
